@@ -67,12 +67,12 @@ class GraduationWorkflowService:
         cycle = GraduationWorkflowService.get_active_cycle(db, student_id)
         if cycle is None:
             return None
-        return db.execute(
-            select(TopicSelection).where(
-                TopicSelection.cycle_id == cycle.id,
-                TopicSelection.active_flag == 1,
-            )
-        ).scalar_one_or_none()
+        selection = select(TopicSelection).where(TopicSelection.cycle_id == cycle.id,
+                                                  TopicSelection.student_id == student_id,
+                                                  TopicSelection.active_flag == 1)
+        if cycle.topic_id is not None:
+            selection = selection.where((TopicSelection.status != "APPROVED") | (TopicSelection.topic_id == cycle.topic_id))
+        return db.execute(selection).scalar_one_or_none()
 
     @staticmethod
     def get_process(db: Session, student_id: int) -> GraduationProcess | None:

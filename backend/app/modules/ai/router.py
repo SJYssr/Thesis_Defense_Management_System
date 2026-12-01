@@ -30,8 +30,8 @@ from app.core.permissions import (
     require_teacher_or_admin,
 )
 from app.core.response import ResponseUtil
-from app.db.session import get_db
 from app.db.redis import RedisKeys, redis_client
+from app.db.session import get_db
 from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocument
 from app.models.enums import AIDocumentType
 from app.shared.storage import pathlib_suffix, read_upload
@@ -203,7 +203,7 @@ class RAGQueryRequest(BaseModel):
 def rag_query(body: RAGQueryRequest, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     _check_ai_rate(user, db)
     rag = RAGService(db)
-    doc_types = [t.value for t in body.document_types] if body.document_types else None
+    doc_types = [t.value for t in body.document_types] if body.document_types is not None else None
     chunks = rag.retrieve(body.query, user.profile_id, doc_types, top_k=body.top_k)
     return ResponseUtil.success({
         "query": body.query,

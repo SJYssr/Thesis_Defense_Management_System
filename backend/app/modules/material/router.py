@@ -72,6 +72,8 @@ def _get_or_create(db: Session, student_id: int) -> GraduationMaterial:
     m = db.execute(
         select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
     ).scalar_one_or_none() if cycle else None
+    if m and (m.student_id != student_id or (cycle.topic_id is not None and m.topic_id != cycle.topic_id)):
+        raise BusinessException("材料与当前毕业流程不一致，请联系管理员核对", 40900)
     if m is None:
         sel = GraduationWorkflowService.require_selection_approved(db, student_id)
         m = GraduationMaterial(student_id=student_id, cycle_id=cycle.id,
