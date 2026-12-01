@@ -73,7 +73,7 @@ def make_teacher_router(cfg: StageConfig, path: str) -> APIRouter:
         item = engine._list_item(db, view.report)
         item["can_edit"] = view.can_edit
         item["is_examiner"] = view.is_examiner
-        item["review_history"] = engine.review_history(db, view.report.student_id)
+        item["review_history"] = engine.review_history(db, view.report.student_id, report_id=view.report.id)
         return ResponseUtil.success(item)
 
     @router.post("/{report_id}/approve")
@@ -114,7 +114,7 @@ def make_admin_router(cfg: StageConfig, path: str) -> APIRouter:
         item = engine._list_item(db, view.report)
         item["can_edit"] = view.can_edit
         item["is_examiner"] = view.is_examiner
-        item["review_history"] = engine.review_history(db, view.report.student_id)
+        item["review_history"] = engine.review_history(db, view.report.student_id, report_id=view.report.id)
         return ResponseUtil.success(item)
 
     @router.post("/{report_id}/approve")

@@ -557,6 +557,7 @@ class RagEvalRequest(BaseModel):
 @router.post("/admin/rag/evaluate")
 def admin_rag_evaluate(body: RagEvalRequest, _: CurrentUser = Depends(require_admin),
                        db: Session = Depends(get_db)):
+    import re
     from pathlib import Path
 
     from app.ai.rag.evaluation import STRATEGIES, evaluate_dataset, load_dataset_file
@@ -564,7 +565,14 @@ def admin_rag_evaluate(body: RagEvalRequest, _: CurrentUser = Depends(require_ad
     if body.dataset:
         dataset = {**body.dataset, "top_k": body.top_k}
     elif body.dataset_name:
-        path = Path(__file__).resolve().parents[3] / "eval_datasets" / f"{body.dataset_name}.json"
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", body.dataset_name):
+            raise BusinessException("评测数据集名称不合法", 40002)
+        base_dir = (Path(__file__).resolve().parents[3] / "eval_datasets").resolve()
+        path = (base_dir / f"{body.dataset_name}.json").resolve()
+        try:
+            path.relative_to(base_dir)
+        except ValueError as exc:
+            raise BusinessException("评测数据集名称不合法", 40002) from exc
         if not path.is_file():
             raise BusinessException(f"内置评测数据集不存在: {body.dataset_name}")
         dataset = {**load_dataset_file(str(path)), "top_k": body.top_k}

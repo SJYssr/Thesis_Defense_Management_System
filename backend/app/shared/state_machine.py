@@ -277,25 +277,24 @@ def _assert_permission(rule: Rule, obj: Any, actor: Any) -> None:
     if role == "ADMIN":
         return
     actor_profile = getattr(actor, "profile_id", None)
-    if actor_profile is None:
-        return
     if role == "STUDENT":
         owner = getattr(obj, "student_id", None)
-        if owner is not None and owner != actor_profile:
-            raise PermissionDeniedException("只能操作本人的业务记录")
+        if owner is not None:
+            if actor_profile is None or owner != actor_profile:
+                raise PermissionDeniedException("只能操作本人的业务记录")
     elif role == "TEACHER":
         # 归属列名不统一: 审核类记录用 teacher_id, 教师自建的任务类记录用 created_by。
         # 只看 teacher_id 会让无该列的实体(如 StageTask)在状态机层完全不做归属校验,
         # 一旦有人绕过 router 直接调 transition 就失去保护。
         owner = getattr(obj, "teacher_id", None)
         if owner is not None:
-            if owner != actor_profile:
+            if actor_profile is None or owner != actor_profile:
                 raise PermissionDeniedException("只能审核本人指导学生的业务记录")
         else:
             # created_by 存的是 sys_user.id, 与 profile_id 不同源, 不能混用
             creator = getattr(obj, "created_by", None)
             actor_id = getattr(actor, "id", None)
-            if creator is not None and actor_id is not None and creator != actor_id:
+            if creator is not None and (actor_id is None or creator != actor_id):
                 raise PermissionDeniedException("只能操作本人创建的业务记录")
 
 

@@ -9,9 +9,10 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BusinessException, ResourceNotFoundException
+from app.core.exceptions import BusinessException, ConflictException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin, require_teacher_or_admin
 from app.core.response import ResponseUtil
 from app.core.security import hash_password
@@ -154,17 +155,32 @@ def create_user(role: str, body: UserCreateRequest, request: Request,
         if body.role == "TEACHER":
             if not body.teacher_no:
                 raise BusinessException("教师工号不能为空")
+            dup_no = db.execute(select(TeacherProfile.id).where(
+                func.lower(TeacherProfile.teacher_no) == body.teacher_no.lower()
+            )).scalar_one_or_none()
+            if dup_no:
+                raise ConflictException("教师工号已存在")
             db.add(TeacherProfile(user_id=user.id, teacher_no=body.teacher_no, title=body.title,
                                   department=body.department, research_direction=body.research_direction,
                                   max_students=body.max_students))
         elif body.role == "STUDENT":
             if not body.student_no:
                 raise BusinessException("学生学号不能为空")
+            dup_no = db.execute(select(StudentProfile.id).where(
+                func.lower(StudentProfile.student_no) == body.student_no.lower()
+            )).scalar_one_or_none()
+            if dup_no:
+                raise ConflictException("学生学号已存在")
             db.add(StudentProfile(user_id=user.id, student_no=body.student_no, college_id=body.college_id,
                                   major_id=body.major_id, class_id=body.class_id, grade=body.grade))
         elif body.role == "ADMIN":
             db.add(AdminProfile(user_id=user.id, department=body.department))
         db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        audit.record(db, current, "USER", "CREATE_USER", audit.RESULT_FAIL, request=request,
+                     detail={"role": role, "username": body.username, "reason": str(exc.orig)})
+        raise ConflictException("用户名、学号/工号重复或院系/专业/班级信息无效") from exc
     except Exception as exc:
         db.rollback()
         audit.record(db, current, "USER", "CREATE_USER", audit.RESULT_FAIL, request=request,
@@ -235,14 +251,19 @@ def delete_user(role: str, user_id: int, request: Request,
                      detail={"user_id": user_id, "reason": "不能删除自己"})
         raise BusinessException("不能删除自己")
     user = db.get(SysUser, user_id)
-    if user is None or user.deleted_at is not None:
+    if user is None or user.role != role or user.deleted_at is not None:
         audit.record(db, current, "USER", "DELETE_USER", audit.RESULT_FAIL, request=request,
                      detail={"user_id": user_id, "role": role, "reason": "用户不存在"})
         raise ResourceNotFoundException("用户不存在")
     try:
-        user.deleted_at = datetime.now()  # 软删除
+        now_ts = datetime.now()
+        user.deleted_at = now_ts  # 软删除
         # 已注销账号的令牌立即失效
         user.token_version = int(user.token_version or 0) + 1
+        if user.role == "STUDENT":
+            sp = db.execute(select(StudentProfile).where(StudentProfile.user_id == user_id)).scalar_one_or_none()
+            if sp is not None and sp.deleted_at is None:
+                sp.deleted_at = now_ts
         db.commit()
     except Exception as exc:
         db.rollback()

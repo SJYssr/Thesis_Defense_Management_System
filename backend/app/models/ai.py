@@ -16,7 +16,7 @@ class AIDocument(Base, TimestampMixin):
     topic_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
     document_type: Mapped[str] = mapped_column(String(32), index=True, comment="THESIS/OPENING_REPORT/.../DEFENSE_RULE")
     document_name: Mapped[str] = mapped_column(String(255))
-    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"))
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True)
     content_text: Mapped[str | None] = mapped_column(Text, comment="解析后的纯文本(用于关键词检索兜底)")
     scope: Mapped[str] = mapped_column(String(16), default="STUDENT", index=True, comment="GLOBAL/STUDENT")
     version: Mapped[int] = mapped_column(Integer, default=1)

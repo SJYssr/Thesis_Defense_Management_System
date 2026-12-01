@@ -57,6 +57,7 @@ class TopicSelection(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("cycle_id", "active_flag", name="uq_cycle_active_selection"),
         Index("ix_selection_topic_status", "topic_id", "status"),
+        Index("ix_selection_teacher_status_active", "teacher_id", "status", "active_flag"),
     )
 
 
@@ -177,7 +178,7 @@ class GraduationMaterialFile(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     material_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_material.id"), index=True)
-    file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("sys_file.id"))
+    file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True)
     material_type: Mapped[str] = mapped_column(String(32), comment="THESIS/DESIGN/SOURCE_CODE/MANUAL/VIDEO/OTHER")
 
 

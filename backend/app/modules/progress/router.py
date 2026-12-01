@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessException
@@ -160,8 +160,13 @@ def teacher_students_progress(risk_level: str | None = None, stage: str | None =
             .where(or_(SysUser.real_name.icontains(text), StudentProfile.student_no.icontains(text)))
         ))
     total = db.execute(select(func.count(GraduationProcess.id)).where(*conds)).scalar()
+    risk_order = case(
+        (GraduationProcess.risk_level == "HIGH", 0),
+        (GraduationProcess.risk_level == "WARNING", 1),
+        else_=2,
+    )
     processes = db.execute(
-        select(GraduationProcess).where(*conds).order_by(GraduationProcess.risk_level.desc(), GraduationProcess.progress_percent)
+        select(GraduationProcess).where(*conds).order_by(risk_order, GraduationProcess.progress_percent)
         .offset((page - 1) * page_size).limit(page_size)
     ).scalars().all()
     items = [_progress_item(db, p, p.student_id) for p in processes]
@@ -208,10 +213,10 @@ def admin_progress(risk_level: str | None = None, stage: str | None = None,
     conds = []
     if risk_level:
         if risk_level == "COMPLETED":
-            conds.append(GraduationProcess.current_stage == "COMPLETED")
+            conds.append(GraduationProcess.completed_at.is_not(None))
         else:
             conds.extend([GraduationProcess.risk_level == risk_level,
-                          GraduationProcess.current_stage != "COMPLETED"])
+                          GraduationProcess.completed_at.is_(None)])
     if stage:
         conds.append(GraduationProcess.current_stage == stage)
     if academic_year or active_cycles_only:
@@ -233,8 +238,13 @@ def admin_progress(risk_level: str | None = None, stage: str | None = None,
             students = students.where(or_(SysUser.real_name.icontains(student),
                                           StudentProfile.student_no.icontains(student)))
         conds.append(GraduationProcess.student_id.in_(students))
+    risk_order = case(
+        (GraduationProcess.risk_level == "HIGH", 0),
+        (GraduationProcess.risk_level == "WARNING", 1),
+        else_=2,
+    )
     processes, total = paginate(db, select(GraduationProcess).order_by(
-        GraduationProcess.risk_level.desc(), GraduationProcess.id), page=page, size=page_size, filters=conds)
+        risk_order, GraduationProcess.id), page=page, size=page_size, filters=conds)
     return ResponseUtil.page([_progress_item(db, p, p.student_id) for p in processes], total, page, page_size)
 
 
