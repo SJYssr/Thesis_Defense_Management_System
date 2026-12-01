@@ -26,6 +26,8 @@ const DEFAULT_MAP: Record<string, { label: string; type: string }> = {
   // AI 文档
   WAITING: { label: '待处理', type: 'info' },
   PROCESSING: { label: '处理中', type: 'warning' },
+  RETRY_WAIT: { label: '等待重试', type: 'warning' },
+  PARTIAL: { label: '向量待补建', type: 'warning' },
   SUCCESS: { label: '已完成', type: 'success' },
   FAILED: { label: '失败', type: 'danger' },
   RUNNING: { label: '进行中', type: 'warning' },

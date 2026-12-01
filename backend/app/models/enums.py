@@ -192,6 +192,7 @@ class AIDocumentType(str, Enum):
 
 
 class IndexStatus(str, Enum):
+    PARTIAL = "PARTIAL"
     WAITING = "WAITING"
     PROCESSING = "PROCESSING"
     SUCCESS = "SUCCESS"

@@ -46,7 +46,7 @@ logger = logging.getLogger("app.ai.router")
 
 router = APIRouter(prefix="/ai", tags=["AI"])
 
-STATUS_CN = {"WAITING": "待处理", "PROCESSING": "处理中", "SUCCESS": "已完成", "FAILED": "失败"}
+STATUS_CN = {"WAITING": "待处理", "PROCESSING": "处理中", "SUCCESS": "已完成", "PARTIAL": "向量待补建", "FAILED": "失败"}
 
 
 def _check_ai_rate(user: CurrentUser, db: Session, *, bucket: str = "") -> None:
@@ -113,6 +113,7 @@ def list_documents(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=10
         "practice_eligible": d.id in ready, "practice_upload": bool(uploaded),
         "id": d.id, "document_name": d.document_name, "document_type": d.document_type,
         "index_status": d.index_status, "status_cn": STATUS_CN.get(d.index_status, d.index_status),
+        "index_retry_at": d.index_retry_at.isoformat() if d.index_status == "FAILED" and d.index_retry_at else None,
         "chunk_count": d.chunk_count, "version": d.version, "error_message": public_index_error(d.error_message),
         "file_size": file_size, "file_id": d.file_id,
         "indexed_at": d.indexed_at.isoformat() if d.indexed_at and d.index_status == "SUCCESS" else None,
@@ -141,6 +142,14 @@ def index_document(document_id: int, user: CurrentUser = Depends(require_student
         raise BusinessException("文档不存在")
     from app.tasks.dispatcher import dispatch_index_task
 
+    # Record explicit rebuild requests before publishing: an unavailable broker
+    # leaves committed work discoverable by the scheduler.
+    if doc.index_status != "PROCESSING":
+        doc.index_status = "WAITING"
+        doc.index_retry_at = None
+        doc.index_attempts = 0
+        doc.error_message = None
+        db.commit()
     try:
         result = dispatch_index_task(document_id)
     except ValueError as exc:
@@ -158,6 +167,7 @@ def document_status(document_id: int, user: CurrentUser = Depends(require_studen
         raise BusinessException("文档不存在")
     return ResponseUtil.success({"id": doc.id, "index_status": doc.index_status,
                                  "status_cn": STATUS_CN.get(doc.index_status, doc.index_status),
+                                 "index_retry_at": doc.index_retry_at.isoformat() if doc.index_status == "FAILED" and doc.index_retry_at else None,
                                  "chunk_count": doc.chunk_count, "error_message": public_index_error(doc.error_message)})
 
 
@@ -169,6 +179,10 @@ def index_stage_reports(user: CurrentUser = Depends(require_student), db: Sessio
     result = rag.index_stage_reports(user.profile_id)
     failed = len(result["failed_document_ids"])
     message = f"已同步 {result['indexed']} 份材料"
+    if result.get("queued_document_ids"):
+        message += f"，{len(result['queued_document_ids'])} 份已提交后台索引"
+    if result.get("partial_document_ids"):
+        message += f"，{len(result['partial_document_ids'])} 份向量等待后台补建"
     if failed:
         message += f"，{failed} 份索引失败，请查看文档状态后重试"
     return ResponseUtil.success(result, message=message)
