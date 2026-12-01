@@ -219,7 +219,7 @@ class VectorStore:
         return results
 
     def _search_mysql(self, query_embedding, student_id, document_types, top_k, document_ids) -> list[tuple[int, float]]:
-        from app.db.mysql import SessionLocal
+        from app.db.session import SessionLocal
 
         q = np.asarray(query_embedding, dtype=np.float32)
         q_norm = np.linalg.norm(q)

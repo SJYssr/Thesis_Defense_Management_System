@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.permissions import CurrentUser, require_admin
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIUsageLog
 from app.models.system import OperationLog
 from app.models.user import SysUser

@@ -39,7 +39,7 @@ class GraduationTopic(Base, TimestampMixin):
 class TopicSelection(Base, TimestampMixin):
     __tablename__ = "topic_selection"
     # active_flag=1 表示当前有效选题; 历史记录为 NULL.
-    # MySQL UNIQUE 允许多个 NULL → 每个流程实例(学年)最多一条 active 选题, 数据库层防并发重复选题.
+    # PostgreSQL UNIQUE 允许多个 NULL → 每个流程实例(学年)最多一条 active 选题, 数据库层防并发重复选题.
     # 唯一性按 cycle_id 而非 student_id: 学生跨学年重做时, 新学年拥有独立流程与选题.
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

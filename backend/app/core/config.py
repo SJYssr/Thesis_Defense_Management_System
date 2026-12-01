@@ -4,6 +4,7 @@ from pathlib import Path
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import URL
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -28,12 +29,12 @@ class Settings(BaseSettings):
     # D12: 无默认值, 缺失即启动失败; 长度与示例串由 validator 拦截
     secret_key: str
 
-    # MySQL
-    mysql_host: str = "127.0.0.1"
-    mysql_port: int = 3306
-    mysql_database: str = "graduation_system"
-    mysql_user: str = "graduation"
-    mysql_password: str = "graduation123"
+    # PostgreSQL
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = 5432
+    postgres_db: str = "graduation_system"
+    postgres_user: str = "graduation"
+    postgres_password: str = "graduation123"
 
     # Redis
     redis_host: str = "127.0.0.1"
@@ -134,10 +135,10 @@ class Settings(BaseSettings):
 
     @property
     def sqlalchemy_database_uri(self) -> str:
-        return (
-            f"mysql+pymysql://{self.mysql_user}:{self.mysql_password}"
-            f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}?charset=utf8mb4"
-        )
+        return URL.create(
+            "postgresql+psycopg", username=self.postgres_user, password=self.postgres_password,
+            host=self.postgres_host, port=self.postgres_port, database=self.postgres_db,
+        ).render_as_string(hide_password=False)
 
     @property
     def upload_dir_path(self) -> Path:

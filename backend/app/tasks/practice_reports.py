@@ -2,7 +2,7 @@
 
 A FINISHED live session with report_status=pending is a durable queue item.
 Workers claim an item in a short transaction, so provider I/O never happens
-under the claim lock. A process/broker restart leaves committed work in MySQL.
+under the claim lock. A process/broker restart leaves committed work in PostgreSQL.
 """
 import logging
 from collections.abc import Callable
@@ -54,7 +54,7 @@ def claim_one(db: Session, now: datetime) -> tuple[int, str] | None:
 
 def _release(db: Session, session_id: int, token: str, now: datetime, *, failed: bool) -> None:
     row = AIDefenseSession
-    # End any read transaction before inspecting the claim (including under MySQL REPEATABLE READ).
+    # End any read transaction before inspecting the claim (including under snapshot isolation).
     db.rollback()
     owns = (row.id == session_id, *_pending(), row.report_claim == token, row.report_lease_until > now)
     attempts = db.scalar(select(row.report_attempts).where(*owns))
@@ -100,7 +100,7 @@ def process_one(session_factory: Callable[[], Session], clock: Callable[[], date
 
 
 def process_due_practice_report() -> bool:
-    from app.db.mysql import SessionLocal
+    from app.db.session import SessionLocal
 
     return process_one(SessionLocal)
 

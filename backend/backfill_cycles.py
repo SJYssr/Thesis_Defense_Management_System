@@ -1,6 +1,6 @@
 """P0 数据迁移: 学年流程实例落地 + 业务表挂 cycle_id + 唯一约束切换(docs §4 迁移顺序).
 
-对既有 MySQL 库执行:
+对既有 PostgreSQL 库执行:
 1. 建新表(答辩排期/评审/成绩/归档/任务)
 2. 为业务表补 cycle_id 列并回填(按学生 + 当前学年创建流程实例)
 3. 移除"单学生唯一"旧约束, 切换为"单流程实例唯一"
@@ -12,7 +12,7 @@ import sys
 from sqlalchemy import inspect, select, text
 
 from app.db.base import Base
-from app.db.mysql import SessionLocal, engine
+from app.db.session import SessionLocal, engine
 from app.models import all as _all_models  # noqa: F401 注册全部模型
 from app.models.business import (
     FinalDefense,

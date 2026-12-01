@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import PermissionDeniedException
 from app.core.permissions import CurrentUser, get_current_user
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIUsageLog
 from app.models.business import (
     FinalDefense,

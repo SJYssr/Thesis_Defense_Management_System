@@ -16,7 +16,7 @@ from app.ai.rag.practice_sources import FILE_TYPES
 from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_admin, require_student, require_teacher
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIDocument, AIDocumentChunk
 from app.models.business import (
     GraduationCycle,

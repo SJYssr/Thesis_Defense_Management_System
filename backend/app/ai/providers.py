@@ -218,7 +218,7 @@ def load_provider_snapshots(db: Session | None, ids: set[int]) -> dict[int, Prov
     session = db
     try:
         if own:
-            from app.db.mysql import SessionLocal
+            from app.db.session import SessionLocal
 
             session = SessionLocal()
         rows = session.execute(select(AIProvider).where(AIProvider.id.in_(wanted))).scalars().all()

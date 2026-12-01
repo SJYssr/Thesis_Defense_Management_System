@@ -8,7 +8,7 @@ from app.tasks.celery_app import CELERY_AVAILABLE, CELERY_ENABLED, celery_app
 
 def _run_index(document_id: int) -> dict | None:
     from app.ai.rag.rag_service import RAGService
-    from app.db.mysql import SessionLocal
+    from app.db.session import SessionLocal
 
     db = SessionLocal()
     try:
@@ -37,7 +37,7 @@ def index_uploaded_material(document_id: int) -> None:
     from sqlalchemy import update
 
     from app.ai.rag.index_diagnostics import IndexIssue
-    from app.db.mysql import SessionLocal
+    from app.db.session import SessionLocal
     from app.models.ai import AIDocument
 
     try:

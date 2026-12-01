@@ -15,7 +15,7 @@ from app.ai.prompts import PROMPT_SPECS, invalidate_prompt_cache
 from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_admin
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIPromptTemplate, AIPromptTemplateVersion
 from app.models.system import OperationLog
 

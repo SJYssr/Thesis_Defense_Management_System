@@ -1,4 +1,4 @@
-"""Read-only comparison of a restored MySQL database and upload directory.
+"""Read-only comparison of a restored PostgreSQL database and upload directory.
 
 Usage: python verify_restore.py --restored-db <temporary_db> \
     --source-uploads uploads --restored-uploads <temporary_dir>/uploads

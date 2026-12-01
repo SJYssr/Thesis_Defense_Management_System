@@ -124,7 +124,7 @@ class RagIsolationTest(unittest.TestCase):
         self._add_chunk(3, OTHER, "他人私有论文 预算预测模型", emb)
 
         with mock.patch.object(VectorStore, "_probe_redis", return_value=False), \
-                mock.patch("app.db.mysql.SessionLocal", self.SessionFactory):
+                mock.patch("app.db.session.SessionLocal", self.SessionFactory):
             hits = [cid for cid, _ in vector_store.search(emb, OWN, None, top_k=5)]
 
         self.assertIn(1, hits, "本人 chunk 应命中")

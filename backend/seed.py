@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from app.core.security import hash_password
 from app.db.base import Base
-from app.db.mysql import SessionLocal, engine
+from app.db.session import SessionLocal, engine
 from app.models.ai import AIDocument
 from app.models.all import *  # noqa: F401,F403
 from app.models.business import (
@@ -61,7 +61,7 @@ DEMO_THESIS = """# 基于LangChain与RAG的智能毕业设计管理系统设计�
 ## 第二章 相关技术
 
 ### 2.1 FastAPI 与 SQLAlchemy
-后端采用 Python FastAPI 框架, 配合 SQLAlchemy 2.x ORM 访问 MySQL 8 数据库。FastAPI 的依赖注入机制适合统一数据库会话、当前用户与权限校验。
+后端采用 Python FastAPI 框架, 配合 SQLAlchemy 2.x ORM 访问 PostgreSQL 16 数据库。FastAPI 的依赖注入机制适合统一数据库会话、当前用户与权限校验。
 
 ### 2.2 Redis 向量检索
 系统使用 Redis Search 的 Vector Field 与 HNSW 索引实现向量近似检索, 支持 KNN 查询与 TAG 元数据过滤, 同时承担缓存、JWT 会话与限流职能。相比引入独立的 Qdrant 或 Milvus, 减少了部署复杂度。
@@ -72,7 +72,7 @@ RAG 流程包括: 文档解析(PyMuPDF/python-docx)、文本清洗、章节感�
 ## 第三章 系统设计
 
 ### 3.1 系统架构
-系统采用前后端分离架构: 前端 Vue3 + TypeScript + Element Plus, 后端 FastAPI, 数据层 MySQL + Redis, 异步任务 Celery。AI 层抽象为 LLMService、EmbeddingService、VectorStore 与 RAGService, 可切换 OpenAI/DeepSeek/智谱/Ollama 等模型供应商。
+系统采用前后端分离架构: 前端 Vue3 + TypeScript + Element Plus, 后端 FastAPI, 数据层 PostgreSQL + Redis, 异步任务 Celery。AI 层抽象为 LLMService、EmbeddingService、VectorStore 与 RAGService, 可切换 OpenAI/DeepSeek/智谱/Ollama 等模型供应商。
 
 ### 3.2 毕业设计状态机
 系统核心是统一的状态机引擎: 学生流程为 选题→开题→中期→终期→毕业材料 五阶段, 每个阶段内部遵循 未提交→草稿→已提交→审核通过/驳回 的状态迁移。阶段前置校验在后端强制执行, 例如开题未通过时无法提交中期材料。
@@ -282,7 +282,7 @@ def seed(force: bool = False):
             research_significance="将RAG融入业务系统, 提升管理智能化水平。",
             research_content="毕业流程管理+RAG知识库+AI模拟答辩。",
             research_method="文献研究法、原型法、实验对比法。",
-            technical_route="Vue3+FastAPI+MySQL+Redis+LangChain。",
+            technical_route="Vue3+FastAPI+PostgreSQL+Redis+LangChain。",
             schedule_plan="第1-2月调研, 第3-4月系统开发, 第5月测试, 第6月撰写论文。",
             references="[1] Lewis P, et al. Retrieval-Augmented Generation...[2] LangChain Documentation.",
             status="APPROVED", current_version=1, submitted_at=now - timedelta(days=80),
