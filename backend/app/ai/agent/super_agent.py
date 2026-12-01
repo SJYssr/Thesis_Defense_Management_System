@@ -206,7 +206,7 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
             tools = [
                 "get_my_progress",
                 "get_my_tasks",
-                "get_my_reviews",
+                "get_my_stage_status",
                 "get_my_defense",
                 "get_my_archive",
                 "get_announcements",

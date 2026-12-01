@@ -380,22 +380,23 @@ def _get_my_practice_summary(db: Session, ctx: AgentContext) -> dict:
     items = []
     for s in sessions:
         report = None
-        if s.report_json:
+        if s.summary:
             try:
-                raw = json.loads(s.report_json)
-                report = {
-                    "overall_score": raw.get("overall_score"),
-                    "weaknesses": (raw.get("weaknesses") or [])[:3],
-                    "suggestions": (raw.get("suggestions") or [])[:3],
-                }
+                raw = json.loads(s.summary)
+                if isinstance(raw, dict):
+                    report = {
+                        "overall_score": raw.get("overall_score", s.overall_score),
+                        "weaknesses": (raw.get("weaknesses") or [])[:3],
+                        "suggestions": (raw.get("suggestions") or [])[:3],
+                    }
             except (TypeError, ValueError):
-                report = None
+                report = {"summary": str(s.summary)[:300]}
         items.append({
             "session_id": s.id,
             "status": s.status,
             "question_count": s.question_count,
             "answered_count": s.answered_count,
-            "total_score": s.total_score,
+            "overall_score": float(s.overall_score) if s.overall_score is not None else None,
             "report": report,
         })
     return {"total_recent": len(items), "sessions": items}
