@@ -16,10 +16,10 @@ from app.ai.document.splitter import split_sections
 from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import AIServiceUnavailable, LLMFactory
 from app.ai.rag.index_diagnostics import IndexIssue, public_index_error
-from app.ai.rag.practice_sources import REPORTS, material_files, practice_documents, report_text
+from app.ai.rag.practice_sources import REPORTS, cycle_documents, indexable_file, material_files, practice_documents, report_text
 from app.ai.rag.retriever import HybridRetriever, RetrievedChunk
 from app.ai.rag.vector_projection import apply_projection, record_projection
-from app.ai.vector.store import vec_to_b64, vector_store
+from app.ai.vector.store import student_scope_filter, vec_to_b64, vector_store
 from app.core.exceptions import AIServiceException, BusinessException, FileException
 from app.models.ai import AIDocument, AIDocumentChunk, AIUsageLog
 from app.models.system import SysFile
@@ -95,10 +95,12 @@ class RAGService:
         return {"document_id": document_id, "chunk_count": count, "status": "SUCCESS" if synced else "PARTIAL"}
 
     def _read_sections(self, doc: AIDocument) -> list[Section]:
+        if (doc.scope, doc.student_id is None) not in {("GLOBAL", True), ("STUDENT", False)}:
+            raise FileException(IndexIssue.FILE_MISSING.value)
         if doc.file_id is None:
             return [Section(title=t, content=c) for t, c in split_by_headings(clean_text(doc.content_text or ""))]
         file = self.db.get(SysFile, doc.file_id)
-        if file is None or file.deleted_at is not None:
+        if file is None or file.deleted_at is not None or not indexable_file(self.db, doc, file):
             raise FileException(IndexIssue.FILE_MISSING.value)
         try:
             path = str(storage.abs_path(file.storage_path))
@@ -224,7 +226,7 @@ class RAGService:
                           top_k: int = 6, *, document_ids: list[int] | None = None) -> list[RetrievedChunk]:
         docs = {d.id: d for d in self.practice_documents(student_id)
                 if (document_ids is None or d.id in document_ids)
-                and (not document_types or d.document_type in document_types)}
+                and (document_types is None or d.document_type in document_types)}
         if not docs:
             return []
         hits = HybridRetriever(self.db, document_ids=list(docs)).retrieve(query, student_id, document_types, top_k=top_k)
@@ -232,13 +234,26 @@ class RAGService:
             hit.extra["document_name"] = docs[hit.document_id].document_name
         return hits
 
-    def practice_chunks(self, student_id: int, chunk_ids: list[int]) -> list[RetrievedChunk]:
-        docs = {d.id: d for d in self.practice_documents(student_id)}
-        if not docs or not chunk_ids:
+    def practice_chunks(self, student_id: int, chunk_ids: list[int], *, historical: bool = False) -> list[RetrievedChunk]:
+        if not chunk_ids:
+            return []
+        if historical:
+            from app.models.business import GraduationCycle
+
+            # A finished report may legitimately cite the same student's earlier cycle.
+            cycle_ids = select(AIDocument.cycle_id).join(AIDocumentChunk).where(
+                AIDocumentChunk.id.in_(chunk_ids), AIDocument.student_id == student_id,
+                AIDocument.scope == "STUDENT", AIDocumentChunk.student_id == student_id, AIDocumentChunk.scope == "STUDENT")
+            cycles = self.db.scalars(select(GraduationCycle).where(
+                GraduationCycle.student_id == student_id, GraduationCycle.id.in_(cycle_ids)))
+            docs = {d.id: d for cycle in cycles for d in cycle_documents(self.db, cycle)}
+        else:
+            docs = {d.id: d for d in self.practice_documents(student_id)}
+        if not docs:
             return []
         rows = self.db.scalars(select(AIDocumentChunk).where(
             AIDocumentChunk.id.in_(chunk_ids), AIDocumentChunk.document_id.in_(list(docs)),
-            AIDocumentChunk.student_id == student_id, AIDocumentChunk.scope == "STUDENT"))
+            AIDocumentChunk.scope == "STUDENT", student_scope_filter(student_id)))
         chunks = {c.id: RetrievedChunk(c.id, c.document_id, c.document_type, c.section_title, c.content[:1200],
                                        score=0, source="citation", extra={"document_name": docs[c.document_id].document_name})
                   for c in rows}

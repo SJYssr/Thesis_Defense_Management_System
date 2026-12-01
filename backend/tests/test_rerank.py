@@ -27,7 +27,7 @@ from app.ai.vector.store import vector_store
 from app.core.config import settings
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
-from app.models.ai import AIDocumentChunk
+from app.models.ai import AIDocument, AIDocumentChunk
 
 OWN = 21
 MISSING_DIR = "/tmp/p10b-missing-rerank-model-dir"
@@ -164,8 +164,10 @@ class RetrieveRerankPipelineTest(unittest.TestCase):
         retriever_module._LOGGED_FALLBACK.clear()
 
     def _add(self, cid, content, student_id=OWN):
+        self.db.add(AIDocument(id=cid, student_id=student_id, scope="STUDENT" if student_id else "GLOBAL",
+                               document_type="THESIS", document_name=f"材料{cid}"))
         self.db.add(AIDocumentChunk(
-            id=cid, document_id=1, student_id=student_id,
+            id=cid, document_id=cid, student_id=student_id,
             scope="STUDENT" if student_id else "GLOBAL", document_type="THESIS",
             chunk_index=cid, section_title=f"章节{cid}", content=content, token_count=len(content),
         ))
@@ -282,6 +284,7 @@ class RerankComparisonTest(unittest.TestCase):
         self._patch = mock.patch.object(retriever_module.EmbeddingFactory, "get",
                                         return_value=_FakeEmbedding())
         self._patch.start()
+        self.db.add(AIDocument(id=1, student_id=OWN, scope="STUDENT", document_type="THESIS", document_name="论文"))
         for cid, content in ((101, "系统采用 FastAPI 分层架构，前端为 Vue 单页应用。"),
                              (103, "预算预测模型采用线性回归实现。"),
                              (102, "毕业论文答辩流程包括资格审查、现场陈述与成绩评定。")):

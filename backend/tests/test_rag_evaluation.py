@@ -12,7 +12,7 @@ from app.ai.rag.evaluation import (
 )
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
-from app.models.ai import AIDocumentChunk
+from app.models.ai import AIDocument, AIDocumentChunk
 
 
 class MetricTest(unittest.TestCase):
@@ -37,6 +37,8 @@ class RelevantResolveTest(unittest.TestCase):
         Base.metadata.create_all(engine)
         with Session(engine) as db:
             db.add_all([
+                AIDocument(id=1, student_id=21, scope="STUDENT", document_type="THESIS", document_name="本人论文"),
+                AIDocument(id=2, student_id=None, scope="GLOBAL", document_type="DEFENSE_RULE", document_name="规范"),
                 AIDocumentChunk(id=1, document_id=1, student_id=21, scope="STUDENT",
                                 document_type="THESIS", chunk_index=0,
                                 section_title="3.2 毕业设计状态机", content="选题→开题→中期→终期→毕业材料 五阶段"),

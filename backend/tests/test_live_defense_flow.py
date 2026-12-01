@@ -22,8 +22,10 @@ from app.core.exceptions import BusinessException, register_exception_handlers
 from app.core.permissions import CurrentUser, require_student
 from app.db.base import Base
 from app.db.session import get_db
-from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocumentChunk, AIUsageLog
+from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocument, AIDocumentChunk, AIUsageLog
 from app.models.business import GraduationCycle, GraduationTopic, TopicSelection
+from app.models.system import SysFile
+from app.models.user import StudentProfile, SysUser
 from app.modules.ai.router import defense
 from app.tasks.practice_reports import process_one
 
@@ -173,18 +175,24 @@ class LiveDefenseApiTest(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(self.engine)
-        for model in (AIDefenseSession, AIDefenseTurn, AIDocumentChunk, AIUsageLog):
+        for model in (AIDefenseSession, AIDefenseTurn, AIDocument, AIDocumentChunk, AIUsageLog):
             _enable_sqlite_autoincrement(model)
         self.factory = sessionmaker(self.engine, autoflush=False, expire_on_commit=False)
         self.addCleanup(self.engine.dispose)
         for target in ("app.ai.prompts.redis_client", "app.shared.sysconfig.redis_client"):
             self.enterContext(patch(target, _NoopRedis()))
         self.enterContext(patch("app.modules.ai.router._check_ai_rate"))
-        self.enterContext(patch.object(RAGService, "practice_documents", return_value=[SimpleNamespace(id=21, document_type="THESIS", document_name="练习报告")]))
         self.owner = 31
         with self.factory.begin() as db:
+            db.add_all([SysUser(id=3, username="test-student", real_name="测试", password_hash="x", role="STUDENT"),
+                        StudentProfile(id=self.owner, user_id=3, student_no="S031"),
+                        SysFile(id=1, original_name="练习报告.md", stored_name="report", storage_path="report",
+                                uploader_id=3, business_type="AI_PRACTICE", business_id=8),
+                        AIDocument(id=21, student_id=self.owner, topic_id=4, cycle_id=8, file_id=1, scope="STUDENT",
+                                   document_name="练习报告", document_type="PRACTICE_REPORT", index_status="SUCCESS",
+                                   chunk_count=len(FACTS))])
             db.add_all([AIDocumentChunk(id=i, student_id=self.owner, document_id=21, scope="STUDENT",
-                                        document_type="THESIS", chunk_index=i, content=fact)
+                                        document_type="PRACTICE_REPORT", topic_id=4, chunk_index=i, content=fact)
                         for i, fact in enumerate(FACTS, 1)])
             db.add_all([GraduationTopic(id=4, teacher_id=1, title="权限审批系统"),
                         GraduationCycle(id=8, student_id=self.owner, topic_id=4, academic_year="2026-2027", status="ACTIVE"),

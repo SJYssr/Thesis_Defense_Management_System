@@ -19,7 +19,7 @@ from app.ai.rag.bm25 import BM25Index, clear_cache, tokenize
 from app.core.config import settings
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
-from app.models.ai import AIDocumentChunk
+from app.models.ai import AIDocument, AIDocumentChunk
 
 OWN, OTHER = 21, 99
 
@@ -41,9 +41,11 @@ class Bm25IndexTest(unittest.TestCase):
 
     def _add(self, cid: int, content: str, student_id: int | None = OWN,
              document_type: str = "THESIS") -> int:
+        scope = "GLOBAL" if student_id is None else "STUDENT"
+        self.db.add(AIDocument(id=cid, student_id=student_id, scope=scope,
+                               document_type=document_type, document_name=f"材料{cid}"))
         self.db.add(AIDocumentChunk(
-            id=cid, document_id=1, student_id=student_id,
-            scope="GLOBAL" if student_id is None else "STUDENT",
+            id=cid, document_id=cid, student_id=student_id, scope=scope,
             document_type=document_type, chunk_index=cid,
             section_title=f"章节{cid}", content=content, token_count=len(content),
         ))
@@ -141,7 +143,9 @@ class Bm25IndexTest(unittest.TestCase):
 
         # 白名单外的类型值被丢弃(safe_document_types), 不报错、不注入
         injected = [cid for cid, _ in BM25Index(self.db, OWN, ["THESIS}}"]).search("答辩流程", 10)]
-        self.assertEqual(sorted(injected), [31, 32], "非法类型被丢弃后等同不过滤")
+        self.assertEqual(injected, [], "已指定的类型白名单为空时不得扩大检索范围")
+        self.assertEqual(BM25Index(self.db, OWN, []).search("答辩流程", 10), [])
+        self.assertEqual(BM25Index(self.db, OWN, document_ids=[]).search("答辩流程", 10), [])
 
     # ---------- 5. 缓存 ----------
 

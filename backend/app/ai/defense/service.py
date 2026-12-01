@@ -120,16 +120,10 @@ class DefenseService:
     # ---------- 前置: 学生的题目 ----------
 
     def _get_topic(self, student_id: int) -> GraduationTopic:
-        from app.models.business import TopicSelection
-        from app.shared.cycle import get_active_cycle
+        from app.shared.workflow import GraduationWorkflowService
 
-        cycle = get_active_cycle(self.db, student_id)
-        sel = self.db.execute(
-            select(TopicSelection).where(TopicSelection.cycle_id == cycle.id,
-                                         TopicSelection.student_id == student_id,
-                                         TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1)
-        ).scalar_one_or_none() if cycle else None
-        if sel is None or (cycle.topic_id is not None and cycle.topic_id != sel.topic_id):
+        sel = GraduationWorkflowService.get_active_selection(self.db, student_id)
+        if sel is None or sel.status != "APPROVED":
             raise BusinessException("尚未通过选题, 无法使用AI模拟答辩")
         topic = self.db.get(GraduationTopic, sel.topic_id)
         if topic is None:
@@ -226,6 +220,7 @@ class DefenseService:
         sources = self._generation_sources(student_id, document_ids)
         rows = self._draft_questions(student_id, user_id, topic.title, sources, question_count or 22)
         self.db.execute(select(StudentProfile.id).where(StudentProfile.id == student_id).with_for_update())
+        self._confirm_question_bank(student_id, rows)
         replaceable = delete(AIDefenseQuestion).where(AIDefenseQuestion.student_id == student_id,
                                                        AIDefenseQuestion.session_id.is_(None),
                                                        AIDefenseQuestion.used == 0)
@@ -264,10 +259,7 @@ class DefenseService:
                 ordered.append(q)
                 types.add(q.question_type)
         selected = (ordered + [q for q in available if q not in ordered])[:question_count]
-        material_ids = {d.id for d in self.rag.practice_documents(student_id)}
-        if any(not _stored_sources(q.reference_chunks) or any(
-                s["document_id"] not in material_ids for s in _stored_sources(q.reference_chunks)) for q in selected):
-            raise BusinessException("题库与当前材料不一致，请重新生成问题")
+        self._confirm_question_bank(student_id, selected)
         session = AIDefenseSession(student_id=student_id, topic_id=topic.id, status="CREATED",
                                    question_count=len(selected))
         self.db.add(session)
@@ -276,6 +268,37 @@ class DefenseService:
             row.session_id = session.id
         self.db.commit()
         return {"session_id": session.id, "question_count": len(selected), "available_questions": len(available)}
+
+    def _confirm_question_bank(self, student_id, rows):
+        evidence = [snapshot(q.reference_chunks) for q in rows]
+        chunk_ids = {src["chunk_id"] for entry in evidence for src in entry["sources"] if type(src["chunk_id"]) is int}
+        current = {hit.chunk_id: hit for hit in self.rag.practice_chunks(student_id, list(chunk_ids))}
+        if any(not self._matching_pins(entry, current) for entry in evidence):
+            raise BusinessException("题库与当前材料不一致，请重新生成问题")
+
+    def _pinned_hits(self, student_id, evidence, allowed_document_ids=None):
+        """Resolve saved evidence against current private passages before reusing a question."""
+        ids = [src["chunk_id"] for src in evidence["sources"] if type(src["chunk_id"]) is int]
+        hits = self.rag.practice_chunks(student_id, ids) if ids else []
+        return self._matching_pins(evidence, {hit.chunk_id: hit for hit in hits}, allowed_document_ids)
+
+    @staticmethod
+    def _matching_pins(evidence, current, allowed_document_ids=None):
+        hits = []
+        for src in evidence["sources"]:
+            if type(src["chunk_id"]) is not int or type(src["document_id"]) is not int:
+                return []
+            hit = current.get(src["chunk_id"])
+            if (not hit or src["document_id"] != hit.document_id
+                    or (allowed_document_ids is not None and hit.document_id not in allowed_document_ids)
+                    or not isinstance(src.get("excerpt"), str) or not src["excerpt"].strip()
+                    or src["excerpt"] not in hit.content):
+                return []
+            hits.append(hit)
+        points = evidence.get("rubric", [])
+        if points and marking_points(points, [_source(hit) for hit in hits]) != points:
+            return []
+        return hits
 
     def _live_material(self, student_id, document_ids, previous, answer=""):
         """Select authorized report and code excerpts; revisit exact anchors of cached questions."""
@@ -328,10 +351,9 @@ class DefenseService:
                     or any(not isinstance(p, dict) or not isinstance(p.get("expectation"), str)
                            or p["expectation"] in used for p in points)):
                 continue
-            current = [_source(s) for s in self.rag.practice_chunks(student_id, [s["chunk_id"] for s in pinned])]
+            current = [_source(s) for s in self._pinned_hits(student_id, evidence, allowed)]
             by_id = {src["chunk_id"]: src for src in current}
-            if (len(current) == len(pinned) and marking_points(points, current) == points
-                    and all(usable_quote(by_id[cid], point["expectation"])
+            if (current and all(usable_quote(by_id[cid], point["expectation"])
                             for point in points for cid in point["source_ids"])):
                 cached = LiveQuestion(row.question, False, mark_snapshot(current, points))
                 break
@@ -380,7 +402,7 @@ class DefenseService:
             result = self._live_current(session)
             self.db.commit()
             return result
-        self._confirm_live_evidence(student_id, doc_ids, draft)
+        self._confirm_live_evidence(student_id, doc_ids, draft.evidence)
         session = AIDefenseSession(student_id=student_id, topic_id=topic_id, status="CREATED",
                                    question_count=question_count, live_request_id=request_id,
                                    live_document_ids=json.dumps(doc_ids))
@@ -396,12 +418,8 @@ class DefenseService:
         self.db.commit()
         return result
 
-    def _confirm_live_evidence(self, student_id, doc_ids, draft):
-        evidence = snapshot(draft.evidence)
-        sources = [_source(hit) for hit in self.rag.practice_chunks(student_id, [
-            s["chunk_id"] for s in evidence["sources"]])]
-        if (not sources or not {s["document_id"] for s in sources} <= set(doc_ids)
-                or marking_points(evidence["rubric"], sources) != evidence["rubric"]):
+    def _confirm_live_evidence(self, student_id, doc_ids, raw):
+        if not self._pinned_hits(student_id, snapshot(raw), doc_ids):
             raise BusinessException("本轮材料已更新，请重新进入本人的视频答辩", 40900)
 
     def _live_current(self, session: AIDefenseSession) -> dict:
@@ -412,6 +430,8 @@ class DefenseService:
         ).order_by(AIDefenseTurn.turn_no.desc()).limit(1))
         if turn is None:
             raise BusinessException("没有可继续的问答轮次", 40900)
+        self._confirm_live_evidence(session.student_id, json.loads(session.live_document_ids or "[]"),
+                                    turn.reference_chunks)
         return {"session_id": session.id, "finished": False, **self._turn_item(turn)}
 
     def _live_answer(self, session: AIDefenseSession, turn_no: int, answer: str, *, lock: bool = False):
@@ -428,6 +448,8 @@ class DefenseService:
             return None  # Idempotent replay, including a lost last-turn response.
         if turn.student_answer is not None or session.status != "RUNNING":
             raise BusinessException("该轮已结束，请继续当前问题", 40900)
+        self._confirm_live_evidence(session.student_id, json.loads(session.live_document_ids or "[]"),
+                                    turn.reference_chunks)
         return turn
 
     def advance_live(self, student_id: int, session_id: int, turn_no: int, answer: str, *,
@@ -463,7 +485,7 @@ class DefenseService:
                 session.report_status = "pending"
                 transition(self.db, PRACTICE_SESSION, session, "finish", None)
             else:
-                self._confirm_live_evidence(student_id, doc_ids, decision)
+                self._confirm_live_evidence(student_id, doc_ids, decision.evidence)
                 if decision.follow:
                     turn.follow_up_question = decision.text
                 self.db.add(AIDefenseTurn(session_id=session_id, turn_no=turn_no + 1,
@@ -489,17 +511,23 @@ class DefenseService:
 
     def _prepare_spoken_turn(self, session: AIDefenseSession, turn: AIDefenseTurn) -> None:
         """Repair old, unspoken prompts from the same still-authorized passages."""
-        if oral_question(turn.question):
+        evidence = snapshot(turn.reference_chunks)
+        hits = self._pinned_hits(session.student_id, evidence) if evidence["sources"] else []
+        if evidence["sources"] and not hits:
+            raise BusinessException("旧题的材料已更新，请用当前材料重新生成练习", 40900)
+        if hits and oral_question(turn.question):
             return
-        pinned = _stored_sources(turn.reference_chunks)
-        hits = self.rag.practice_chunks(session.student_id, [s["chunk_id"] for s in pinned]) if pinned else []
-        if not hits or len(hits) != len(pinned):
-            raise BusinessException("旧题缺少可核对的材料，请重新开始一次视频答辩", 40900)
+        if not hits:
+            # Old banks without citations have no trustworthy link to this cycle. Replace
+            # the pending text in the same turn using the student's current material.
+            hits = self.rag.retrieve_practice("项目设计、实现与验证", session.student_id, top_k=4)
+            if not hits:
+                raise BusinessException("旧题缺少可核对的材料，请重新开始一次视频答辩", 40900)
         previous = list(self.db.scalars(select(AIDefenseTurn).where(
             AIDefenseTurn.session_id == session.id, AIDefenseTurn.turn_no < turn.turn_no
         ).order_by(AIDefenseTurn.turn_no)))
         preceding = None
-        if turn.is_follow_up and previous:
+        if turn.is_follow_up and previous and evidence["sources"]:
             preceding = {"question": previous[-1].question, "answer": previous[-1].student_answer}
         topic = self.db.get(GraduationTopic, session.topic_id)
         user_id = self.db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == session.student_id))
@@ -601,6 +629,19 @@ class DefenseService:
                 "sources": evidence["sources"],
                 "assessment": evidence.get("assessment", []) if turn.student_answer is not None else []}
 
+    def _review_items(self, session, turns):
+        items = [self._turn_item(turn) for turn in turns]
+        ids = {src["chunk_id"] for item in items for src in item["sources"] if type(src["chunk_id"]) is int}
+        options = {"historical": True} if session.status == "FINISHED" else {}
+        hits = self.rag.practice_chunks(session.student_id, list(ids), **options) if ids else []
+        current = {hit.chunk_id: hit for hit in hits}
+        for item, turn in zip(items, turns):
+            hits = self._matching_pins(snapshot(turn.reference_chunks), current)
+            item["sources"] = [_source(hit) for hit in hits]
+            if not hits:
+                item["assessment"] = []
+        return items
+
     def evaluate_answer(self, student_id: int, session_id: int, question: str, answer: str, user_id: int) -> dict:
         session = self._own_session(student_id, session_id, lock=True)
         if session.live_request_id or session.status != "RUNNING":
@@ -614,7 +655,7 @@ class DefenseService:
             raise BusinessException("没有识别到回答，请再回答一次")
         if turn.student_answer is not None:
             if answer == turn.student_answer:
-                return {**self._turn_item(turn), "feedback": turn.ai_feedback, "finished": False}
+                return {**self._review_items(session, [turn])[0], "feedback": turn.ai_feedback, "finished": False}
             raise BusinessException("此轮已评分，请查看反馈并继续下一题", 40900)
 
         self._grade(session, turn, answer, user_id)
@@ -650,11 +691,12 @@ class DefenseService:
                *, claim: str | None = None) -> bool:
         student_id, session_id, turn_id = session.student_id, session.id, turn.id
         deferred = claim is not None
-        pinned = _stored_sources(turn.reference_chunks)
-        if pinned:
-            hits = self.rag.practice_chunks(student_id, [s["chunk_id"] for s in pinned])
+        evidence = snapshot(turn.reference_chunks)
+        if evidence["sources"]:
+            allowed = json.loads(session.live_document_ids) if deferred and session.live_document_ids is not None else None
+            hits = self._pinned_hits(student_id, evidence, allowed)
             # 重新索引会产生新 chunk；不把旧快照当作仍然可用的引用继续评分。
-            if len(hits) != len(pinned):
+            if not hits:
                 raise BusinessException("本题的材料已更新或移除，请使用最新材料重新生成练习")
         else:
             # 兼容升级前已在进行中的练习。无已授权的真实材料时保留待答状态。
@@ -836,7 +878,7 @@ class DefenseService:
                     "scores": {"accuracy": t.accuracy_score, "logic": t.logic_score,
                                "clarity": t.clarity_score, "depth": t.depth_score},
                     "sources": [{"document_name": s["document_name"], "section": s["section"]}
-                                for s in _stored_sources(t.reference_chunks)]} for t in turns]
+                                for s in item["sources"]]} for t, item in zip(turns, self._review_items(session, turns))]
         system = resolve_system_prompt(self.db, "DEFENSE_REPORT")
         prompt = defense_report_prompt(topic.title if topic else "", records, overall_score)
         user_id = self.db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == student_id))
@@ -896,7 +938,7 @@ class DefenseService:
         if session.report_status == "ready":
             report["report_status"] = "ready"
             report["score_basis"] = "main_questions"
-        report["turns"] = [self._turn_item(t) for t in turns]
+        report["turns"] = self._review_items(session, turns)
         report["observation_counts"] = self._observation_counts(session.id)
         report["session_id"] = session.id
         report["overall_score"] = session.overall_score
@@ -924,7 +966,7 @@ class DefenseService:
             "id": session.id, "status": session.status, "question_count": session.question_count,
             "live": bool(session.live_request_id),
             "answered_count": session.answered_count,
-            "turns": [self._turn_item(t) for t in turns],
+            "turns": self._review_items(session, turns),
         }
 
     # ---------- PPT 大纲 ----------
