@@ -155,33 +155,22 @@ def collect(db, retention_days: int = DEFAULT_RETENTION_DAYS, dry_run: bool = Tr
         ).scalars().all()
         if not batch:
             break
-        # 先在数据库事务中删除记录并提交, 确认没有并发外键引用后再删物理文件,
-        # 避免事务回滚时磁盘文件已被不可逆删除。
-        committed: list[tuple[SysFile, dict]] = []
+        # 在行锁保护下逐个删除物理文件: 仅当物理删除成功(或文件已不存在)才删除数据库记录,
+        # 失败时保留记录以便下次定时任务自动重试, 避免磁盘残留永久孤儿文件。
         for record in batch:
-            committed.append((record, {
-                "id": record.id,
-                "original_name": record.original_name,
-                "size": record.size,
-                "storage_path": record.storage_path,
-            }))
-            db.delete(record)
-        last_id = batch[-1].id
-        db.commit()  # 每批一个事务: 单批失败不影响已提交批次
-        for record, meta in committed:
             freed = _remove_physical(record)
             if freed is None:
                 summary["failed"] += 1
                 _append_item(summary["items"], record, "delete_failed")
-                logger.warning("数据库记录已清理但物理文件删除失败 file_id=%s storage_path=%s",
-                               meta["id"], meta["storage_path"])
                 continue
             _append_item(summary["items"], record, "deleted")
             summary["freed_bytes"] += freed
             summary["deleted"] += 1
-            # 写操作留痕: 每条一条 logger.info, 不进 operation_log(避免刷表)
             logger.info("孤儿文件已清理 file_id=%s original_name=%s size=%s storage_path=%s",
-                        meta["id"], meta["original_name"], meta["size"], meta["storage_path"])
+                        record.id, record.original_name, record.size, record.storage_path)
+            db.delete(record)
+        last_id = batch[-1].id
+        db.commit()  # 每批一个事务: 单批失败不影响已提交批次
         if len(batch) < GC_BATCH_SIZE:
             break
 

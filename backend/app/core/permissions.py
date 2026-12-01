@@ -138,15 +138,7 @@ class PermissionService:
     def ensure_teacher_can_access_student(cls, db: Session, user: CurrentUser, student_id: int) -> None:
         if user.role == Role.ADMIN.value:
             return
-        matched = db.execute(
-            select(TopicSelection.id).where(
-                TopicSelection.teacher_id == user.profile_id,
-                TopicSelection.student_id == student_id,
-                TopicSelection.status == "APPROVED",
-                TopicSelection.active_flag == 1,
-            ).limit(1)
-        ).scalar_one_or_none()
-        if matched is None:
+        if student_id not in cls.teacher_student_ids(db, user.profile_id):
             raise PermissionDeniedException("无权访问该学生(该学生未选择您的题目)")
 
     @staticmethod
