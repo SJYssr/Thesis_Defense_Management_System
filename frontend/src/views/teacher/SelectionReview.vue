@@ -209,8 +209,9 @@ async function load() {
   try {
     loadingText.value = '加载中…'
     const result = await reviewList(listLoader, query)
-    items.value = result.items.map((row: any) => ({
+    items.value = result.items.map((row: any, i: number) => ({
       ...row,
+      index: (query.page - 1) * query.page_size + i + 1,
       statusCn: STATUS_CN[row.status] || row.status,
       statusClass: STATUS_CLASS[row.status] || 's-withdraw',
     }))

@@ -122,7 +122,7 @@
 
       <div class="pagination-bar">
         <span class="page-total">共 {{ total }} 条数据</span>
-        <el-select v-model="pageSize" size="small" class="page-size">
+        <el-select v-model="pageSize" size="small" class="page-size" @change="onSearch">
           <el-option label="10条/页" :value="10" />
           <el-option label="20条/页" :value="20" />
         </el-select>
@@ -251,7 +251,7 @@ const pagedRows = computed<TopicRow[]>(() => rows.value.map((r, i) => ({
   status: r.status === 'PUBLISHED' ? '已发布' : r.status === 'DRAFT' ? '待发布' : '已关闭',
   publishTime: r.publish_time?.slice(0, 10) || '—',
   typeClass: TYPE_CLASS[r.topic_type || ''] || 't-gray',
-  statusClass: r.status === 'DRAFT' ? 's-pending' : 's-published',
+  statusClass: r.status === 'DRAFT' ? 's-pending' : r.status === 'CLOSED' ? 's-closed' : 's-published',
 })))
 
 function filterParams() {
@@ -293,19 +293,24 @@ const form = reactive({
   major_id: null as number | null, type: '软件开发', teacher_id: null as number | null, expect: 1,
 })
 const formMajors = computed(() => majorOptions.value.filter(m => !form.college_id || m.college_id === form.college_id))
-function openCreate() {
+async function ensureTeachers() {
+  if (!teacherOptions.value.length) teacherOptions.value = await loadTeachers()
+}
+async function openCreate() {
   editing.value = false
   Object.assign(form, { id: 0, title: '', description: '', requirements: '', college_id: null,
                         major_id: null, type: '软件开发', teacher_id: null, expect: 1 })
   dialogVisible.value = true
+  await ensureTeachers()
 }
-function openEdit(row: TopicRow) {
+async function openEdit(row: TopicRow) {
   editing.value = true
   const major = majorOptions.value.find(m => m.id === row.major_id)
   Object.assign(form, { id: row.id, title: row.title, description: row.description || '',
     requirements: row.requirements || '', college_id: major?.college_id || null,
     major_id: row.major_id, type: row.type, teacher_id: row.teacher_id, expect: row.expect })
   dialogVisible.value = true
+  await ensureTeachers()
 }
 async function saveForm() {
   if (!form.title.trim() || !form.teacher_id) { ElMessage.warning('请填写题目名称并选择指导教师'); return }
@@ -370,12 +375,11 @@ async function loadTeachers() {
   return teachers
 }
 onMounted(async () => {
-  const [colleges, majors, teachers] = await Promise.all([
-    userAdminApi.colleges(), userAdminApi.majors(), loadTeachers(),
+  const [colleges, majors] = await Promise.all([
+    userAdminApi.colleges(), userAdminApi.majors(),
   ])
   collegeOptions.value = colleges.data
   majorOptions.value = majors.data
-  teacherOptions.value = teachers
   await refresh()
 })
 </script>
@@ -542,6 +546,7 @@ onMounted(async () => {
 .page-size { width: 96px; margin-right: 12px; }
 .pager { margin-left: auto; }
 
+.s-closed { color: #7a869a; background: #f1f3f6; }
 .detail-text {
   white-space: pre-wrap;
   color: #606266;

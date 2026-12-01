@@ -276,8 +276,9 @@ async function load() {
     loadingText.value = '加载中…'
     // 阶段列表后端只有 keyword 参数: 日期维度不可下推, 已由筛选区的禁用日期控件显式标注
     const result = await reviewList(listLoader, query, { supportsDateRange: false })
-    items.value = result.items.map((row: any) => ({
+    items.value = result.items.map((row: any, i: number) => ({
       ...row,
+      index: (query.page - 1) * query.page_size + i + 1,
       statusCn: STATUS_CN[row.status] || row.status,
       statusClass: STATUS_CLASS[row.status] || 's-withdraw',
     }))
