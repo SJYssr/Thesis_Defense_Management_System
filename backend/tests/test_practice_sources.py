@@ -15,9 +15,11 @@ from app.ai.document.source_archive import parse_source_archive
 from app.ai.embedding.factory import LocalHashEmbedding
 from app.ai.llm.factory import AIServiceUnavailable
 from app.ai.rag.rag_service import RAGService
+from app.core.exceptions import FileException
 from app.models.ai import AIDocument, AIDocumentChunk
 from app.models.business import GraduationCycle, GraduationMaterialFile
 from app.models.system import SysFile
+from app.models.user import SysUser
 from app.modules.ai.router import document_status, list_documents
 from app.modules.material import router as materials
 from app.tasks.dispatcher import index_uploaded_material
@@ -71,6 +73,64 @@ class PracticeSourcesTest(unittest.TestCase):
         self.assertEqual(json.loads(response.body)["code"], 0)
         self.assertEqual(len(bg.tasks), 1)
         return self.db.get(AIDocument, bg.tasks[0].args[0])
+
+    def test_file_origin_is_checked_before_parsing_and_embedding(self):
+        doc = self.upload()
+        file = self.db.get(SysFile, doc.file_id)
+        # A formal attachment alone does not establish the origin of a student's upload.
+        self.db.add(SysUser(id=6, username="different", real_name="其他学生", password_hash="x", role="STUDENT"))
+        file.uploader_id = 6
+        self.db.commit()
+        with patch("app.ai.rag.rag_service.parse_source_archive") as parse, \
+                patch("app.ai.rag.rag_service.EmbeddingFactory.get") as embed:
+            with self.assertRaises(FileException):
+                self.rag.index_document(doc.id)
+            parse.assert_not_called()
+            embed.assert_not_called()
+        file.uploader_id = STUDENT.id
+        self.db.commit()
+        self.rag.index_document(doc.id)
+        self.assertTrue(self.rag.practice_documents(STUDENT.profile_id))
+
+    def test_admin_import_needs_a_formal_binding_to_the_student(self):
+        doc = self.upload()
+        self.db.add(SysUser(id=8, username="importer", real_name="教务", password_hash="x", role="ADMIN"))
+        self.db.get(SysFile, doc.file_id).uploader_id = 8
+        self.db.commit()
+        self.rag.index_document(doc.id)
+        self.assertEqual([row.id for row in self.rag.practice_documents(STUDENT.profile_id)], [doc.id])
+        file = self.db.get(SysFile, doc.file_id)
+        file.business_type, file.business_id = "MATERIAL", 777
+        self.db.commit()
+        with self.assertRaises(FileException):
+            self.rag.index_document(doc.id)
+        file.business_type = file.business_id = None
+        self.db.delete(self.db.scalar(select(GraduationMaterialFile)))
+        self.db.commit()
+        with self.assertRaises(FileException):
+            self.rag.index_document(doc.id)
+
+    def test_global_reference_file_requires_admin_and_no_private_business_links(self):
+        doc = self.upload()
+        file = self.db.get(SysFile, doc.file_id)
+        self.db.add(SysUser(id=8, username="librarian", real_name="教务", password_hash="x", role="ADMIN"))
+        file.uploader_id = 8
+        doc.document_type, doc.scope = "REFERENCE", "GLOBAL"
+        doc.student_id = doc.cycle_id = doc.topic_id = None
+        self.db.commit()
+        with patch("app.ai.rag.rag_service.parse_document", return_value=[]) as parse:
+            with self.assertRaises(FileException):
+                self.rag._read_sections(doc)
+            parse.assert_not_called()
+            self.db.delete(self.db.scalar(select(GraduationMaterialFile)))
+            file.business_type = file.business_id = None
+            self.db.commit()
+            self.assertEqual(self.rag._read_sections(doc), [])
+            parse.assert_called_once()
+            file.uploader_id = STUDENT.id
+            self.db.commit()
+            with self.assertRaises(FileException):
+                self.rag._read_sections(doc)
 
     def test_source_filters_and_line_location(self):
         sections = parse_source_archive(str(self.path))
@@ -185,7 +245,7 @@ class PracticeSourcesTest(unittest.TestCase):
         doc = self.upload()
         self.rag.index_document(doc.id)
         with patch("app.tasks.dispatcher.dispatch_index_task", side_effect=RuntimeError("queue connection lost")), \
-                patch("app.db.mysql.SessionLocal", return_value=Session(self.engine)):
+                patch("app.db.session.SessionLocal", return_value=Session(self.engine)):
             index_uploaded_material(doc.id)
         self.db.refresh(doc)
         self.assertEqual(doc.index_status, "SUCCESS")

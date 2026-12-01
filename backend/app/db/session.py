@@ -1,4 +1,4 @@
-"""MySQL 引擎与会话: FastAPI 依赖注入 get_db, 同步驱动 + 线程池."""
+"""PostgreSQL 引擎与会话: FastAPI 依赖注入 get_db, 同步驱动 + 线程池."""
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 

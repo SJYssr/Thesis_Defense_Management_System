@@ -1,8 +1,8 @@
 """RAG 隔离/降级单测(D42/D43/D44/D45).
 
 覆盖:
-1. D42: 索引时无条件写 MySQL embedding 降级副本(即使当前走 Redis 模式);
-2. D43: 全局知识库(student_id IS NULL)在 MySQL 降级路径与关键词路径都能命中;
+1. D42: 索引时无条件写 PostgreSQL embedding 降级副本(即使当前走 Redis 模式);
+2. D43: 全局知识库(student_id IS NULL)在 PostgreSQL 降级路径与关键词路径都能命中;
 3. D44: 向量命中他人 chunk 时, 回表 student 过滤必须把它挡掉(索引残留不串学生);
 4. D45: 阶段报告按当前 cycle 取, 历史脏数据不再触发 MultipleResultsFound。
 """
@@ -49,9 +49,9 @@ _ID_SEQ: dict[type, int] = {}
 
 
 def _enable_sqlite_autoincrement(model) -> None:
-    """SQLite 下 BigInteger 主键不自增(仅 MySQL 侧 AUTO_INCREMENT), 这里补上 MySQL 语义.
+    """SQLite 下 BigInteger 主键不自增(PostgreSQL 侧由数据库序列生成), 这里补上 PostgreSQL 语义.
 
-    被测服务代码在 mysql 里允许不传 id 建 AIDocument, 测试要跑在内存库上就必须还原这一点。
+    被测服务代码在 PostgreSQL 里允许不传 id 建 AIDocument, 测试要跑在内存库上就必须还原这一点。
     """
     if model in _AUTOINCREMENT_READY:
         return
@@ -83,7 +83,7 @@ class RagIsolationTest(unittest.TestCase):
         LLMFactory.reset()
         EmbeddingFactory.reset()
         reset_ollama_probe_cache()
-        # StaticPool: 让 _search_mysql 内部新建的 Session 与测试共用同一条内存库连接
+        # StaticPool: 让 _search_postgresql 内部新建的 Session 与测试共用同一条内存库连接
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                                     poolclass=StaticPool)
         Base.metadata.create_all(self.engine)
@@ -105,9 +105,11 @@ class RagIsolationTest(unittest.TestCase):
 
     def _add_chunk(self, cid: int, student_id: int | None, content: str, embedding: list[float] | None = None):
         emb = embedding or EmbeddingFactory.get().embed_one(content)
-        row = AIDocumentChunk(id=cid, document_id=1, student_id=student_id, topic_id=None,
-                              scope="GLOBAL" if student_id is None else "STUDENT",
-                              document_type="THESIS" if student_id is not None else "DEFENSE_RULE",
+        scope = "GLOBAL" if student_id is None else "STUDENT"
+        kind = "DEFENSE_RULE" if student_id is None else "THESIS"
+        self.db.add(AIDocument(id=cid, student_id=student_id, scope=scope, document_type=kind, document_name=f"材料{cid}"))
+        row = AIDocumentChunk(id=cid, document_id=cid, student_id=student_id, topic_id=None,
+                              scope=scope, document_type=kind,
                               chunk_index=cid, section_title=f"章节{cid}", content=content,
                               token_count=len(content), embedding=vec_to_b64(emb))
         self.db.add(row)
@@ -116,15 +118,15 @@ class RagIsolationTest(unittest.TestCase):
 
     # ---------- D43 ----------
 
-    def test_global_chunk_retrievable_in_mysql_fallback(self):
-        """全局 chunk(student_id IS NULL) 必须在 MySQL 降级路径被检索到."""
+    def test_global_chunk_retrievable_in_postgresql_fallback(self):
+        """全局 chunk(student_id IS NULL) 必须在 PostgreSQL 降级路径被检索到."""
         emb = EmbeddingFactory.get().embed_one("毕业设计状态机包含选题开题中期终期四个阶段")
         self._add_chunk(1, OWN, "本系统状态机包含选题开题中期终期四个阶段", emb)
         self._add_chunk(2, GLOBAL, "毕业设计答辩通用规范 迟到十分钟视为缺席", emb)
         self._add_chunk(3, OTHER, "他人私有论文 预算预测模型", emb)
 
         with mock.patch.object(VectorStore, "_probe_redis", return_value=False), \
-                mock.patch("app.db.mysql.SessionLocal", self.SessionFactory):
+                mock.patch("app.db.session.SessionLocal", self.SessionFactory):
             hits = [cid for cid, _ in vector_store.search(emb, OWN, None, top_k=5)]
 
         self.assertIn(1, hits, "本人 chunk 应命中")
@@ -141,6 +143,53 @@ class RagIsolationTest(unittest.TestCase):
 
         self.assertIn(2, hits, "D43: 关键词路径同样要覆盖全局 chunk")
         self.assertNotIn(3, hits)
+
+    def test_inconsistent_scope_and_owner_are_excluded_from_both_indices(self):
+        emb = self._add_chunk(1, OWN, "设计材料")
+        self._add_chunk(2, GLOBAL, "设计材料", emb)
+        self._add_chunk(3, OWN, "设计材料", emb)
+        self.db.get(AIDocumentChunk, 1).scope = "GLOBAL"
+        self.db.get(AIDocumentChunk, 2).scope = "STUDENT"
+        self.db.commit()
+        with mock.patch.object(VectorStore, "_probe_redis", return_value=False), \
+                mock.patch("app.db.session.SessionLocal", self.SessionFactory):
+            self.assertEqual([i for i, _ in vector_store.search(emb, OWN, None, 5)], [3])
+            self.assertEqual(vector_store.search(emb, OWN, [], 5), [])
+            self.assertEqual(vector_store.search(emb, OWN, None, 5, document_ids=[]), [])
+            self.assertEqual(vector_store.search(emb, None, None, 5, document_ids=[1]), [])
+        hits = HybridRetriever(self.db).keyword_search("设计材料", OWN, None, 5)
+        self.assertEqual([i for i, _ in hits], [3])
+
+    def test_parent_document_controls_general_recall_before_reranking(self):
+        emb = self._add_chunk(1, OWN, "设计材料")
+        self._add_chunk(2, GLOBAL, "设计材料", emb)
+        self._add_chunk(3, OWN, "设计材料", emb)
+        self._add_chunk(4, GLOBAL, "设计材料", emb)
+        self.db.get(AIDocument, 1).student_id = OTHER
+        self.db.get(AIDocument, 2).scope = "STUDENT"
+        self.db.commit()
+        with mock.patch.object(VectorStore, "_probe_redis", return_value=False), \
+                mock.patch("app.db.session.SessionLocal", self.SessionFactory):
+            self.assertEqual({i for i, _ in vector_store.search(emb, OWN, None)}, {3, 4})
+        retriever = HybridRetriever(self.db)
+        self.assertEqual({i for i, _ in retriever.keyword_search("设计材料", OWN, None)}, {3, 4})
+        with mock.patch.object(vector_store, "search", return_value=[(i, 1) for i in range(1, 5)]), \
+                mock.patch.object(retriever, "_apply_rerank", return_value=None) as rerank:
+            self.assertEqual({hit.chunk_id for hit in retriever.retrieve("设计材料", OWN, None)}, {3, 4})
+            self.assertEqual(set(rerank.call_args.args[2]), {3, 4})
+            self.assertEqual([hit.chunk_id for hit in retriever.retrieve("设计材料", None, None)], [4])
+
+    def test_redis_recall_requests_only_scores_and_parses_both_reply_shapes(self):
+        store = VectorStore()
+        for rows in ([1, b"rag:chunk:31", [b"__score", b"0.25"]],
+                     [1, [b"rag:chunk:31", [b"__score", b"0.25"]]]):
+            with self.subTest(rows=rows), mock.patch.object(store, "_probe_redis", return_value=True), \
+                    mock.patch("app.ai.vector.store.redis_client.execute_command", return_value=rows) as search:
+                self.assertEqual(store.search([1, 0], OWN, ["THESIS"], 1, document_ids=[9]), [(31, 0.75)])
+                args = search.call_args.args
+                pos = args.index("RETURN")
+                self.assertEqual(args[pos + 1:pos + 3], ("1", "__score"))
+                self.assertIn("@scope:{STUDENT}", args[2])
 
     # ---------- D44 ----------
 
@@ -169,7 +218,7 @@ class RagIsolationTest(unittest.TestCase):
 
     # ---------- D42 ----------
 
-    def test_index_always_writes_mysql_embedding_copy(self):
+    def test_index_always_writes_postgresql_embedding_copy(self):
         doc = AIDocument(id=1, student_id=OWN, document_type="THESIS", document_name="毕业论文",
                          scope="STUDENT", index_status="WAITING", version=1,
                          content_text=f"# 第一章 系统概述\n本系统采用分层架构实现答辩管理, {FILLER}\n\n"
@@ -187,7 +236,7 @@ class RagIsolationTest(unittest.TestCase):
         ).scalars().all()
         self.assertTrue(rows, "文档应被切分为若干 chunk")
         for row in rows:
-            self.assertIsNotNone(row.embedding, "D42: Redis 模式下也必须写 MySQL 降级副本")
+            self.assertIsNotNone(row.embedding, "D42: Redis 模式下也必须写 PostgreSQL 降级副本")
             self.assertGreater(len(b64_to_vec(row.embedding)), 0)
         stub.upsert_chunk.assert_called()
 
@@ -216,7 +265,7 @@ class RagIsolationTest(unittest.TestCase):
         self.db.commit()
 
         stub = mock.Mock()
-        stub.mode = "mysql"
+        stub.mode = "postgresql"
         with mock.patch("app.ai.rag.rag_service.vector_store", stub):
             RAGService(self.db).index_stage_reports(OWN)  # 旧实现: MultipleResultsFound
 
@@ -232,7 +281,7 @@ class RagIsolationTest(unittest.TestCase):
         self.db.commit()
 
         stub = mock.Mock()
-        stub.mode = "mysql"
+        stub.mode = "postgresql"
         with mock.patch("app.ai.rag.rag_service.vector_store", stub):
             RAGService(self.db).index_stage_reports(OWN)  # 不得抛 MultipleResultsFound
 

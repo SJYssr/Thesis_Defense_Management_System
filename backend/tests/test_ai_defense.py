@@ -22,7 +22,7 @@ from app.ai.rag.retriever import RetrievedChunk
 from app.core.exceptions import BusinessException, register_exception_handlers
 from app.core.permissions import CurrentUser, require_student
 from app.db.base import Base
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models import all as _all_models  # noqa: F401
 from app.models.ai import (
     AIDefenseQuestion,
@@ -370,7 +370,10 @@ class AiDefenseBoundaryTest(unittest.TestCase):
                                   is_follow_up=1))
         self.db.commit()
 
-        result = DefenseService(self.db).next_question(STUDENT, session.id)
+        with mock.patch.object(RAGService, "retrieve_practice", return_value=[self._hit()]), \
+                mock.patch.object(LLMFactory, "get", return_value=MockLLM()):
+            result = DefenseService(self.db).next_question(STUDENT, session.id)
+        self.assertEqual([s["chunk_id"] for s in result["sources"]], [self._hit().chunk_id])
         self.assertFalse(result.get("finished"), "追问轮计入会让学生正题没答完就提前交卷")
         self.assertIn("question", result)
 
@@ -483,7 +486,11 @@ class AiDefenseBoundaryTest(unittest.TestCase):
         svc = DefenseService(self.db)
         sources = [self._source(), dict(self._source(), chunk_id=11, document_id=2, document_type="SOURCE_CODE",
                                          section="src/main.py L4-12", document_name="工程.zip", excerpt="def parse(raw):")]
-        with mock.patch.object(DefenseService, "_generation_sources", return_value=sources), \
+        source_hits = {s["chunk_id"]: RetrievedChunk(s["chunk_id"], s["document_id"], s["document_type"],
+                        s["section"], s["excerpt"], 1, extra={"document_name": s["document_name"]}) for s in sources}
+        with mock.patch.object(RAGService, "practice_chunks",
+                               side_effect=lambda _, ids: [source_hits[i] for i in ids if i in source_hits]), \
+                mock.patch.object(DefenseService, "_generation_sources", return_value=sources), \
                 mock.patch.object(RAGService, "practice_documents", return_value=[
                     AIDocument(id=1), AIDocument(id=2)]), mock.patch.object(LLMFactory, "get", return_value=MockLLM()):
             bank = svc.generate_questions(STUDENT, USER_ID, question_count=3)
@@ -531,6 +538,7 @@ class AiDefenseBoundaryTest(unittest.TestCase):
             json.dumps(grade), json.dumps({"questions": [{"question": repaired, "source_ids": [10], "rubric": [point]}]})]
         svc = DefenseService(self.db)
         with mock.patch.object(RAGService, "retrieve_practice", return_value=[self._hit()]), \
+                mock.patch.object(RAGService, "practice_chunks", return_value=[self._hit()]), \
                 mock.patch.object(LLMFactory, "get", return_value=llm):
             svc.evaluate_answer(STUDENT, session.id, question, "是", USER_ID)
             follow_up = svc.next_question(STUDENT, session.id)
@@ -668,6 +676,7 @@ class AiDefenseBoundaryTest(unittest.TestCase):
         llm.name = "test"
         llm.complete.side_effect = [reply(dirty), reply(good)]
         with mock.patch.object(LLMFactory, "get", return_value=llm), \
+                mock.patch.object(RAGService, "practice_chunks", return_value=[self._hit()]), \
                 mock.patch.object(DefenseService, "_generation_sources", return_value=[source]):
             bank = svc.generate_questions(STUDENT, USER_ID, question_count=1)
         self.assertEqual([item["question"] for item in bank], [good])
@@ -683,7 +692,7 @@ class AiDefenseBoundaryTest(unittest.TestCase):
                 mock.patch.object(RAGService, "practice_chunks", return_value=[self._hit()]) as lookup:
             restored = svc.next_question(STUDENT, session.id)
             repeated = svc.next_question(STUDENT, session.id)
-        lookup.assert_called_once_with(STUDENT, [10])
+        self.assertEqual(lookup.call_args_list, [mock.call(STUDENT, [10]), mock.call(STUDENT, [10])])
         self.assertEqual(restored, repeated)
         self.assertEqual(restored["question"], good)
         self.assertEqual(restored["turn_no"], 1)
@@ -702,6 +711,7 @@ class AiDefenseBoundaryTest(unittest.TestCase):
             reply(["输入异常时是否继续入库？", "接口层会不会校验编号？", "存储层取第一条还是最后一条？"]),
             reply(["接口层如何判断温度记录可以入库？", "哪种输入能检验接口与存储之间的边界？"])]
         with mock.patch.object(LLMFactory, "get", return_value=llm), \
+                mock.patch.object(RAGService, "practice_chunks", return_value=[self._hit()]), \
                 mock.patch.object(DefenseService, "_generation_sources", return_value=[self._source()]):
             bank = DefenseService(self.db).generate_questions(STUDENT, USER_ID, question_count=3)
         second = json.loads(llm.complete.call_args.args[1])

@@ -1,7 +1,7 @@
 """AI/RAG 模型: 知识文档/Chunk元数据/对话/答辩会话/用量."""
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, BigIntPK, TimestampMixin
@@ -21,13 +21,29 @@ class AIDocument(Base, TimestampMixin):
     scope: Mapped[str] = mapped_column(String(16), default="STUDENT", index=True, comment="GLOBAL/STUDENT")
     version: Mapped[int] = mapped_column(Integer, default=1)
     index_status: Mapped[str] = mapped_column(String(16), default="WAITING", index=True)
+    index_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    index_retry_at: Mapped[datetime | None] = mapped_column(DateTime)
+    __table_args__ = (Index("ix_ai_document_index_due", "index_status", "index_retry_at"),)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     error_message: Mapped[str | None] = mapped_column(String(500))
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class VectorProjectionJob(Base):
+    """Committed work to synchronize current SQL chunks and delete retired Redis keys.
+
+    A job outlives a deleted document, so document_id deliberately has no foreign key.
+    """
+    __tablename__ = "vector_projection_job"
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    retired_ids: Mapped[list[int]] = mapped_column(JSON)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    due_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+
 class AIDocumentChunk(Base):
-    """Chunk 元数据存 MySQL; 向量优先存 Redis(RediSearch), 无 Search 模块时降级存本表 embedding 列."""
+    """Chunk 元数据存 PostgreSQL; 向量优先存 Redis(RediSearch), 无 Search 模块时降级存本表 embedding 列."""
 
     __tablename__ = "ai_document_chunk"
 

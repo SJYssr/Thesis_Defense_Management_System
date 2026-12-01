@@ -8,18 +8,20 @@
 5. 缓存: 同参数连续 2 次 search 只建索引 1 次, 指纹变化后重建;
 6. 边界: bm25_enabled=False / 空 query / 空语料 / 纯标点, 一律返回 [] 不抛。
 """
+import threading
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
 from unittest import mock
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.ai.rag.bm25 import BM25Index, clear_cache, tokenize
+from app.ai.rag.bm25 import BM25Index, cache_size, clear_cache, tokenize
 from app.core.config import settings
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
-from app.models.ai import AIDocumentChunk
+from app.models.ai import AIDocument, AIDocumentChunk
 
 OWN, OTHER = 21, 99
 
@@ -41,9 +43,11 @@ class Bm25IndexTest(unittest.TestCase):
 
     def _add(self, cid: int, content: str, student_id: int | None = OWN,
              document_type: str = "THESIS") -> int:
+        scope = "GLOBAL" if student_id is None else "STUDENT"
+        self.db.add(AIDocument(id=cid, student_id=student_id, scope=scope,
+                               document_type=document_type, document_name=f"材料{cid}"))
         self.db.add(AIDocumentChunk(
-            id=cid, document_id=1, student_id=student_id,
-            scope="GLOBAL" if student_id is None else "STUDENT",
+            id=cid, document_id=cid, student_id=student_id, scope=scope,
             document_type=document_type, chunk_index=cid,
             section_title=f"章节{cid}", content=content, token_count=len(content),
         ))
@@ -141,7 +145,9 @@ class Bm25IndexTest(unittest.TestCase):
 
         # 白名单外的类型值被丢弃(safe_document_types), 不报错、不注入
         injected = [cid for cid, _ in BM25Index(self.db, OWN, ["THESIS}}"]).search("答辩流程", 10)]
-        self.assertEqual(sorted(injected), [31, 32], "非法类型被丢弃后等同不过滤")
+        self.assertEqual(injected, [], "已指定的类型白名单为空时不得扩大检索范围")
+        self.assertEqual(BM25Index(self.db, OWN, []).search("答辩流程", 10), [])
+        self.assertEqual(BM25Index(self.db, OWN, document_ids=[]).search("答辩流程", 10), [])
 
     # ---------- 5. 缓存 ----------
 
@@ -165,6 +171,65 @@ class Bm25IndexTest(unittest.TestCase):
             self._add(43, "开题报告需说明研究背景与技术路线。")  # 指纹 (2, 42) -> (3, 43)
             BM25Index(self.db, OWN, None).search("答辩流程", 5)
             self.assertEqual(len(calls), 2, "指纹变化后必须重建并重新取数")
+
+    def test_distinct_scopes_build_in_parallel_and_respect_lru(self):
+        overlapping = threading.Barrier(2)
+
+        def load(index, _conds):
+            overlapping.wait(timeout=4)
+            return [(index.student_id, "答辩")]
+
+        def get(sid):
+            with Session(self.engine) as db:
+                return BM25Index(db, sid)._get_entry().chunk_ids
+
+        with mock.patch.object(BM25Index, "_load_rows", load), mock.patch.object(settings, "bm25_cache_size", 1):
+            with ThreadPoolExecutor(2) as pool:
+                self.assertEqual(list(pool.map(get, (OWN, OTHER))), [[OWN], [OTHER]])
+        self.assertEqual(cache_size(), 1)
+
+    def test_same_scope_shares_build_and_clear_drops_inflight_result(self):
+        started = threading.Event()
+        release = threading.Event()
+        waiting = threading.Event()
+
+        class ObservedFuture(Future):
+            def result(self, *args, **kwargs):
+                waiting.set()
+                return super().result(*args, **kwargs)
+
+        def load(index, _conds):
+            started.set()
+            self.assertTrue(release.wait(timeout=4))
+            return [(1, "答辩")]
+
+        def get():
+            with Session(self.engine) as db:
+                return BM25Index(db, OWN)._get_entry()
+
+        with mock.patch("app.ai.rag.bm25.Future", ObservedFuture), mock.patch.object(BM25Index, "_probe", return_value=(1, 1)):
+            with mock.patch.object(BM25Index, "_load_rows", side_effect=load, autospec=True) as loader:
+                with ThreadPoolExecutor(2) as pool:
+                    first = pool.submit(get)
+                    try:
+                        self.assertTrue(started.wait(timeout=4))
+                        second = pool.submit(get)
+                        self.assertTrue(waiting.wait(timeout=4))
+                        clear_cache()
+                    finally:
+                        release.set()
+                    self.assertIs(first.result(), second.result())
+                self.assertEqual(loader.call_count, 1)
+                self.assertEqual(cache_size(), 0)
+                self.assertEqual(get().chunk_ids, [1])
+                self.assertEqual(loader.call_count, 2)
+
+    def test_failed_build_can_retry(self):
+        self._add(44, "答辩流程")
+        with mock.patch.object(BM25Index, "_load_rows", side_effect=RuntimeError("读取失败")):
+            with self.assertRaisesRegex(RuntimeError, "读取失败"):
+                BM25Index(self.db, OWN)._get_entry()
+        self.assertEqual(BM25Index(self.db, OWN)._get_entry().chunk_ids, [44])
 
     # ---------- 6. 边界 ----------
 

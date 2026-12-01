@@ -1,25 +1,23 @@
-# 生产部署编排(roadmap 八十八): nginx(前端) + backend + celery-worker + mysql + redis
+# 生产部署编排(roadmap 八十八): nginx(前端) + backend + celery-worker + postgres + redis
 # 用法: docker compose -f docker-compose.prod.yml up -d --build
 # 首次启动后初始化: docker compose -f docker-compose.prod.yml exec backend python seed.py
 
 name: graduation-system-prod
 
 services:
-  mysql:
-    image: mysql:8.0
-    container_name: gs-mysql
+  postgres:
+    image: postgres:16
+    container_name: gs-postgres
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123456}
-      MYSQL_DATABASE: graduation_system
-      MYSQL_USER: graduation
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-graduation123}
+      POSTGRES_DB: graduation_system
+      POSTGRES_USER: graduation
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       TZ: Asia/Shanghai
     volumes:
-      - gs-mysql-data:/var/lib/mysql
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+      - gs-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root123456}"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -29,7 +27,7 @@ services:
     container_name: gs-redis
     restart: unless-stopped
     volumes:
-      - gs-redis-data:/data
+      - gs-pg-redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -44,11 +42,11 @@ services:
       APP_ENV: production
       # 必填且 >= 32 字符, 未设置时 compose 直接失败(避免用弱密钥上线)
       SECRET_KEY: ${SECRET_KEY:?请在 .env.prod 设置 SECRET_KEY(>=32 字符)}
-      MYSQL_HOST: mysql
-      MYSQL_PORT: "3306"
-      MYSQL_DATABASE: graduation_system
-      MYSQL_USER: graduation
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-graduation123}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: graduation_system
+      POSTGRES_USER: graduation
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       UPLOAD_DIR: /data/uploads
@@ -63,33 +61,42 @@ services:
     # 启动前先把迁移跑完, 再交给 uvicorn; 迁移失败则容器不启动(fail fast)
     command: sh -c "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
     depends_on:
-      mysql:
+      postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
 
-  worker:
+  worker-index: &worker
     build: ./backend
-    container_name: gs-worker
     restart: unless-stopped
-    environment:
-      <<: *backend-env
+    environment: *backend-env
     volumes:
       - gs-uploads:/data/uploads
     depends_on:
       backend:
-        # 等 backend 健康(迁移已跑完)后再起 worker, 避免 worker 抢在建表前查询
         condition: service_healthy
-    # Celery Worker(内嵌 Beat): 文档解析/Embedding/索引等重任务 + 每日逾期风险扫描调度
-    command: celery -A app.tasks.celery_app.celery_app worker -B --loglevel=info --concurrency=2
-    # backend 镜像里的 HEALTHCHECK 探的是 :8000 HTTP, worker 不跑 uvicorn, 会永久 unhealthy;
-    # 这里改成问 broker 自己: celery inspect ping 收到 pong 才算健康。
+    command: celery -A app.tasks.celery_app.celery_app worker -Q index --loglevel=info --concurrency=2
     healthcheck:
-      test: ["CMD-SHELL", "celery -A app.tasks.celery_app.celery_app inspect ping -d celery@$$HOSTNAME --timeout 5 || exit 1"]
+      test: ["CMD-SHELL", "celery -A app.tasks.celery_app.celery_app inspect ping -d celery@$$HOSTNAME --timeout 5 | grep -q pong"]
       interval: 30s
       timeout: 15s
       retries: 3
       start_period: 40s
+
+  worker-reports:
+    <<: *worker
+    command: celery -A app.tasks.celery_app.celery_app worker -Q reports --loglevel=info --concurrency=2
+
+  worker-maintenance:
+    <<: *worker
+    command: celery -A app.tasks.celery_app.celery_app worker -Q maintenance --loglevel=info --concurrency=2
+
+  beat:
+    <<: *worker
+    container_name: gs-beat
+    command: celery -A app.tasks.celery_app.celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule
+    healthcheck:
+      disable: true
 
   frontend:
     build: ./frontend
@@ -101,6 +108,6 @@ services:
       - backend
 
 volumes:
-  gs-mysql-data:
-  gs-redis-data:
+  gs-postgres-data:
+  gs-pg-redis-data:
   gs-uploads:

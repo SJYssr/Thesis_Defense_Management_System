@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.middleware import attach_request_context
-from app.db.mysql import SessionLocal, engine
+from app.db.session import SessionLocal, engine
 from app.models import all as _all_models  # noqa: F401 — 保证建表前模型已注册
 
 logging.basicConfig(

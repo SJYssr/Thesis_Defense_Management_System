@@ -22,6 +22,7 @@ from app.tasks.practice_reports import (
     TASK_NAME,
     _release,
     claim_one,
+    dispatch_due_reports,
     process_one,
 )
 
@@ -95,7 +96,7 @@ class PracticeReportJobsTest(unittest.TestCase):
         with self.session() as db:
             _, new = claim_one(db, self.now)
             self.assertNotEqual(old, new)
-            _release(db, 1, old, self.now, failed=True)
+            _release(db, 1, old, self.now, failed=False)
         self.assertEqual(new, self._field("report_claim"))
         self.assertEqual(2, self._field("report_attempts"))
 
@@ -115,7 +116,8 @@ class PracticeReportJobsTest(unittest.TestCase):
         def now():
             return self.now
 
-        with patch("app.ai.defense.service.DefenseService") as factory:
+        with patch("app.ai.defense.service.DefenseService") as factory, \
+                patch("app.tasks.practice_reports.notify_pending_report") as notify:
             factory.return_value.build_live_report.side_effect = RuntimeError("provider down")
             for delay in (15, 30, None):
                 self.assertTrue(process_one(self.session, now))
@@ -124,6 +126,7 @@ class PracticeReportJobsTest(unittest.TestCase):
                     self.assertEqual(self.now + timedelta(seconds=delay), self._field("report_lease_until"))
                     self.now += timedelta(seconds=delay)
             self.assertEqual(3, factory.return_value.build_live_report.call_count)
+            notify.assert_not_called()
         self.assertEqual("failed", self._field("report_status"))
         self.assertIsNone(self._field("report_lease_until"))
 
@@ -161,9 +164,27 @@ class PracticeReportJobsTest(unittest.TestCase):
             factory.return_value.build_live_report.assert_called_once()
         self.assertEqual("ready", self._field("report_status"))
 
+    def test_dispatch_targets_distinct_eligible_reports_and_duplicate_task_skips_active_lease(self):
+        self._seed(2)
+        self._seed(5)
+        self._seed(9, report_status="ready")
+        with patch("app.db.session.SessionLocal", self.session), patch("app.tasks.practice_reports.process_due_task") as run, \
+                patch("app.tasks.celery_app.queue_has_backlog", return_value=False):
+            self.assertEqual(2, dispatch_due_reports())
+        self.assertEqual([(2,), (5,)], [call.kwargs["args"] for call in run.apply_async.call_args_list])
+        with self.session() as db:
+            self.assertEqual(5, claim_one(db, self.now, 5)[0])
+            self.assertIsNone(claim_one(db, self.now, 5))
+            self.assertEqual(2, claim_one(db, self.now, 2)[0])
+
     def test_worker_registered_for_beat_and_lease_outlives_hard_limit(self):
         task = celery_app.tasks[TASK_NAME]
-        self.assertEqual(TASK_NAME, celery_app.conf.beat_schedule["practice-report-queue"]["task"])
+        self.assertEqual("tasks.dispatch_due_reports", celery_app.conf.beat_schedule["practice-report-queue"]["task"])
+        route = celery_app.amqp.router.route
+        self.assertEqual("reports", route({}, TASK_NAME)["queue"].name)
+        self.assertEqual("index", route({}, "tasks.index_document")["queue"].name)
+        self.assertEqual("index", route({}, "tasks.repair_vector_projections")["queue"].name)
+        self.assertEqual("maintenance", route({}, "tasks.dispatch_due_reports")["queue"].name)
         self.assertIn("app.tasks.practice_reports", celery_app.conf.imports)
         self.assertLess(task.time_limit, LEASE_SECONDS)
 

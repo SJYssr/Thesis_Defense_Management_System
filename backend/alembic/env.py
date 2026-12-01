@@ -27,7 +27,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 # 迁移时连接串以 settings 为准(或 ALEMBIC_DATABASE_URL 覆盖)
-config.set_main_option("sqlalchemy.url", os.getenv("ALEMBIC_DATABASE_URL") or settings.database_url)
+config.set_main_option("sqlalchemy.url", (os.getenv("ALEMBIC_DATABASE_URL") or settings.database_url).replace("%", "%%"))
 
 target_metadata = Base.metadata
 
