@@ -26,7 +26,7 @@ export ALEMBIC_DATABASE_URL="$TARGET_POSTGRES_URL"
 
 ## 验收与切换
 
-将新 API 和 worker 的 `POSTGRES_*`、`REDIS_*`、`UPLOAD_DIR` 与 `SECRET_KEY` 配置指向新环境。首次启动时查看向量补建进度，使用已迁移的学生、导师与管理员分别核验登录、材料下载、正式成绩、权限和材料检索。确认验收通过再恢复写入。已运行的 Redis 登录会话、限流计数及队列内容属于旧实例，提前排空作业，用户在新站点重新登录。演示用 `seed.py --force` 只用于可清空的测试库。
+Compose 默认给新主库配独立 Redis 卷。将新 API 和 worker 的 `POSTGRES_*`、`REDIS_*`、`UPLOAD_DIR` 与 `SECRET_KEY` 配置指向新环境。若源库已采用事务型向量索引且目标 Redis 为空，在配置好目标数据库的后端运行 `python -m app.tasks.vector_repair --rebuild`，为已有分块补齐作业。首次启动时查看向量补建进度，使用已迁移的学生、导师与管理员分别核验登录、材料下载、正式成绩、权限和材料检索。确认验收通过再恢复写入。已运行的 Redis 登录会话、限流计数及队列内容属于旧实例，提前排空作业，用户在新站点重新登录。演示用 `seed.py --force` 只用于可清空的测试库。
 
 新库开放写入前，可以将入口切回已保留的旧站点。开放写入后若需回切，应先停止写入，核对并处理新产生的数据和上传文件，避免丢失切换后的提交。
 

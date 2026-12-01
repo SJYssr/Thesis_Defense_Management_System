@@ -211,7 +211,7 @@ docker compose -f docker-compose.prod.yml exec backend python seed.py   # 首次
 - 生产编排默认 `CELERY_ENABLED=true`。论文解析、Embedding、模拟答辩评分和报告由独立 Worker 执行。升级请先执行 `alembic upgrade head`（新增答辩报告任务列）。本地测试实时答辩报告也要运行 `celery -A app.tasks.celery_app.celery_app worker -B --loglevel=info --concurrency=2`，并指向与 API 一致的数据库和 Redis；没有 Worker 时现场仍可完成，报告会停在待处理，启动后自动补跑。
 - 在另一台设备访问语音答辩，需要可信 HTTPS 和摄像头、麦克风权限。真机验收分别记录「设备就绪到首题开始播放」「学生最后发声到下一题开始播放」，不要用后端评分耗时代替；当前自托管转写仍使用整段 WAV。
 - nginx 已为 `/api` 关闭缓冲, SSE 流式回答可直接穿透
-- 数据卷: `gs-postgres-data` / `gs-redis-data` / `gs-uploads`
+- 数据卷: `gs-postgres-data` / `gs-pg-redis-data` / `gs-uploads`
 - 建表只走 Alembic: 启动时不建表, 未迁移会直接报错提示执行 `alembic upgrade head`
   (仅本地临时库可用 `AUTO_CREATE_TABLES=true` 逃生; `seed.py` 会自动补迁移)
 
