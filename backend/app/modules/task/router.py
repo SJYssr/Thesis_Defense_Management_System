@@ -187,7 +187,8 @@ def update_task(task_id: int, body: TaskPatch, user: CurrentUser = Depends(requi
 @router.get("/stage-tasks/{task_id}/versions")
 def task_versions(task_id: int, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                   user: CurrentUser = Depends(require_teacher_or_admin), db: Session = Depends(get_db)):
-    """D60: 版本历史分页(先 SQL 层 count 再取页, 口径与 items 一致)."""
+    """D60: 版本历史分页(先校验任务归属, 再 SQL 层 count 取页)."""
+    _load_task(db, task_id, user)
     rows, total = paginate(
         db,
         select(StageTaskVersion).where(StageTaskVersion.task_id == task_id)

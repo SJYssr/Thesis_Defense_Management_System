@@ -13,9 +13,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BusinessException, ResourceNotFoundException
+from app.core.exceptions import BusinessException, ConflictException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_admin, require_student, require_teacher
 from app.core.response import ResponseUtil
 from app.db.session import get_db
@@ -144,28 +145,34 @@ def apply_selection(body: ApplyRequest, user: CurrentUser = Depends(require_stud
     # 选题时即建立当前学年流程实例, 选题/材料/答辩全部归属该实例
     cycle = ensure_cycle(db, user.profile_id)
 
-    # 将本流程实例内旧的 REJECTED/CANCELLED active 记录归档(active_flag → NULL)
+    # 将本流程实例内旧的 REJECTED/CANCELLED active 记录归档(active_flag → NULL), 并先 flush 释放唯一约束
     old = db.execute(
-        select(TopicSelection).where(TopicSelection.cycle_id == cycle.id, TopicSelection.active_flag == 1)
+        select(TopicSelection).where(TopicSelection.cycle_id == cycle.id, TopicSelection.active_flag == 1).with_for_update()
     ).scalars().all()
     for o in old:
         o.active_flag = None
+    if old:
+        db.flush()
 
     # 新建对象以业务初始态落库(与 stages/engine 新建报告的先例一致), 随后由 transition 留痕
     selection = TopicSelection(
         student_id=user.profile_id, cycle_id=cycle.id, topic_id=topic.id, teacher_id=topic.teacher_id,
         status="PENDING", student_reason=body.reason, active_flag=1,
     )
-    db.add(selection)
-    db.flush()
-    sm.transition(db, sm.SELECTION, selection, "submit", user, comment=body.reason)
-    # 通知教师
-    teacher_user_id = db.execute(select(TeacherProfile.user_id).where(TeacherProfile.id == topic.teacher_id)).scalar()
-    push_notification(db, user_id=teacher_user_id, type="REVIEW_RESULT",
-                      title=f"新选题申请: {topic.title}",
-                      content=f"学生 {user.real_name} 申请选择您的题目, 请及时审核",
-                      business_type=BusinessType.TOPIC_SELECTION.value, business_id=selection.id)
-    db.commit()
+    try:
+        db.add(selection)
+        db.flush()
+        sm.transition(db, sm.SELECTION, selection, "submit", user, comment=body.reason)
+        # 通知教师
+        teacher_user_id = db.execute(select(TeacherProfile.user_id).where(TeacherProfile.id == topic.teacher_id)).scalar()
+        push_notification(db, user_id=teacher_user_id, type="REVIEW_RESULT",
+                          title=f"新选题申请: {topic.title}",
+                          content=f"学生 {user.real_name} 申请选择您的题目, 请及时审核",
+                          business_type=BusinessType.TOPIC_SELECTION.value, business_id=selection.id)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ConflictException("您已有进行中的选题申请, 请勿重复提交") from exc
     return ResponseUtil.success({"id": selection.id}, message="选题申请已提交,等待教师审核")
 
 

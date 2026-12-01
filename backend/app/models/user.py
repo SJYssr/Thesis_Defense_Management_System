@@ -71,7 +71,7 @@ class StudentProfile(Base, TimestampMixin):
     student_no: Mapped[str] = mapped_column(String(32), unique=True, comment="学号")
     college_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("college.id"), index=True)
     major_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("major.id"), index=True)
-    class_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("class_info.id"))
+    class_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("class_info.id"), index=True)
     grade: Mapped[str | None] = mapped_column(String(16), comment="年级")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
 

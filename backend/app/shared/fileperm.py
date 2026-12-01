@@ -29,6 +29,19 @@ def ensure_file_access(db: Session, user, file: SysFile) -> None:
     if file.business_type == "AI_PRACTICE":
         raise PermissionDeniedException("练习材料只对上传学生开放")
 
+    # 题目附件: 已发布/已关闭题目对已登录师生开放下载, 草稿仅题目归属导师可下载
+    from app.models.business import GraduationTopic
+    from app.models.system import TopicAttachment
+
+    ta = db.execute(select(TopicAttachment).where(TopicAttachment.file_id == file.id)).scalars().first()
+    if ta is not None:
+        topic = db.get(GraduationTopic, ta.topic_id)
+        if topic is not None and topic.deleted_at is None:
+            if topic.status in ("PUBLISHED", "CLOSED"):
+                return
+            if user.role == "TEACHER" and user.profile_id == topic.teacher_id:
+                return
+
     # 文件归属学生(材料文件 / AI 知识文档)
     owner_student_id: int | None = None
     owner_cycle_ids: set[int] = set()

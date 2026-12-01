@@ -60,18 +60,23 @@ def upload_file(file: UploadFile,
     used = ensure_daily_quota(db, user.id, size)
     business_type, business_id = normalize_business(business_type, business_id)
     stored_name, storage_path = storage.save(content, original_name)
-    record = SysFile(
-        original_name=original_name, stored_name=stored_name,
-        extension=original_name.rsplit(".", 1)[-1].lower() if "." in original_name else None,
-        mime_type=mime, size=size, storage_type="LOCAL", storage_path=storage_path,
-        sha256=sha256, uploader_id=user.id,
-        business_type=business_type, business_id=business_id,
-        # 显式写应用时钟: 日配额按"本地日历日"统计, 与 created_at 必须同一时钟
-        # (纯 server_default 在 sqlite/UTC 下与本地 now() 差 8 小时, 00:00-08:00 区间会漏计)
-        created_at=datetime.now(),
-    )
-    db.add(record)
-    db.commit()
+    try:
+        record = SysFile(
+            original_name=original_name, stored_name=stored_name,
+            extension=original_name.rsplit(".", 1)[-1].lower() if "." in original_name else None,
+            mime_type=mime, size=size, storage_type="LOCAL", storage_path=storage_path,
+            sha256=sha256, uploader_id=user.id,
+            business_type=business_type, business_id=business_id,
+            # 显式写应用时钟: 日配额按"本地日历日"统计, 与 created_at 必须同一时钟
+            # (纯 server_default 在 sqlite/UTC 下与本地 now() 差 8 小时, 00:00-08:00 区间会漏计)
+            created_at=datetime.now(),
+        )
+        db.add(record)
+        db.commit()
+    except Exception:
+        db.rollback()
+        storage.abs_path(storage_path).unlink(missing_ok=True)
+        raise
     log.info("file upload id=%s uploader=%s size=%s business_type=%s business_id=%s",
              record.id, user.id, size, business_type, business_id)
     return ResponseUtil.success({

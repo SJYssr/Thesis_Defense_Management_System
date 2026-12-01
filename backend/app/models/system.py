@@ -1,7 +1,7 @@
 """文件/审核记录/公告/通知/提醒/日志模型."""
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, SmallInteger, String, Text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, SmallInteger, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, BigIntPK, TimestampMixin
@@ -25,14 +25,16 @@ class SysFile(Base, TimestampMixin):
     business_id: Mapped[int | None] = mapped_column(BigInteger, index=True, comment="业务归属主键")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
 
+    __table_args__ = (Index("ix_sys_file_uploader_created", "uploader_id", "created_at"),)
+
 
 class TopicAttachment(Base):
     __tablename__ = "topic_attachment"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     topic_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_topic.id"), index=True)
-    file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("sys_file.id"))
-    created_at: Mapped[datetime | None] = mapped_column(DateTime)
+    file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=datetime.now, server_default=func.now())
 
 
 class ReviewRecord(Base, TimestampMixin):
@@ -50,7 +52,12 @@ class ReviewRecord(Base, TimestampMixin):
     comment: Mapped[str | None] = mapped_column(String(1000))
     before_status: Mapped[str | None] = mapped_column(String(24))
     after_status: Mapped[str] = mapped_column(String(24))
-    created_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=datetime.now, server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_review_record_business", "business_type", "business_id"),
+        Index("ix_review_record_student_action", "student_id", "action"),
+    )
 
 
 class Announcement(Base, TimestampMixin):
@@ -65,6 +72,8 @@ class Announcement(Base, TimestampMixin):
     publish_time: Mapped[datetime | None] = mapped_column(DateTime)
     expire_time: Mapped[datetime | None] = mapped_column(DateTime)
 
+    __table_args__ = (Index("ix_announcement_status_publish", "status", "publish_time"),)
+
 
 class Notification(Base, TimestampMixin):
     __tablename__ = "notification"
@@ -78,6 +87,8 @@ class Notification(Base, TimestampMixin):
     business_id: Mapped[int | None] = mapped_column(BigInteger)
     is_read: Mapped[int] = mapped_column(SmallInteger, default=0, index=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    __table_args__ = (Index("ix_notification_user_read_id", "user_id", "is_read", "id"),)
 
 
 class Reminder(Base, TimestampMixin):
@@ -120,7 +131,7 @@ class LoginLog(Base):
     user_agent: Mapped[str | None] = mapped_column(String(255))
     success: Mapped[int] = mapped_column(SmallInteger, default=1)
     message: Mapped[str | None] = mapped_column(String(255))
-    created_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, index=True, default=datetime.now, server_default=func.now())
 
 
 class SystemConfig(Base, TimestampMixin):

@@ -646,7 +646,9 @@ class ReviewSave(BaseModel):
 def save_review(assignment_id: int, body: ReviewSave, user: CurrentUser = Depends(get_current_user),
                 db: Session = Depends(get_db)):
     """评委暂存评审草稿. 已提交锁定的评分需管理员复核重开后方可修改."""
-    a = _get_assignment_or_404(db, assignment_id)
+    a = db.get(DefenseAssignment, assignment_id, with_for_update=True)
+    if a is None:
+        raise ResourceNotFoundException("答辩席位不存在")
     s = _ensure_scoring_owner(db, a, user)
     if s.status == SessionStatus.CANCELLED.value:
         raise BusinessException("场次已取消, 不能评审")
@@ -678,7 +680,9 @@ def save_review(assignment_id: int, body: ReviewSave, user: CurrentUser = Depend
 def submit_score(assignment_id: int, body: ReviewSave, user: CurrentUser = Depends(get_current_user),
                  db: Session = Depends(get_db)):
     """提交并锁定评分版本; 校验评分项与启用评分表一致, 禁止重复提交有效评分."""
-    a = _get_assignment_or_404(db, assignment_id)
+    a = db.get(DefenseAssignment, assignment_id, with_for_update=True)
+    if a is None:
+        raise ResourceNotFoundException("答辩席位不存在")
     s = _ensure_scoring_owner(db, a, user)
     if s.status not in SCORING_SESSION_STATES:
         raise BusinessException("请在场次开始后提交正式评分", 40003)
@@ -883,7 +887,7 @@ class ReopenRequest(BaseModel):
 def reopen_score(score_id: int, body: ReopenRequest, user: CurrentUser = Depends(require_admin),
                  db: Session = Depends(get_db)):
     """复核重开: 评分进入 REOPENED, 评委产生新版本, 旧版本保留(SUPERSEDED), 全程可追溯."""
-    eff = db.get(ExaminerScore, score_id)
+    eff = db.get(ExaminerScore, score_id, with_for_update=True)
     if eff is None:
         raise ResourceNotFoundException("评分记录不存在")
     if eff.status != ScoreStatus.SUBMITTED.value:

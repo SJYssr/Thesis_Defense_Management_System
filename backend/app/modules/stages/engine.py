@@ -411,14 +411,17 @@ class StageEngine:
 
     # ---------- 审核历史 ----------
 
-    def review_history(self, db: Session, student_id: int) -> list[dict]:
-        report = self.get_report(db, student_id)
-        if report is None:
-            return []
+    def review_history(self, db: Session, student_id: int, report_id: int | None = None) -> list[dict]:
+        target_id = report_id
+        if target_id is None:
+            report = self.get_report(db, student_id)
+            if report is None:
+                return []
+            target_id = report.id
         rows = db.execute(
             select(ReviewRecord).where(
                 ReviewRecord.business_type == self.cfg.business_type.value,
-                ReviewRecord.business_id == report.id,
+                ReviewRecord.business_id == target_id,
             ).order_by(ReviewRecord.id)
         ).scalars().all()
         items = []

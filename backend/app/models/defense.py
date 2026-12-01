@@ -20,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -61,7 +62,7 @@ class StageTaskVersion(Base):
     version_no: Mapped[int]
     snapshot_json: Mapped[str] = mapped_column(Text, comment="修改前任务内容快照")
     changed_by: Mapped[int | None] = mapped_column(BigInteger)
-    created_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=datetime.now, server_default=func.now())
 
 
 # ============ P1 答辩排期 ============
@@ -107,7 +108,6 @@ class DefenseAssignment(Base, TimestampMixin):
 
     __table_args__ = (
         UniqueConstraint("session_id", "cycle_id", name="uq_assignment_session_cycle"),
-        Index("ix_assignment_cycle", "cycle_id"),
     )
 
 
@@ -140,7 +140,7 @@ class DefenseScheduleChange(Base):
     after_location: Mapped[str | None] = mapped_column(String(255))
     reason: Mapped[str | None] = mapped_column(String(500))
     operator_id: Mapped[int | None] = mapped_column(BigInteger)
-    created_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=datetime.now, server_default=func.now())
 
 
 # ============ P2 评分配置与评委评分 ============
@@ -236,7 +236,7 @@ class ArchiveFile(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     package_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("archive_package.id"), index=True)
-    file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("sys_file.id"))
+    file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True)
     file_role: Mapped[str] = mapped_column(String(32), comment="THESIS/DESIGN/SOURCE_CODE/MANUAL/VIDEO/OTHER")
     version: Mapped[int] = mapped_column(Integer, default=1, comment="归档时文件版本号")
     sha256: Mapped[str | None] = mapped_column(String(64), comment="归档时校验哈希")
@@ -265,4 +265,4 @@ class ArchiveDownloadLog(Base):
     file_id: Mapped[int | None] = mapped_column(BigInteger)
     user_id: Mapped[int | None] = mapped_column(BigInteger, comment="请求人 sys_user.id")
     allowed: Mapped[int] = mapped_column(SmallInteger, default=0)
-    created_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, index=True, default=datetime.now, server_default=func.now())

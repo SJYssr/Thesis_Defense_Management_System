@@ -241,32 +241,37 @@ def upload_material_file(file: UploadFile,
         sm.transition(db, sm.MATERIAL, m, "save", user)
 
     stored_name, storage_path = storage.save(content, original_name)
-    f = SysFile(original_name=original_name, stored_name=stored_name,
-                extension=original_name.rsplit(".", 1)[-1].lower() if "." in original_name else None,
-                mime_type=mime, size=size, storage_type="LOCAL", storage_path=storage_path,
-                sha256=sha256, uploader_id=user.id,
-                business_type=business_type, business_id=business_id,
-                # 与日配额统计同一时钟(见 shared/upload_policy.used_today)
-                created_at=dt.now())
-    db.add(f)
-    db.flush()
-    db.add(GraduationMaterialFile(material_id=m.id, file_id=f.id, material_type=material_type))
+    try:
+        f = SysFile(original_name=original_name, stored_name=stored_name,
+                    extension=original_name.rsplit(".", 1)[-1].lower() if "." in original_name else None,
+                    mime_type=mime, size=size, storage_type="LOCAL", storage_path=storage_path,
+                    sha256=sha256, uploader_id=user.id,
+                    business_type=business_type, business_id=business_id,
+                    # 与日配额统计同一时钟(见 shared/upload_policy.used_today)
+                    created_at=dt.now())
+        db.add(f)
+        db.flush()
+        db.add(GraduationMaterialFile(material_id=m.id, file_id=f.id, material_type=material_type))
 
-    # 论文文件 → 自动进入 AI 知识库待索引队列; 重传时先作废旧版, 保证 RAG 只命中最新一版(D40)
-    cleanup_jobs = []
-    document = None
-    if material_type in FILE_TYPES:
-        version = 1
-        if material_type == MaterialType.THESIS.value:
-            version = _next_thesis_version(db, m.student_id)
-            cleanup_jobs = _purge_documents(db, m.student_id, m.cycle_id, material_type)
-        document = AIDocument(
-            student_id=m.student_id, topic_id=m.topic_id, cycle_id=m.cycle_id, document_type=material_type,
-            document_name=original_name, file_id=f.id, scope="STUDENT",
-            index_status="WAITING", version=version,
-        )
-        db.add(document)
-    db.commit()
+        # 论文文件 → 自动进入 AI 知识库待索引队列; 重传时先作废旧版, 保证 RAG 只命中最新一版(D40)
+        cleanup_jobs = []
+        document = None
+        if material_type in FILE_TYPES:
+            version = 1
+            if material_type == MaterialType.THESIS.value:
+                version = _next_thesis_version(db, m.student_id)
+                cleanup_jobs = _purge_documents(db, m.student_id, m.cycle_id, material_type)
+            document = AIDocument(
+                student_id=m.student_id, topic_id=m.topic_id, cycle_id=m.cycle_id, document_type=material_type,
+                document_name=original_name, file_id=f.id, scope="STUDENT",
+                index_status="WAITING", version=version,
+            )
+            db.add(document)
+        db.commit()
+    except Exception:
+        db.rollback()
+        storage.abs_path(storage_path).unlink(missing_ok=True)
+        raise
     _sync_removed_documents(db, cleanup_jobs)
     if document is not None:
         tasks = background_tasks if background_tasks is not None else BackgroundTasks()

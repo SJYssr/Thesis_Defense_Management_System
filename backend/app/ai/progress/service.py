@@ -25,12 +25,13 @@ class ProgressAnalysisService:
         self.db = db
 
     def analyse(self, student_id: int, user_id: int) -> dict:
-        # 1. 规则引擎先行(确定性)
-        ProgressService.recompute(self.db, student_id)
-        self.db.commit()
+        # 1. 先校验学生已进入有效毕设流程, 再重算规则引擎(避免无周期学生落出 cycle_id=None 脏行)
         process = GraduationWorkflowService.get_process(self.db, student_id)
         if process is None:
             raise BusinessException("该学生尚未开始毕业设计流程(未通过选题)")
+        ProgressService.recompute(self.db, student_id, cycle_id=process.cycle_id)
+        self.db.commit()
+        self.db.refresh(process)
 
         stage_cn = STAGE_LABELS.get(ProcessStage(process.current_stage), process.current_stage)
         snapshot = {

@@ -134,14 +134,15 @@ def _archive_view(db: Session, pkg: ArchivePackage, cycle: GraduationCycle,
 PACKAGE_STATUS_CN = {"PENDING": "待归档", "ARCHIVED": "已归档", "REVOKED": "已撤回"}
 
 
-def _package_item(db: Session, pkg: ArchivePackage, viewer: CurrentUser | None = None) -> dict:
+def _package_item(db: Session, pkg: ArchivePackage, viewer: CurrentUser | None = None,
+                  *, view: ArchiveView | None = None, cycle: GraduationCycle | None = None) -> dict:
     """归档卡片/详情公共构造器.
 
     D26: 敏感字段(姓名/学号/学院/专业/导师/成绩/答辩结论)**在可见性判定之后**才构造,
     无权者拿到的字典里根本不存在这些键 —— 不是构造完再置空或事后删除。
     """
-    cycle = db.get(GraduationCycle, pkg.cycle_id)
-    view = _archive_view(db, pkg, cycle, viewer)
+    cycle = cycle or db.get(GraduationCycle, pkg.cycle_id)
+    view = view or _archive_view(db, pkg, cycle, viewer)
     item = {
         "id": pkg.id, "cycle_id": pkg.cycle_id, "academic_year": cycle.academic_year,
         "status": pkg.status,
@@ -547,7 +548,7 @@ def package_detail(package_id: int, user: CurrentUser = Depends(get_current_user
         raise ResourceNotFoundException("归档包不存在")
     cycle = db.get(GraduationCycle, pkg.cycle_id)
     view = _archive_view(db, pkg, cycle, user)
-    item = _package_item(db, pkg, viewer=user)
+    item = _package_item(db, pkg, viewer=user, view=view, cycle=cycle)
     files = db.execute(
         select(ArchiveFile, SysFile).join(SysFile, SysFile.id == ArchiveFile.file_id)
         .where(ArchiveFile.package_id == package_id)
@@ -618,7 +619,8 @@ def download_archive_file(archive_file_id: int, user: CurrentUser = Depends(get_
     sf = db.get(SysFile, af.file_id)
 
     cycle = db.get(GraduationCycle, pkg.cycle_id)
-    allowed = sf is not None and _archive_view(db, pkg, cycle, user).can_download(pkg.status)
+    allowed = (sf is not None and sf.deleted_at is None
+               and _archive_view(db, pkg, cycle, user).can_download(pkg.status))
 
     db.add(ArchiveDownloadLog(package_id=pkg.id, file_id=af.file_id, user_id=user.id, allowed=1 if allowed else 0))
     db.commit()

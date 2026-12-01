@@ -137,6 +137,13 @@ def update_topic(topic_id: int, body: TopicUpdateRequest, user: CurrentUser = De
     PermissionService.ensure_teacher_owns_topic(db, user, topic_id)
     if t.status == "CLOSED":
         raise BusinessException("题目已关闭,不能修改")
+    approved = db.execute(
+        select(func.count(TopicSelection.id)).where(
+            TopicSelection.topic_id == topic_id, TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1
+        )
+    ).scalar() or 0
+    if body.max_students < approved:
+        raise BusinessException(f"最大可选人数不能小于已通过人数({approved})")
     for field, value in body.model_dump().items():
         setattr(t, field, value)
     db.commit()
@@ -149,11 +156,15 @@ def delete_topic(topic_id: int, user: CurrentUser = Depends(require_teacher), db
     if t is None or t.deleted_at is not None:
         raise ResourceNotFoundException("题目不存在")
     PermissionService.ensure_teacher_owns_topic(db, user, topic_id)
-    approved = db.execute(
-        select(func.count(TopicSelection.id)).where(TopicSelection.topic_id == topic_id, TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1)
-    ).scalar()
-    if approved:
-        raise BusinessException("已有学生通过该题目选题,不能删除")
+    blocking = db.execute(
+        select(func.count(TopicSelection.id)).where(
+            TopicSelection.topic_id == topic_id,
+            TopicSelection.status.in_(["PENDING", "APPROVED"]),
+            TopicSelection.active_flag == 1,
+        )
+    ).scalar() or 0
+    if blocking:
+        raise BusinessException("题目已有待审核或已通过的选题申请, 不能删除")
     t.deleted_at = datetime.now()
     db.commit()
     return ResponseUtil.success(message="题目已删除")
