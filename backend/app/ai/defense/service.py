@@ -7,6 +7,7 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import datetime
+from itertools import zip_longest
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -140,7 +141,7 @@ class DefenseService:
         groups = ([d.id for d in docs if d.document_type != "SOURCE_CODE"],
                   [d.id for d in docs if d.document_type == "SOURCE_CODE"])
         groups = [ids for ids in groups if ids]
-        sources = []
+        source_groups = []
         for ids in groups:
             hits = self.rag.retrieve_practice("核心设计 关键实现 数据流 方案验证 测试 架构", student_id,
                                               top_k=12 // len(groups), document_ids=ids)
@@ -150,7 +151,9 @@ class DefenseService:
                     AIDocumentChunk.document_id.in_(ids), AIDocumentChunk.student_id == student_id
                 ).group_by(AIDocumentChunk.document_id).order_by(AIDocumentChunk.document_id).limit(12 // len(groups)))
                 hits = self.rag.practice_chunks(student_id, list(first_ids))
-            sources.extend(_source(hit) for hit in hits if hit.content.strip())
+            source_groups.append([_source(hit) for hit in hits if hit.content.strip()])
+        # Preserve relevance within each material kind even for a three-question bank.
+        sources = [source for pair in zip_longest(*source_groups) for source in pair if source is not None]
         if not sources:
             raise BusinessException("当前毕业流程尚无可读取的材料，请上传报告或源码并完成索引")
         return sources
@@ -158,7 +161,6 @@ class DefenseService:
     def _draft_questions(self, student_id: int, user_id: int | None, title: str, sources: list[dict],
                          count: int, *, preceding: dict | None = None,
                          avoid: list[str] | None = None) -> list[AIDefenseQuestion]:
-        by_id = {s["chunk_id"]: s for s in sources}
         available = {s["document_type"] == "SOURCE_CODE" for s in sources}
         required = available if count >= len(available) else set()
         representatives = {}
@@ -167,10 +169,14 @@ class DefenseService:
         seen = {question_key(q) for q in avoid or []}
         llm = LLMFactory.get()
         system = resolve_system_prompt(self.db, "DEFENSE_GENERATE_QUESTIONS")
-        for _ in range(2):
+        for attempt in range(2):
             missing = required - representatives.keys()
             needed = max(count - len(rows), len(missing))
-            prompt = defense_question_prompt(title, sources, needed, avoid=[*(avoid or []), *(r.question for r in rows)],
+            candidates = sources
+            if attempt and missing:
+                candidates = [s for s in sources if (s["document_type"] == "SOURCE_CODE") in missing]
+            by_id = {s["chunk_id"]: s for s in candidates}
+            prompt = defense_question_prompt(title, candidates, needed, avoid=[*(avoid or []), *(r.question for r in rows)],
                                              required=["项目实现" if k else "书面材料" for k in sorted(missing)],
                                              preceding=preceding)
             started = datetime.now()
