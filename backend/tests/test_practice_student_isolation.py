@@ -110,6 +110,43 @@ class SameTopicPracticeTest(unittest.TestCase):
         self.assertEqual(items[1]["sources"], [])
         self.assertEqual(items[1]["total_score"], 80)
 
+    def test_three_question_bank_covers_report_and_code_with_many_passages(self):
+        for doc_id in self.docs[1]:
+            doc = self.db.get(AIDocument, doc_id)
+            for index in range(1, 7):
+                self.db.add(AIDocumentChunk(document_id=doc.id, student_id=1, topic_id=1, document_type=doc.document_type,
+                                            scope="STUDENT", chunk_index=index, content=f"本项目通过步骤{index}核对数据权限。"))
+        self.db.commit()
+        chunks = list(self.db.query(AIDocumentChunk).order_by(AIDocumentChunk.id))
+        with patch("app.ai.defense.service.LLMFactory.get", return_value=MockLLM()), \
+                patch("app.ai.rag.retriever.EmbeddingFactory.get", return_value=LocalHashEmbedding(16)), \
+                patch("app.ai.rag.retriever.vector_store.search", return_value=[(c.id, 1) for c in chunks]), \
+                patch("app.ai.rag.retriever.HybridRetriever._apply_rerank", return_value=None):
+            bank = self.service.generate_questions(1, 2, list(self.docs[1]), 3)
+        self.assertEqual(len(bank), 3)
+        self.assertEqual({source["document_id"] for row in bank for source in row["sources"]}, self.docs[1])
+        self.assertEqual({row["sources"][0]["document_type"] for row in bank[:2]}, {"PRACTICE_REPORT", "SOURCE_CODE"})
+
+    def test_supplement_uses_only_missing_material_kind_and_validates_new_citations(self):
+        report = {"chunk_id": 11, "document_id": 1, "document_type": "PRACTICE_REPORT", "excerpt": "按队列顺序取件"}
+        code = {"chunk_id": 12, "document_id": 2, "document_type": "SOURCE_CODE", "excerpt": "return queue.popleft()"}
+        def item(text, source):
+            cid = source["chunk_id"]
+            return {"question": text, "source_ids": [cid],
+                    "rubric": [{"expectation": source["excerpt"], "source_ids": [cid]}]}
+        first = [item(q, report) for q in ("怎样确定取件顺序？", "怎样处理同时到达的预约？", "如何验证取件记录？")]
+        second = [item("怎样确认预约已经登记？", report), item("为什么在处理后移除队首？", code)]
+        model = MockLLM()
+        with patch("app.ai.defense.service.LLMFactory.get", return_value=model), \
+                patch.object(model, "complete", side_effect=[json.dumps({"questions": r}) for r in (first, second)]) as ask:
+            rows = self.service._draft_questions(1, 2, "项目", [report, code], 3)
+        retry = json.loads(ask.call_args.args[1])
+        self.assertEqual(retry["chunks"], [code])
+        self.assertEqual(retry["required_materials"], ["项目实现"])
+        self.assertEqual(len(rows), 3)
+        self.assertIn(second[1]["question"], [r.question for r in rows])
+        self.assertNotIn(second[0]["question"], [r.question for r in rows])
+
     def test_questions_followups_and_marks_are_private_even_for_identical_project_names(self):
         model = MockLLM()
         with patch("app.ai.defense.service.LLMFactory.get", return_value=model), \
