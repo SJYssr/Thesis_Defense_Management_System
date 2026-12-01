@@ -119,7 +119,7 @@ def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = S
 
         student_id = db.execute(
             select(StudentProfile.id).join(SysUser, SysUser.id == StudentProfile.user_id)
-            .where(SysUser.username == student_no)
+            .where(SysUser.matches_username(student_no))
         ).scalar_one_or_none()
         if student_id is None:
             raise ValueError(f"评测数据集引用的学生 {student_no} 不存在")

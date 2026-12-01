@@ -432,8 +432,8 @@ def admin_materials(status: str | None = None, academic_year: str | None = None,
         if major_id:
             student_query = student_query.where(StudentProfile.major_id == major_id)
         if student:
-            student_query = student_query.where(or_(SysUser.real_name.contains(student),
-                                                   StudentProfile.student_no.contains(student)))
+            student_query = student_query.where(or_(SysUser.real_name.icontains(student),
+                                                   StudentProfile.student_no.icontains(student)))
         conds.append(GraduationMaterial.student_id.in_(student_query))
     if teacher_id:
         conds.append(GraduationMaterial.teacher_id == teacher_id)

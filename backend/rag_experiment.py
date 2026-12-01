@@ -33,7 +33,7 @@ from app.models.user import StudentProfile, SysUser
 def resolve_student_id(db, student_no: str) -> int | None:
     return db.execute(
         select(StudentProfile.id).join(SysUser, SysUser.id == StudentProfile.user_id)
-        .where(SysUser.username == student_no)
+        .where(SysUser.matches_username(student_no))
     ).scalar_one_or_none()
 
 

@@ -153,7 +153,7 @@ def list_sessions(academic_year: str | None = None, stage: str | None = None, st
         conds.append(DefenseSession.status == status)
     if keyword and keyword.strip():
         pattern = f"%{keyword.strip()}%"
-        conds.append(or_(DefenseSession.title.like(pattern), DefenseSession.location.like(pattern)))
+        conds.append(or_(DefenseSession.title.ilike(pattern), DefenseSession.location.ilike(pattern)))
     rows, total = paginate(db, select(DefenseSession).order_by(DefenseSession.starts_at.desc(), DefenseSession.id.desc()),
                            filters=conds, page=page, size=page_size)
     items = [session_item(db, s) for s in rows]

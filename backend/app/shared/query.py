@@ -26,7 +26,7 @@ def _keyword_condition(keyword: str, keyword_fields: Sequence[Any]):
     if not keyword_fields:
         raise BusinessException("keyword 过滤缺少可搜索字段定义")
     pattern = f"%{keyword}%"
-    return or_(*[field.like(pattern) for field in keyword_fields])
+    return or_(*[field.ilike(pattern) for field in keyword_fields])
 
 
 def count_of(db: Session, stmt) -> int:
