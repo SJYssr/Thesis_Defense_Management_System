@@ -9,6 +9,7 @@ logger = logging.getLogger("app.tasks")
 try:
     from celery import Celery
     from celery.schedules import crontab
+    from kombu import Queue
     from kombu.utils.url import as_url
 
     from app.core.config import settings
@@ -24,14 +25,33 @@ try:
     )
     celery_app.conf.update(
         task_track_started=True, task_time_limit=1800, timezone="Asia/Shanghai",
-        imports=("app.tasks.dispatcher", "app.tasks.risk_scan", "app.tasks.file_gc", "app.tasks.practice_reports"),
+        worker_prefetch_multiplier=1,
+        task_queues=(Queue("index"), Queue("reports"), Queue("maintenance")),
+        task_default_queue="maintenance",
+        task_routes={
+            "tasks.index_document": {"queue": "index"},
+            "tasks.repair_vector_projections": {"queue": "index"},
+            "app.tasks.practice_reports.process_one": {"queue": "reports"},
+        },
+        imports=("app.tasks.dispatcher", "app.tasks.risk_scan", "app.tasks.file_gc", "app.tasks.practice_reports",
+                 "app.tasks.vector_repair"),
     )
-    # 每日 01:00 逾期风险扫描(roadmap 八十六章); 由 worker -B 或独立 beat 进程调度
+    # 每日 01:00 逾期风险扫描(roadmap 八十六章); 由唯一的 beat 进程调度
     celery_app.conf.beat_schedule = {
         "practice-report-queue": {
-            "task": "app.tasks.practice_reports.process_one",
+            "task": "tasks.dispatch_due_reports",
             "schedule": 5.0,
             "options": {"expires": 5},
+        },
+        "retry-document-indexing": {
+            "task": "tasks.dispatch_due_indexes",
+            "schedule": 15.0,
+            "options": {"expires": 15},
+        },
+        "repair-vector-projections": {
+            "task": "tasks.repair_vector_projections",
+            "schedule": 15.0,
+            "options": {"expires": 15},
         },
         "daily-overdue-risk-scan": {
             "task": "app.tasks.risk_scan.daily_scan",
@@ -52,3 +72,13 @@ except Exception:  # celery 未安装或 Redis 不可用
 import os
 
 CELERY_ENABLED = os.getenv("CELERY_ENABLED", "false").lower() == "true"
+
+
+def queue_has_backlog(name: str) -> bool:
+    """Redis broker does not remove expired Celery messages until consumption.
+    Avoid republishing the same durable SQL backlog while its worker is offline.
+    """
+    with celery_app.connection_for_write() as connection:
+        with connection.channel() as channel:
+            queue = celery_app.amqp.queues[name].bind(channel)
+            return queue.queue_declare().message_count > 0

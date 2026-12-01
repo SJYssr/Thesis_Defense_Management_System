@@ -18,7 +18,7 @@ from app.ai.vector.store import vector_store
 from app.core.exceptions import BusinessException, register_exception_handlers
 from app.core.permissions import CurrentUser, require_teacher
 from app.db.base import Base
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models import all as _all_models  # noqa: F401
 from app.models.ai import AIDocument, AIDocumentChunk
 from app.models.business import (
@@ -128,7 +128,7 @@ class ThesisVersionTest(unittest.TestCase):
     def test_dispatch_failure_preserves_upload_and_marks_retryable_failure(self):
         response = self._upload()
         with patch("app.tasks.dispatcher.dispatch_index_task", side_effect=RuntimeError("broker down")), \
-             patch("app.db.mysql.SessionLocal", return_value=Session(self.engine)):
+             patch("app.db.session.SessionLocal", return_value=Session(self.engine)):
             task = self.background.tasks[0]
             task.func(*task.args, **task.kwargs)
         self.db.expire_all()

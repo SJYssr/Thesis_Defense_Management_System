@@ -169,7 +169,7 @@ export function healthBlockStatus(key: string, block?: AiHealthBlock | null): st
   if (key === 'vector_store') {
     const mode = String(block.mode ?? '').trim().toLowerCase()
     if (mode === 'redis') return 'ok'
-    if (mode === 'mysql') return 'degraded'
+    if (mode === 'postgresql' || mode === 'mysql') return 'degraded'
     return 'unknown'
   }
   if (key === 'ollama') {

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_student, require_teacher_or_admin
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.business import FinalDefense, GraduationCycle, GraduationMaterial, MidtermReport, OpeningReport
 from app.models.defense import StageTask, StageTaskVersion
 from app.models.enums import ProcessStage

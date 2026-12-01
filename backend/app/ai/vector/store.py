@@ -1,4 +1,4 @@
-"""向量存储: 优先 Redis Search(KNN/HNSW/TAG 过滤), 无 Search 模块时自动降级为 MySQL 暴力余弦.
+"""向量存储: 优先 Redis Search(KNN/HNSW/TAG 过滤), 无 Search 模块时自动降级为 PostgreSQL 暴力余弦.
 
 数据隔离(roadmap 三十/三十一章): 检索强制携带 student_id 过滤,
 学生 A 的答辩检索绝不返回学生 B 的论文 Chunk(RAG 安全).
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.embedding.factory import EmbeddingFactory
 from app.db.redis import RedisKeys, redis_client
-from app.models.ai import AIDocumentChunk
+from app.models.ai import AIDocument, AIDocumentChunk
 from app.models.enums import AIDocumentType
 
 logger = logging.getLogger("app.ai.vector")
@@ -23,15 +23,17 @@ _ALLOWED_DOCUMENT_TYPES = frozenset(t.value for t in AIDocumentType)
 
 
 def student_scope_filter(student_id: int | None):
-    """学生私有库 + 全局库的统一过滤条件(D43).
-
-    历史实现用 in_([student_id, None]): SQL 的 IN 对 NULL 行永不成立, 全局 chunk
-    (student_id 为 NULL)在降级路径上永远检索不到, global_scope 成为空承诺。
-    改用显式 OR 条件: student_id = sid 或 student_id IS NULL。
-    """
+    """Only return chunks whose ownership, scope and type agree with the parent document."""
+    chunk, doc = AIDocumentChunk, AIDocument
+    parent_matches = select(doc.id).where(
+        doc.id == chunk.document_id, doc.scope == chunk.scope, doc.document_type == chunk.document_type,
+        doc.student_id.is_not_distinct_from(chunk.student_id)
+    ).correlate(chunk).exists()
+    public = chunk.student_id.is_(None) & (chunk.scope == "GLOBAL")
     if student_id is None:
-        return AIDocumentChunk.student_id.is_(None)
-    return or_(AIDocumentChunk.student_id == student_id, AIDocumentChunk.student_id.is_(None))
+        return public & parent_matches
+    private = (chunk.student_id == student_id) & (chunk.scope == "STUDENT")
+    return or_(public, private) & parent_matches
 
 
 def safe_document_types(values) -> list[str]:
@@ -97,28 +99,27 @@ class VectorStore:
 
     @property
     def mode(self) -> str:
-        """每次真实探测 Redis(RediSearch)能力, 失败即降级 MySQL(D42).
+        """每次真实探测 Redis(RediSearch)能力, 失败即降级 PostgreSQL(D42).
 
         历史实现把首次探测结果永久缓存在进程内: Redis/RediSearch 中途失效后仍走 Redis
         分支导致召回恒空; 现改为每次尝试(FT.INFO 探测为本地微秒级开销)。
         """
-        mode = "redis" if self._probe_redis() else "mysql"
+        mode = "redis" if self._probe_redis() else "postgresql"
         if mode != self._mode:
             logger.info("Vector store mode: %s", mode)
         self._mode = mode
         return mode
 
     def _probe_redis(self) -> bool:
-        return self._try_create_index()
+        return self._index_info() is not None
 
-    def _try_create_index(self) -> bool:
+    def _index_info(self, expected_dimension: int | None = None):
         try:
-            redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
-            return True
+            return redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
         except Exception:
             pass
         try:
-            dim = EmbeddingFactory.get().dim
+            dim = EmbeddingFactory.get().dim if expected_dimension is None else expected_dimension
             redis_client.execute_command(
                 "FT.CREATE", RedisKeys.RAG_INDEX, "ON", "HASH", "PREFIX", "1", "rag:chunk:",
                 "SCHEMA",
@@ -131,59 +132,72 @@ class VectorStore:
                 "content", "TEXT",
                 "embedding", "VECTOR", "HNSW", "6", "TYPE", "FLOAT32", "DIM", dim, "DISTANCE_METRIC", "COSINE",
             )
-            return True
         except Exception as exc:
-            logger.warning("RediSearch 不可用, 降级 MySQL 向量检索: %s", exc)
-            return False
+            # Redis serializes FT.CREATE. Another cold-starting worker may have
+            # won the race between our FT.INFO and FT.CREATE.
+            if "index already exists" not in str(exc).lower():
+                logger.warning("RediSearch 不可用: %s", exc)
+                return None
+        try:
+            return redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
+        except Exception as exc:
+            logger.warning("无法读取 Redis 向量索引结构: %s", exc)
+            return None
 
     # ---------- 写入 ----------
 
+    def check_dimension(self, expected: int) -> None:
+        if expected <= 0:
+            raise ValueError("数据库中保存的向量为空")
+        info = self._index_info(expected)
+        if info is None:
+            raise RuntimeError("Redis 向量索引尚未就绪")
+        # HSET itself succeeds even when RediSearch rejects an incompatible vector.
+        attributes = info[info.index(b"attributes") + 1]
+        for field in attributes:
+            if b"VECTOR" in field and b"embedding" in field and b"dim" in field:
+                if int(field[field.index(b"dim") + 1]) == expected:
+                    return
+        raise RuntimeError("Redis 向量索引维度与已保存向量不一致")
+
     def upsert_chunk(self, chunk_id: int, metadata: dict, embedding: list[float]) -> None:
-        if self.mode == "redis":
-            key = RedisKeys.RAG_CHUNK.format(chunk_id=chunk_id)
-            mapping = {
-                "document_id": str(metadata.get("document_id") or 0),
-                "student_id": str(metadata.get("student_id") or 0),
-                "topic_id": str(metadata.get("topic_id") or 0),
-                "document_type": metadata.get("document_type") or "",
-                "scope": metadata.get("scope") or "STUDENT",
-                "section": (metadata.get("section_title") or "")[:200],
-                "content": metadata.get("content") or "",
-                "embedding": vec_to_bytes(embedding),
-            }
-            try:
-                redis_client.hset(key, mapping=mapping)
-            except Exception as exc:  # noqa: BLE001 — 向量库故障不影响已落库的降级副本
-                logger.warning("Redis 向量写入失败, 仅保留 MySQL 降级副本: %s", exc)
-        # mysql 模式: embedding 直接写入 AIDocumentChunk.embedding 列(由调用方无条件落库)
+        key = RedisKeys.RAG_CHUNK.format(chunk_id=chunk_id)
+        redis_client.hset(key, mapping={
+            "document_id": str(metadata.get("document_id") or 0),
+            "student_id": str(metadata.get("student_id") or 0),
+            "topic_id": str(metadata.get("topic_id") or 0),
+            "document_type": metadata.get("document_type") or "",
+            "scope": metadata.get("scope") or "STUDENT",
+            "section": (metadata.get("section_title") or "")[:200],
+            "content": metadata.get("content") or "",
+            "embedding": vec_to_bytes(embedding),
+        })
 
     def delete_chunks(self, chunk_ids: list[int]) -> None:
-        if not chunk_ids:
-            return
-        if self.mode == "redis":
-            keys = [RedisKeys.RAG_CHUNK.format(chunk_id=cid) for cid in chunk_ids]
-            try:
-                redis_client.delete(*keys)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Redis 向量删除失败, 索引残留由回表 student 过滤兜底(D44): %s", exc)
+        if chunk_ids:
+            redis_client.delete(*(RedisKeys.RAG_CHUNK.format(chunk_id=cid) for cid in chunk_ids))
 
     # ---------- 检索 ----------
 
     def search(self, query_embedding: list[float], student_id: int | None, document_types: list[str] | None,
                top_k: int = 8, *, document_ids: list[int] | None = None) -> list[tuple[int, float]]:
         """返回 [(chunk_id, 相似度分数)], 分数越大越相似."""
-        if document_ids is not None and not document_ids:
+        if document_types is not None and not safe_document_types(document_types):
+            return []
+        if document_ids is not None and (not document_ids or student_id is None):
             return []
         if self.mode == "redis":
             return self._search_redis(query_embedding, student_id, document_types, top_k, document_ids)
-        return self._search_mysql(query_embedding, student_id, document_types, top_k, document_ids)
+        return self._search_postgresql(query_embedding, student_id, document_types, top_k, document_ids)
 
     def _search_redis(self, query_embedding, student_id, document_types, top_k, document_ids) -> list[tuple[int, float]]:
         # 全局知识库 chunk 的 student_id 标签存为 0
         sid = safe_student_tag(student_id)
-        filter_parts = [f"@student_id:{{{sid}|0}}"]
+        public = "(@student_id:{0} @scope:{GLOBAL})"
+        private = f"(@student_id:{{{sid}}} @scope:{{STUDENT}})"
+        filter_parts = [public if student_id is None else f"({public}|{private})"]
         if document_ids is not None:
-            filter_parts = [f"@student_id:{{{sid}}}",
+            filter_parts = [private,
                             "@document_id:{" + "|".join(str(int(i)) for i in document_ids) + "}"]
         types = "|".join(safe_document_types(document_types))
         if types:
@@ -193,11 +207,11 @@ class VectorStore:
             rows = redis_client.execute_command(
                 "FT.SEARCH", RedisKeys.RAG_INDEX, query,
                 "PARAMS", "2", "BLOB", vec_to_bytes(query_embedding),
-                "SORTBY", "__score", "DIALECT", "2", "LIMIT", "0", str(top_k),
+                "SORTBY", "__score", "RETURN", "1", "__score", "LIMIT", "0", str(top_k), "DIALECT", "2",
             )
         except Exception as exc:
-            logger.warning("Redis KNN 失败, 降级 MySQL: %s", exc)
-            return self._search_mysql(query_embedding, student_id, document_types, top_k, document_ids)
+            logger.warning("Redis KNN 失败, 降级 PostgreSQL: %s", exc)
+            return self._search_postgresql(query_embedding, student_id, document_types, top_k, document_ids)
 
         results = []
         for chunk_key, fields in _parse_ftsearch_rows(rows):
@@ -218,8 +232,8 @@ class VectorStore:
             results.append((cid, 1.0 - score))  # cosine distance → similarity
         return results
 
-    def _search_mysql(self, query_embedding, student_id, document_types, top_k, document_ids) -> list[tuple[int, float]]:
-        from app.db.mysql import SessionLocal
+    def _search_postgresql(self, query_embedding, student_id, document_types, top_k, document_ids) -> list[tuple[int, float]]:
+        from app.db.session import SessionLocal
 
         q = np.asarray(query_embedding, dtype=np.float32)
         q_norm = np.linalg.norm(q)

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.permissions import CurrentUser, require_admin
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIUsageLog
 from app.models.system import OperationLog
 from app.models.user import SysUser
@@ -45,8 +45,8 @@ def list_operation_logs(
     if action:
         conditions.append(OperationLog.action == action)
     if keyword:
-        conditions.append(or_(OperationLog.username.contains(keyword), SysUser.username.contains(keyword),
-                              SysUser.real_name.contains(keyword), OperationLog.detail.contains(keyword)))
+        conditions.append(or_(OperationLog.username.icontains(keyword), SysUser.username.icontains(keyword),
+                              SysUser.real_name.icontains(keyword), OperationLog.detail.icontains(keyword)))
     if from_date:
         conditions.append(OperationLog.created_at >= datetime.combine(from_date, time.min))
     if to_date:
@@ -80,8 +80,8 @@ def _ai_usage_conditions(scene: str | None, keyword: str | None, from_date: date
     if scene:
         conditions.append(AIUsageLog.scene == scene)
     if keyword:
-        conditions.append(or_(SysUser.username.contains(keyword), SysUser.real_name.contains(keyword),
-                              AIUsageLog.model.contains(keyword)))
+        conditions.append(or_(SysUser.username.icontains(keyword), SysUser.real_name.icontains(keyword),
+                              AIUsageLog.model.icontains(keyword)))
     if from_date:
         conditions.append(AIUsageLog.created_at >= datetime.combine(from_date, time.min))
     if to_date:

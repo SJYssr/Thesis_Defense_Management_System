@@ -1,6 +1,6 @@
 # 基于 LangChain + RAG 的智能毕业设计管理系统
 
-> FastAPI · Vue3 · TypeScript · MySQL8 · Redis(RediSearch) · Hybrid RAG · AI 模拟答辩
+> FastAPI · Vue3 · TypeScript · PostgreSQL 16 · Redis(RediSearch) · Hybrid RAG · AI 模拟答辩
 
 依据 `roadmap.md` 完整实现: 传统毕业设计业务管理 + RAG 智能能力深度融合的全栈系统。
 
@@ -43,7 +43,7 @@
 ### 1. 基础设施
 
 ```bash
-docker compose up -d        # MySQL 8 (3306) + redis-stack (6380, 含 RediSearch)
+docker compose up -d        # PostgreSQL 16 (5432) + redis-stack (6380, 含 RediSearch)
 ```
 
 ### 2. 后端
@@ -89,6 +89,8 @@ npm run dev                 # http://localhost:5174 (已配置 /api 代理到 80
 ```bash
 cd backend && .venv/bin/python -m alembic upgrade head
 ```
+
+旧 MySQL 实例的停写切换、逐行校验、资料复制与备份恢复步骤见[数据库迁移说明](docs/postgresql-migration.md)。
 
 正常初始化和升级都通过 Alembic 执行。`backfill_cycles.py` 只用于旧版流程数据的专项回填，不代替迁移命令；旧 `final_defense.score` 不会被转换为正式答辩结论。
 
@@ -162,7 +164,7 @@ backend/
 │   ├── ai/
 │   │   ├── llm/ embedding/     # Provider 工厂(OpenAI兼容 + 离线Mock/本地向量)
 │   │   ├── document/           # 解析(PDF/DOCX/PPTX/XLSX/TXT) + 章节感知分块
-│   │   ├── vector/             # Redis KNN / MySQL 余弦自动降级
+│   │   ├── vector/             # Redis KNN / PostgreSQL 余弦自动降级
 │   │   ├── rag/                # Hybrid 检索(RRF) + RAGService + SSE
 │   │   ├── defense/            # AI模拟答辩: 问题/评价/追问/报告/PPT
 │   │   └── progress/           # 教师AI进度分析
@@ -192,11 +194,11 @@ frontend/src/
 - 系统: `/config/public`(登录前公开配置) `/admin/system-configs`(业务配置读写) `/admin/ai/providers`(供应商管理) `/admin/ai/bindings`(能力绑定) `/admin/ai/overview`(AI 生效信息) `/admin/ai-prompts`(Prompt 模板覆盖/停用/重置/版本历史) `/admin/academic-schedules`(学年阶段时间配置, 激活唯一) `/academic-schedule/active`(当前学年窗口) `/admin/ai-usage-logs`(AI 调用明细+汇总) `/admin/progress/overdue-scan`(逾期风险扫描, 亦由 Celery Beat 每日 01:00 自动执行)
 - 完整文档: 启动后访问 `http://127.0.0.1:8000/docs`
 
-## 六、生产部署(Docker Compose 五容器)
+## 六、生产部署(Docker Compose)
 
 ```
-nginx(前端静态+/api反代) ← backend(FastAPI×2) ← mysql8 + redis-stack
-                            └─ celery-worker(文档索引等重任务)
+nginx(前端静态+/api反代) ← backend(FastAPI×2) ← PostgreSQL 16 + redis-stack
+                            └─ 单独 Beat 调度，三个 Worker 分别消费 index、reports、maintenance
 ```
 
 ```bash
@@ -206,10 +208,11 @@ docker compose -f docker-compose.prod.yml exec backend python seed.py   # 首次
 # 访问 http://localhost:8080
 ```
 
-- 生产编排默认 `CELERY_ENABLED=true`。论文解析、Embedding、模拟答辩评分和报告由独立 Worker 执行。升级请先执行 `alembic upgrade head`（新增答辩报告任务列）。本地测试实时答辩报告也要运行 `celery -A app.tasks.celery_app.celery_app worker -B --loglevel=info --concurrency=2`，并指向与 API 一致的数据库和 Redis；没有 Worker 时现场仍可完成，报告会停在待处理，启动后自动补跑。
+- 生产编排包含唯一的 Beat 和三个独立队列。文档解析、向量写入和补建走 `index`，每份答辩的逐轮评阅及报告生成走 `reports`，定时扫描和分发走 `maintenance`。可用 `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --scale worker-reports=2` 增加评阅消费者。开发机手动运行时可用单个 Worker 监听全部三个队列，另启动唯一 Beat。
+- 材料片段及嵌入提交到数据库时同步登记 Redis 写入与旧键清理作业。写入失败显示“向量待补建”，服务恢复后会按退避时间从已保存向量重试；首次投递失败和向量服务暂时不可用也会自动重试；无法解析的源文件需要更换后重新索引。Redis 数据卷丢失而数据库完整时，在后端容器执行 `python -m app.tasks.vector_repair --rebuild`，索引消费者将使用已保存的向量补建。此命令要求 Redis 索引维度与保存的向量一致。
 - 在另一台设备访问语音答辩，需要可信 HTTPS 和摄像头、麦克风权限。真机验收分别记录「设备就绪到首题开始播放」「学生最后发声到下一题开始播放」，不要用后端评分耗时代替；当前自托管转写仍使用整段 WAV。
 - nginx 已为 `/api` 关闭缓冲, SSE 流式回答可直接穿透
-- 数据卷: `gs-mysql-data` / `gs-redis-data` / `gs-uploads`
+- 数据卷: `gs-postgres-data` / `gs-pg-redis-data` / `gs-uploads`
 - 建表只走 Alembic: 启动时不建表, 未迁移会直接报错提示执行 `alembic upgrade head`
   (仅本地临时库可用 `AUTO_CREATE_TABLES=true` 逃生; `seed.py` 会自动补迁移)
 

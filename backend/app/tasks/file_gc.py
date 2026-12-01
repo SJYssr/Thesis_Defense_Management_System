@@ -33,7 +33,7 @@ GC_MAX_ITEMS = 50     # 响应明细条数上限
 
 def default_session_factory():
     """清理专用 Session 来源; 测试可注入替身(每批独立事务)."""
-    from app.db.mysql import SessionLocal
+    from app.db.session import SessionLocal
 
     return SessionLocal()
 

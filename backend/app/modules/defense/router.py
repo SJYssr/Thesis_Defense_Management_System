@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin
 from app.core.response import ResponseUtil, page_dict
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationTopic
 from app.models.defense import (
     DefenseAssignment,
@@ -153,7 +153,7 @@ def list_sessions(academic_year: str | None = None, stage: str | None = None, st
         conds.append(DefenseSession.status == status)
     if keyword and keyword.strip():
         pattern = f"%{keyword.strip()}%"
-        conds.append(or_(DefenseSession.title.like(pattern), DefenseSession.location.like(pattern)))
+        conds.append(or_(DefenseSession.title.ilike(pattern), DefenseSession.location.ilike(pattern)))
     rows, total = paginate(db, select(DefenseSession).order_by(DefenseSession.starts_at.desc(), DefenseSession.id.desc()),
                            filters=conds, page=page, size=page_size)
     items = [session_item(db, s) for s in rows]

@@ -299,7 +299,7 @@ def _db_values(db=None) -> dict[str, str]:
     session = db
     try:
         if own:
-            from app.db.mysql import SessionLocal
+            from app.db.session import SessionLocal
 
             session = SessionLocal()
         from app.shared.sysconfig import get_all

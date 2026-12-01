@@ -16,7 +16,7 @@ from app.ai.rag.practice_sources import FILE_TYPES
 from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_admin, require_student, require_teacher
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIDocument, AIDocumentChunk
 from app.models.business import (
     GraduationCycle,
@@ -72,6 +72,8 @@ def _get_or_create(db: Session, student_id: int) -> GraduationMaterial:
     m = db.execute(
         select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
     ).scalar_one_or_none() if cycle else None
+    if m and (m.student_id != student_id or (cycle.topic_id is not None and m.topic_id != cycle.topic_id)):
+        raise BusinessException("材料与当前毕业流程不一致，请联系管理员核对", 40900)
     if m is None:
         sel = GraduationWorkflowService.require_selection_approved(db, student_id)
         m = GraduationMaterial(student_id=student_id, cycle_id=cycle.id,
@@ -88,7 +90,7 @@ def _purge_documents(db: Session, student_id: int, cycle_id: int, doc_type: str,
     AIDocument 没有 SUPERSEDED 状态(enums.IndexStatus = WAITING/PROCESSING/SUCCESS/FAILED),
     因此采用删除语义: 旧 AIDocument + 其 AIDocumentChunk 及 Redis 向量一并清理。
     """
-    from app.ai.vector.store import vector_store
+    from app.ai.rag.vector_projection import record_projection
 
     conds = [
         AIDocument.student_id == student_id,
@@ -97,7 +99,7 @@ def _purge_documents(db: Session, student_id: int, cycle_id: int, doc_type: str,
     ]
     if file_id is not None:
         conds.append(AIDocument.file_id == file_id)
-    docs = db.execute(select(AIDocument).where(*conds)).scalars().all()
+    docs = db.execute(select(AIDocument).where(*conds).with_for_update()).scalars().all()
     removed: list[int] = []
     for doc in docs:
         chunk_ids = list(db.execute(
@@ -105,12 +107,18 @@ def _purge_documents(db: Session, student_id: int, cycle_id: int, doc_type: str,
         ).scalars().all())
         if chunk_ids:
             db.execute(delete(AIDocumentChunk).where(AIDocumentChunk.document_id == doc.id))
-            vector_store.delete_chunks(chunk_ids)  # 清理 Redis 向量, 残留由 student 过滤兜底(D44)
-            removed.extend(chunk_ids)
+            removed.append(record_projection(db, doc.id, chunk_ids))
         db.delete(doc)
     if docs:
         db.flush()
     return removed
+
+
+def _sync_removed_documents(db: Session, jobs: list[int]) -> None:
+    from app.ai.rag.vector_projection import apply_projection
+
+    for job_id in jobs:
+        apply_projection(db, job_id)
 
 
 def _next_thesis_version(db: Session, student_id: int) -> int:
@@ -245,12 +253,13 @@ def upload_material_file(file: UploadFile,
     db.add(GraduationMaterialFile(material_id=m.id, file_id=f.id, material_type=material_type))
 
     # 论文文件 → 自动进入 AI 知识库待索引队列; 重传时先作废旧版, 保证 RAG 只命中最新一版(D40)
+    cleanup_jobs = []
     document = None
     if material_type in FILE_TYPES:
         version = 1
         if material_type == MaterialType.THESIS.value:
             version = _next_thesis_version(db, m.student_id)
-            _purge_documents(db, m.student_id, m.cycle_id, material_type)
+            cleanup_jobs = _purge_documents(db, m.student_id, m.cycle_id, material_type)
         document = AIDocument(
             student_id=m.student_id, topic_id=m.topic_id, cycle_id=m.cycle_id, document_type=material_type,
             document_name=original_name, file_id=f.id, scope="STUDENT",
@@ -258,6 +267,7 @@ def upload_material_file(file: UploadFile,
         )
         db.add(document)
     db.commit()
+    _sync_removed_documents(db, cleanup_jobs)
     if document is not None:
         tasks = background_tasks if background_tasks is not None else BackgroundTasks()
         tasks.add_task(index_uploaded_material, document.id)
@@ -275,9 +285,11 @@ def delete_material_file(mf_id: int, user: CurrentUser = Depends(require_student
     if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
         raise BusinessException("当前状态不允许修改材料")
     db.delete(mf)
+    cleanup_jobs = []
     if mf.material_type in FILE_TYPES:
-        _purge_documents(db, m.student_id, m.cycle_id, mf.material_type, file_id=mf.file_id)
+        cleanup_jobs = _purge_documents(db, m.student_id, m.cycle_id, mf.material_type, file_id=mf.file_id)
     db.commit()
+    _sync_removed_documents(db, cleanup_jobs)
     return ResponseUtil.success(_material_item(db, m))
 
 
@@ -422,8 +434,8 @@ def admin_materials(status: str | None = None, academic_year: str | None = None,
         if major_id:
             student_query = student_query.where(StudentProfile.major_id == major_id)
         if student:
-            student_query = student_query.where(or_(SysUser.real_name.contains(student),
-                                                   StudentProfile.student_no.contains(student)))
+            student_query = student_query.where(or_(SysUser.real_name.icontains(student),
+                                                   StudentProfile.student_no.icontains(student)))
         conds.append(GraduationMaterial.student_id.in_(student_query))
     if teacher_id:
         conds.append(GraduationMaterial.teacher_id == teacher_id)

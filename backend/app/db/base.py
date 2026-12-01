@@ -16,5 +16,5 @@ class TimestampMixin:
     )
 
 
-# SQLite 测试环境不支持 BIGINT 自增主键, 统一走该类型(MySQL 仍为 BIGINT)
+# SQLite 测试环境不支持 BIGINT 自增主键, 统一走该类型(PostgreSQL 仍为 BIGINT)
 BigIntPK = BigInteger().with_variant(Integer, "sqlite")

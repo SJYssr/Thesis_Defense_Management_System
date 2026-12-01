@@ -18,8 +18,8 @@ from app.core.exceptions import AuthenticationException, BusinessException
 from app.core.permissions import CurrentUser, get_current_user
 from app.core.response import ResponseUtil
 from app.core.security import create_access_token, create_refresh_token, decode_token, hash_password, verify_password
-from app.db.mysql import get_db
 from app.db.redis import RedisKeys, redis_client
+from app.db.session import get_db
 from app.models.system import LoginLog
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 
@@ -122,7 +122,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     ip = request.client.host if request.client else "unknown"
     _check_login_rate(ip)
 
-    user = db.execute(select(SysUser).where(SysUser.username == body.username)).scalar_one_or_none()
+    user = db.execute(select(SysUser).where(SysUser.matches_username(body.username))).scalar_one_or_none()
     ok = user is not None and user.deleted_at is None and verify_password(body.password, user.password_hash)
     db.add(LoginLog(user_id=user.id if user else None, username=body.username, ip=ip,
                     user_agent=(request.headers.get("user-agent") or "")[:250],

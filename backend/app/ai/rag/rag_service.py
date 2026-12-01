@@ -1,14 +1,14 @@
 """RAGService: 统一入口 index / retrieve / answer(roadmap 三十七/九十四章).
 
 文档入库流程(roadmap 三十二章):
-文件解析 → 文本清洗 → 章节识别 → Chunk → Embedding → Redis Vector / MySQL → 元数据落库.
+文件解析 → 文本清洗 → 章节识别 → Chunk → Embedding → Redis Vector / PostgreSQL → 元数据落库.
 """
 import logging
 from collections.abc import Generator
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.ai.document.loader import Section, clean_text, parse_document, split_by_headings
 from app.ai.document.source_archive import SourceArchiveError, parse_source_archive
@@ -16,9 +16,10 @@ from app.ai.document.splitter import split_sections
 from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import AIServiceUnavailable, LLMFactory
 from app.ai.rag.index_diagnostics import IndexIssue, public_index_error
-from app.ai.rag.practice_sources import REPORTS, material_files, practice_documents, report_text
+from app.ai.rag.practice_sources import REPORTS, cycle_documents, indexable_file, material_files, practice_documents, report_text
 from app.ai.rag.retriever import HybridRetriever, RetrievedChunk
-from app.ai.vector.store import vec_to_b64, vector_store
+from app.ai.rag.vector_projection import apply_projection, record_projection
+from app.ai.vector.store import student_scope_filter, vec_to_b64, vector_store
 from app.core.exceptions import AIServiceException, BusinessException, FileException
 from app.models.ai import AIDocument, AIDocumentChunk, AIUsageLog
 from app.models.system import SysFile
@@ -35,12 +36,22 @@ class RAGService:
 
     # ---------- 索引 ----------
 
-    def index_document(self, document_id: int) -> dict:
-        """同步索引一个 AI 文档(生产环境由 Celery Worker 调用)."""
-        doc = self.db.get(AIDocument, document_id)
+    def index_document(self, document_id: int, *, only_due: bool = False) -> dict:
+        """Claim a durable input once; a dead worker's processing lease expires."""
+        from app.tasks.dispatcher import INDEX_LEASE_SECONDS, index_due
+
+        stmt = select(AIDocument).where(AIDocument.id == document_id)
+        if only_due:
+            stmt = stmt.where(index_due(datetime.now()))
+        doc = self.db.scalar(stmt.with_for_update(skip_locked=only_due).execution_options(populate_existing=True))
         if doc is None:
+            self.db.rollback()
+            if only_due:
+                return {"document_id": document_id, "status": "SKIPPED"}
             raise ValueError("文档不存在")
         doc.index_status = "PROCESSING"
+        doc.index_attempts = (doc.index_attempts or 0) + 1
+        doc.index_retry_at = datetime.now() + timedelta(seconds=INDEX_LEASE_SECONDS)
         self.db.commit()
 
         # Keep this outer lock across the savepoint rollback and the failure status write.
@@ -49,10 +60,13 @@ class RAGService:
             raise FileException("文档已移除")
         try:
             with self.db.begin_nested():
-                old_ids, writes = self._replace_chunks(doc)
-                doc.index_status = "SUCCESS"
+                old_ids, count = self._replace_chunks(doc)
+                job_id = record_projection(self.db, doc.id, old_ids)
+                doc.index_status = "PARTIAL"
                 doc.indexed_at = datetime.now()
-                doc.chunk_count = len(writes)
+                doc.chunk_count = count
+                doc.index_retry_at = None
+                doc.index_attempts = 0
                 doc.error_message = None
         except Exception as exc:
             if isinstance(exc, (FileException, AIServiceUnavailable)):
@@ -60,30 +74,33 @@ class RAGService:
             else:
                 error = AIServiceException(IndexIssue.UNKNOWN.value)
             doc.index_status = "FAILED"
+            doc.index_retry_at = None
+            if isinstance(exc, AIServiceUnavailable):
+                delay = min(3600, 15 * (2 ** min(doc.index_attempts - 1, 8)))
+                doc.index_retry_at = datetime.now() + timedelta(seconds=delay)
             doc.error_message = error.message
             self.db.commit()
             logger.warning("文档 %s 索引失败 (%s)", document_id, type(exc).__name__)
             raise error from None
         self.db.commit()
 
-        # MySQL is now authoritative. Until its commit the old Redis keys remain usable.
-        try:
-            self._sync_vector_cache(document_id, old_ids, writes)
-        except Exception as exc:
-            self.db.rollback()
-            logger.warning("文档 %s 向量缓存同步失败 (%s)", document_id, type(exc).__name__)
-        try:
-            from app.ai.health import mark_embedding_indexed
-            mark_embedding_indexed(self.db)
-        except Exception:
-            logger.warning("embedding 指纹标记失败", exc_info=True)
-        return {"document_id": document_id, "chunk_count": len(writes), "status": "SUCCESS"}
+        # A crash after the SQL commit leaves a retryable job, including obsolete keys.
+        synced = apply_projection(self.db, job_id, vector_store)
+        if synced:
+            try:
+                from app.ai.health import mark_embedding_indexed
+                mark_embedding_indexed(self.db)
+            except Exception:
+                logger.warning("embedding 指纹标记失败", exc_info=True)
+        return {"document_id": document_id, "chunk_count": count, "status": "SUCCESS" if synced else "PARTIAL"}
 
     def _read_sections(self, doc: AIDocument) -> list[Section]:
+        if (doc.scope, doc.student_id is None) not in {("GLOBAL", True), ("STUDENT", False)}:
+            raise FileException(IndexIssue.FILE_MISSING.value)
         if doc.file_id is None:
             return [Section(title=t, content=c) for t, c in split_by_headings(clean_text(doc.content_text or ""))]
         file = self.db.get(SysFile, doc.file_id)
-        if file is None or file.deleted_at is not None:
+        if file is None or file.deleted_at is not None or not indexable_file(self.db, doc, file):
             raise FileException(IndexIssue.FILE_MISSING.value)
         try:
             path = str(storage.abs_path(file.storage_path))
@@ -117,7 +134,6 @@ class RAGService:
             raise AIServiceUnavailable(IndexIssue.EMBEDDING.value) from None
 
         old_ids = list(self.db.scalars(select(AIDocumentChunk.id).where(AIDocumentChunk.document_id == doc.id)))
-        writes = []
         for chunk, emb in zip(chunks, embeddings):
             metadata = {
                 "document_id": doc.id, "student_id": doc.student_id, "topic_id": doc.topic_id,
@@ -127,23 +143,10 @@ class RAGService:
             row = AIDocumentChunk(**metadata, chunk_index=chunk["chunk_index"], token_count=chunk["token_count"],
                                   embedding=vec_to_b64(emb))
             self.db.add(row)
-            self.db.flush()
-            writes.append((row.id, metadata, emb))
+        self.db.flush()
         if old_ids:
             self.db.execute(delete(AIDocumentChunk).where(AIDocumentChunk.id.in_(old_ids)))
-        return old_ids, writes
-
-    def _sync_vector_cache(self, document_id, old_ids, writes):
-        # A second worker may have replaced these IDs since commit. Holding the same document
-        # lock and rechecking IDs stops a delayed cache writer from resurrecting retired chunks.
-        self.db.get(AIDocument, document_id, with_for_update=True, populate_existing=True)
-        current_ids = set(self.db.scalars(select(AIDocumentChunk.id).where(AIDocumentChunk.document_id == document_id)))
-        for chunk_id, metadata, embedding in writes:
-            if chunk_id in current_ids:
-                vector_store.upsert_chunk(chunk_id, metadata, embedding)
-        if old_ids:
-            vector_store.delete_chunks(old_ids)
-        self.db.commit()
+        return old_ids, len(chunks)
 
     def index_stage_reports(self, student_id: int) -> dict:
         """Synchronize current uploads and approved stage reports; failed documents remain retryable."""
@@ -186,7 +189,7 @@ class RAGService:
                                  document_type=doc_type, document_name=DOC_TYPE_CN[doc_type],
                                  scope="STUDENT", version=1)
                 self.db.add(doc)
-            elif doc.content_text == content and doc.index_status in ("SUCCESS", "PROCESSING"):
+            elif doc.content_text == content and doc.index_status in ("SUCCESS", "PARTIAL", "PROCESSING"):
                 continue
             elif doc.content_text != content:
                 doc.version += 1
@@ -197,14 +200,24 @@ class RAGService:
         self.db.flush()
         ids = [doc.id for doc in pending]
         self.db.commit()
+        from app.tasks.celery_app import CELERY_ENABLED
+        from app.tasks.dispatcher import dispatch_index_task
+
         failed = []
+        queued = []
+        partial = []
         for doc_id in ids:
             try:
-                self.index_document(doc_id)
+                result = dispatch_index_task(doc_id) if CELERY_ENABLED else self.index_document(doc_id)
+                if result is None:
+                    queued.append(doc_id)
+                elif result["status"] == "PARTIAL":
+                    partial.append(doc_id)
             except Exception:
                 # The document retains its reason; a bad archive must not skip the remaining reports.
                 failed.append(doc_id)
-        return {"indexed": len(ids) - len(failed), "failed_document_ids": failed}
+        return {"indexed": len(ids) - len(failed) - len(partial) - len(queued), "failed_document_ids": failed,
+                "partial_document_ids": partial, "queued_document_ids": queued}
 
     def practice_documents(self, student_id: int) -> list[AIDocument]:
         return practice_documents(self.db, student_id)
@@ -213,7 +226,7 @@ class RAGService:
                           top_k: int = 6, *, document_ids: list[int] | None = None) -> list[RetrievedChunk]:
         docs = {d.id: d for d in self.practice_documents(student_id)
                 if (document_ids is None or d.id in document_ids)
-                and (not document_types or d.document_type in document_types)}
+                and (document_types is None or d.document_type in document_types)}
         if not docs:
             return []
         hits = HybridRetriever(self.db, document_ids=list(docs)).retrieve(query, student_id, document_types, top_k=top_k)
@@ -221,13 +234,26 @@ class RAGService:
             hit.extra["document_name"] = docs[hit.document_id].document_name
         return hits
 
-    def practice_chunks(self, student_id: int, chunk_ids: list[int]) -> list[RetrievedChunk]:
-        docs = {d.id: d for d in self.practice_documents(student_id)}
-        if not docs or not chunk_ids:
+    def practice_chunks(self, student_id: int, chunk_ids: list[int], *, historical: bool = False) -> list[RetrievedChunk]:
+        if not chunk_ids:
             return []
-        rows = self.db.scalars(select(AIDocumentChunk).where(
+        if historical:
+            from app.models.business import GraduationCycle
+
+            # A finished report may legitimately cite the same student's earlier cycle.
+            cycle_ids = select(AIDocument.cycle_id).join(AIDocumentChunk).where(
+                AIDocumentChunk.id.in_(chunk_ids), AIDocument.student_id == student_id,
+                AIDocument.scope == "STUDENT", AIDocumentChunk.student_id == student_id, AIDocumentChunk.scope == "STUDENT")
+            cycles = self.db.scalars(select(GraduationCycle).where(
+                GraduationCycle.student_id == student_id, GraduationCycle.id.in_(cycle_ids)))
+            docs = {d.id: d for cycle in cycles for d in cycle_documents(self.db, cycle)}
+        else:
+            docs = {d.id: d for d in self.practice_documents(student_id)}
+        if not docs:
+            return []
+        rows = self.db.scalars(select(AIDocumentChunk).options(defer(AIDocumentChunk.embedding)).where(
             AIDocumentChunk.id.in_(chunk_ids), AIDocumentChunk.document_id.in_(list(docs)),
-            AIDocumentChunk.student_id == student_id, AIDocumentChunk.scope == "STUDENT"))
+            AIDocumentChunk.scope == "STUDENT", student_scope_filter(student_id)))
         chunks = {c.id: RetrievedChunk(c.id, c.document_id, c.document_type, c.section_title, c.content[:1200],
                                        score=0, source="citation", extra={"document_name": docs[c.document_id].document_name})
                   for c in rows}

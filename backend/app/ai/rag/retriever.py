@@ -13,14 +13,14 @@ import logging
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import resolve_system_prompt
 from app.ai.rag.bm25 import BM25Index
 from app.ai.rerank.factory import get_reranker
-from app.ai.vector.store import student_scope_filter, vector_store
+from app.ai.vector.store import safe_document_types, student_scope_filter, vector_store
 from app.models.ai import AIDocumentChunk
 
 logger = logging.getLogger("app.ai.rag")
@@ -110,6 +110,10 @@ class HybridRetriever:
 
         if strategy not in ("hybrid", "vector", "keyword"):
             raise ValueError(f"未知检索策略: {strategy}")
+        if self.document_ids is not None and (not self.document_ids or student_id is None):
+            return []
+        if document_types is not None and not safe_document_types(document_types):
+            return []
         search_query = self.rewrite_query(query, history) if rewrite else query
 
         recall = max(int(getattr(settings, "rerank_recall", 20) or 0), int(top_k))
@@ -145,9 +149,11 @@ class HybridRetriever:
         if self.document_ids is not None:
             conds.extend([AIDocumentChunk.document_id.in_(self.document_ids), AIDocumentChunk.student_id == student_id,
                           AIDocumentChunk.scope == "STUDENT"])
+        if document_types is not None:
+            conds.append(AIDocumentChunk.document_type.in_(safe_document_types(document_types)))
         chunk_map = {
             c.id: c for c in self.db.execute(
-                select(AIDocumentChunk).where(
+                select(AIDocumentChunk).options(defer(AIDocumentChunk.embedding)).where(
                     AIDocumentChunk.id.in_([cid for cid, _ in ranked]),
                     *conds,
                 )

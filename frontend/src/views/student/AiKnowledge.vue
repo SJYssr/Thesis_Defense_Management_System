@@ -66,10 +66,11 @@ async function index(id?: number) {
   try {
     if (id != null) {
       const res = await aiApi.indexDocument(id)
-      ElMessage.success(res.data?.message || '文档索引已更新')
+      if (res.data?.status === 'PARTIAL') ElMessage.warning('材料已保存，向量索引等待后台补建')
+      else ElMessage.success(res.data?.message || '文档索引已更新')
     } else {
       const res = await aiApi.indexReports()
-      if (res.data?.failed_document_ids?.length) ElMessage.warning(res.message)
+      if (res.data?.failed_document_ids?.length || res.data?.partial_document_ids?.length) ElMessage.warning(res.message)
       else ElMessage.success(res.message)
     }
   } catch { /* 请求层已显示索引失败原因。 */ }
@@ -80,7 +81,7 @@ async function index(id?: number) {
 onMounted(() => {
   void loadPolicy()
   load()
-  timer = setInterval(() => { if (!busy.value && docs.value.some(d => ['WAITING', 'PROCESSING'].includes(d.index_status))) load() }, 5000)
+  timer = setInterval(() => { if (!busy.value && docs.value.some(d => ['WAITING', 'PROCESSING', 'PARTIAL'].includes(d.index_status) || d.index_retry_at)) load() }, 5000)
 })
 onUnmounted(() => clearInterval(timer))
 </script>
@@ -106,7 +107,7 @@ onUnmounted(() => clearInterval(timer))
         <template #default="{ row }">{{ fmtSize(row.file_size) }}</template>
       </el-table-column>
       <el-table-column prop="chunk_count" label="片段数" width="85" />
-      <el-table-column label="索引状态" width="110"><template #default="{ row }"><StatusTag :status="row.index_status" /></template></el-table-column>
+      <el-table-column label="索引状态" width="110"><template #default="{ row }"><StatusTag :status="row.index_retry_at ? 'RETRY_WAIT' : row.index_status" /></template></el-table-column>
       <el-table-column label="最近更新" width="165"><template #default="{ row }">{{ (row.indexed_at || row.created_at || '—').replace('T', ' ').slice(0, 16) }}</template></el-table-column>
       <el-table-column label="操作" width="100"><template #default="{ row }"><el-button link type="primary" :loading="busy" @click="index(row.id)">重建索引</el-button></template></el-table-column>
     </el-table>

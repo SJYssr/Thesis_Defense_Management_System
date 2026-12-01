@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin, require_student
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIDocument
 from app.models.business import (
     GraduationCycle,
@@ -457,14 +457,14 @@ def _keyword_condition(keyword: str, identity_visible):
     pattern = f"%{keyword}%"
     title_hit = ArchivePackage.cycle_id.in_(
         select(GraduationCycle.id).where(GraduationCycle.topic_id.in_(
-            select(GraduationTopic.id).where(GraduationTopic.title.like(pattern))))
+            select(GraduationTopic.id).where(GraduationTopic.title.ilike(pattern))))
     )
     name_hit = ArchivePackage.cycle_id.in_(
         select(GraduationCycle.id)
         .join(StudentProfile, StudentProfile.id == GraduationCycle.student_id)
         .join(SysUser, SysUser.id == StudentProfile.user_id)
-        .where(or_(SysUser.real_name.like(pattern), SysUser.username.like(pattern),
-                   StudentProfile.student_no.like(pattern)))
+        .where(or_(SysUser.real_name.ilike(pattern), SysUser.username.ilike(pattern),
+                   StudentProfile.student_no.ilike(pattern)))
     )
     if identity_visible is None:  # 管理员: 不设限
         return or_(title_hit, name_hit)

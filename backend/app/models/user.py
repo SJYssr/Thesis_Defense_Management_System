@@ -1,7 +1,7 @@
 """用户与组织模型: sys_user / 三种 profile / 院系-专业-班级."""
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, SmallInteger, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
@@ -31,6 +31,12 @@ class SysUser(Base, TimestampMixin):
         Boolean, nullable=False, default=False, server_default="0", comment="是否需要修改初始密码"
     )
 
+    __table_args__ = (Index("uq_sys_user_username_lower", func.lower(username), unique=True),)
+
+    @classmethod
+    def matches_username(cls, value: str):
+        return func.lower(cls.username) == func.lower(value)
+
 
 class AdminProfile(Base, TimestampMixin):
     __tablename__ = "admin_profile"
@@ -54,6 +60,8 @@ class TeacherProfile(Base, TimestampMixin):
     introduction: Mapped[str | None] = mapped_column(Text, comment="简介")
     max_students: Mapped[int] = mapped_column(Integer, default=8, comment="最多指导学生数")
 
+    __table_args__ = (Index("uq_teacher_profile_teacher_no_lower", func.lower(teacher_no), unique=True),)
+
 
 class StudentProfile(Base, TimestampMixin):
     __tablename__ = "student_profile"
@@ -66,6 +74,8 @@ class StudentProfile(Base, TimestampMixin):
     class_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("class_info.id"))
     grade: Mapped[str | None] = mapped_column(String(16), comment="年级")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    __table_args__ = (Index("uq_student_profile_student_no_lower", func.lower(student_no), unique=True),)
 
 
 class College(Base, TimestampMixin):

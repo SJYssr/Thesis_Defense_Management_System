@@ -1,12 +1,20 @@
 """Authoritative evidence for a student's current defense practice."""
 from sqlalchemy import select
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, aliased, defer
 
 from app.models.ai import AIDocument, AIDocumentChunk
-from app.models.business import FinalDefense, GraduationMaterial, GraduationMaterialFile, MidtermReport, OpeningReport
-from app.models.system import SysFile
-from app.models.user import StudentProfile
-from app.shared.cycle import get_active_cycle
+from app.models.business import (
+    FinalDefense,
+    GraduationCycle,
+    GraduationMaterial,
+    GraduationMaterialFile,
+    MidtermReport,
+    OpeningReport,
+)
+from app.models.defense import ArchiveFile, ArchivePackage
+from app.models.system import SysFile, TopicAttachment
+from app.models.user import StudentProfile, SysUser
+from app.shared.workflow import GraduationWorkflowService
 
 FILE_TYPES = ("THESIS", "SOURCE_CODE", "DESIGN", "MANUAL")
 REPORTS = {
@@ -34,11 +42,26 @@ def report_text(report, fields) -> str:
 
 def material_files(db: Session, cycle) -> list:
     """Only the latest thesis is authoritative; other attachments are individually selectable."""
+    # Historical seed imports were performed by an administrator on behalf of the student.
+    # Only an unambiguous formal attachment can establish ownership for such imports.
+    other_link = aliased(GraduationMaterialFile)
+    conflicting_link = select(other_link.id).where(other_link.file_id == SysFile.id,
+                                                   other_link.material_id != GraduationMaterial.id).exists()
+    conflicting_archive = select(ArchiveFile.id).join(ArchivePackage, ArchivePackage.id == ArchiveFile.package_id).where(
+        ArchiveFile.file_id == SysFile.id,
+        (ArchivePackage.student_id != GraduationMaterial.student_id) | (ArchivePackage.cycle_id != GraduationMaterial.cycle_id)
+    ).exists()
+    admin_import = ((SysUser.role == "ADMIN") & ~conflicting_link & ~conflicting_archive
+                    & (SysFile.business_type.is_(None) | (SysFile.business_type == "MATERIAL"))
+                    & (SysFile.business_id.is_(None) | (SysFile.business_id == GraduationMaterial.id)))
     rows = db.execute(
         select(GraduationMaterialFile.material_type, SysFile.id, SysFile.original_name)
         .join(SysFile, SysFile.id == GraduationMaterialFile.file_id)
         .join(GraduationMaterial, GraduationMaterial.id == GraduationMaterialFile.material_id)
-        .where(GraduationMaterial.student_id == cycle.student_id, GraduationMaterial.cycle_id == cycle.id,
+        .join(StudentProfile, StudentProfile.id == GraduationMaterial.student_id)
+        .join(SysUser, SysUser.id == SysFile.uploader_id)
+        .where((SysFile.uploader_id == StudentProfile.user_id) | admin_import,
+               GraduationMaterial.student_id == cycle.student_id, GraduationMaterial.cycle_id == cycle.id,
                GraduationMaterial.topic_id == cycle.topic_id, SysFile.deleted_at.is_(None),
                GraduationMaterialFile.material_type.in_(FILE_TYPES))
         .order_by(GraduationMaterialFile.id.desc())
@@ -60,26 +83,69 @@ def practice_upload_filter(owner_user_id, cycle_id):
             & (SysFile.business_id == cycle_id) & SysFile.deleted_at.is_(None) & ~attached)
 
 
-def practice_documents(db: Session, student_id: int) -> list[AIDocument]:
-    cycle = get_active_cycle(db, student_id)
-    if cycle is None:
-        return []
+def practice_cycle(db: Session, student_id: int) -> GraduationCycle | None:
+    selection = GraduationWorkflowService.get_active_selection(db, student_id)
+    if selection is None or selection.status != "APPROVED":
+        return None
+    return db.get(GraduationCycle, selection.cycle_id)
+
+
+def authorized_files(db: Session, cycle) -> tuple[set[tuple[int, str]], set[int]]:
     files = {(row.id, row.material_type) for row in material_files(db, cycle)}
-    owner = select(StudentProfile.user_id).where(StudentProfile.id == student_id).scalar_subquery()
-    practice_files = set(db.scalars(select(SysFile.id).where(practice_upload_filter(owner, cycle.id))))
+    owner = select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id).scalar_subquery()
+    uploads = set(db.scalars(select(SysFile.id).where(practice_upload_filter(owner, cycle.id))))
+    return files, uploads
+
+
+def has_file_source(doc: AIDocument, files: set[tuple[int, str]], uploads: set[int]) -> bool:
+    return ((doc.file_id, doc.document_type) in files or
+            (doc.document_type in ("PRACTICE_REPORT", "SOURCE_CODE") and doc.file_id in uploads))
+
+
+def indexable_file(db: Session, doc: AIDocument, file: SysFile) -> bool:
+    if doc.scope == "GLOBAL":
+        # Public reference files may have been imported without a business tag. A private
+        # upload, archive, or attachment can never become public through a document label.
+        if (doc.student_id is not None or doc.cycle_id is not None or doc.topic_id is not None
+                or doc.document_type not in ("DEFENSE_RULE", "REFERENCE")
+                or file.business_type not in (None, doc.document_type)
+                or file.business_id not in (None, doc.id)):
+            return False
+        private_doc = select(AIDocument.id).where(
+            AIDocument.file_id == file.id, (AIDocument.scope != "GLOBAL") | AIDocument.student_id.is_not(None))
+        private_links = [select(model.id).where(model.file_id == file.id).exists()
+                         for model in (GraduationMaterialFile, ArchiveFile, TopicAttachment)]
+        return bool(db.scalar(select(SysUser.id).where(
+            SysUser.id == file.uploader_id, SysUser.role == "ADMIN",
+            ~private_doc.exists(), *(~link for link in private_links))))
+    if doc.student_id is None or doc.scope != "STUDENT":
+        return False
+    cycle = practice_cycle(db, doc.student_id)
+    return bool(cycle and cycle.id == doc.cycle_id and cycle.topic_id == doc.topic_id
+                and has_file_source(doc, *authorized_files(db, cycle)))
+
+
+def practice_documents(db: Session, student_id: int) -> list[AIDocument]:
+    cycle = practice_cycle(db, student_id)
+    return cycle_documents(db, cycle) if cycle else []
+
+
+def cycle_documents(db: Session, cycle: GraduationCycle) -> list[AIDocument]:
+    student_id = cycle.student_id
+    files, practice_files = authorized_files(db, cycle)
     docs = db.scalars(select(AIDocument).options(defer(AIDocument.content_text))
                       .where(AIDocument.student_id == student_id, AIDocument.scope == "STUDENT",
                              AIDocument.cycle_id == cycle.id, AIDocument.topic_id == cycle.topic_id,
                              AIDocument.index_status == "SUCCESS", AIDocument.chunk_count > 0,
                              select(AIDocumentChunk.id).where(
                                  AIDocumentChunk.document_id == AIDocument.id,
-                                 AIDocumentChunk.student_id == student_id, AIDocumentChunk.scope == "STUDENT").exists())
+                                 AIDocumentChunk.student_id == student_id, AIDocumentChunk.scope == "STUDENT",
+                                 AIDocumentChunk.document_type == AIDocument.document_type).exists())
                       .order_by(AIDocument.id)).all()
     valid = []
     for doc in docs:
         if doc.file_id:
-            uploaded_for_practice = doc.document_type in ("PRACTICE_REPORT", "SOURCE_CODE") and doc.file_id in practice_files
-            if uploaded_for_practice or (doc.file_id, doc.document_type) in files:
+            if has_file_source(doc, files, practice_files):
                 valid.append(doc)
         elif doc.document_type in REPORTS:
             model, fields = REPORTS[doc.document_type]

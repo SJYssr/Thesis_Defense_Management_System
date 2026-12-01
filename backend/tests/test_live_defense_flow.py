@@ -21,9 +21,11 @@ from app.ai.rag.rag_service import RAGService
 from app.core.exceptions import BusinessException, register_exception_handlers
 from app.core.permissions import CurrentUser, require_student
 from app.db.base import Base
-from app.db.mysql import get_db
-from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocumentChunk, AIUsageLog
+from app.db.session import get_db
+from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocument, AIDocumentChunk, AIUsageLog
 from app.models.business import GraduationCycle, GraduationTopic, TopicSelection
+from app.models.system import SysFile
+from app.models.user import StudentProfile, SysUser
 from app.modules.ai.router import defense
 from app.tasks.practice_reports import process_one
 
@@ -173,18 +175,24 @@ class LiveDefenseApiTest(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(self.engine)
-        for model in (AIDefenseSession, AIDefenseTurn, AIDocumentChunk, AIUsageLog):
+        for model in (AIDefenseSession, AIDefenseTurn, AIDocument, AIDocumentChunk, AIUsageLog):
             _enable_sqlite_autoincrement(model)
         self.factory = sessionmaker(self.engine, autoflush=False, expire_on_commit=False)
         self.addCleanup(self.engine.dispose)
         for target in ("app.ai.prompts.redis_client", "app.shared.sysconfig.redis_client"):
             self.enterContext(patch(target, _NoopRedis()))
         self.enterContext(patch("app.modules.ai.router._check_ai_rate"))
-        self.enterContext(patch.object(RAGService, "practice_documents", return_value=[SimpleNamespace(id=21, document_type="THESIS", document_name="练习报告")]))
         self.owner = 31
         with self.factory.begin() as db:
+            db.add_all([SysUser(id=3, username="test-student", real_name="测试", password_hash="x", role="STUDENT"),
+                        StudentProfile(id=self.owner, user_id=3, student_no="S031"),
+                        SysFile(id=1, original_name="练习报告.md", stored_name="report", storage_path="report",
+                                uploader_id=3, business_type="AI_PRACTICE", business_id=8),
+                        AIDocument(id=21, student_id=self.owner, topic_id=4, cycle_id=8, file_id=1, scope="STUDENT",
+                                   document_name="练习报告", document_type="PRACTICE_REPORT", index_status="SUCCESS",
+                                   chunk_count=len(FACTS))])
             db.add_all([AIDocumentChunk(id=i, student_id=self.owner, document_id=21, scope="STUDENT",
-                                        document_type="THESIS", chunk_index=i, content=fact)
+                                        document_type="PRACTICE_REPORT", topic_id=4, chunk_index=i, content=fact)
                         for i, fact in enumerate(FACTS, 1)])
             db.add_all([GraduationTopic(id=4, teacher_id=1, title="权限审批系统"),
                         GraduationCycle(id=8, student_id=self.owner, topic_id=4, academic_year="2026-2027", status="ACTIVE"),
@@ -209,6 +217,8 @@ class LiveDefenseApiTest(unittest.TestCase):
         return response.json()["data"]
 
     def test_end_to_end_scoring_is_deferred_with_retry_isolation(self):
+        self.enterContext(patch("app.tasks.practice_reports.CELERY_ENABLED", True))
+        notify = self.enterContext(patch("app.tasks.practice_reports.process_due_task.apply_async"))
         with patch("app.ai.defense.service.LLMFactory.get", return_value=MockLLM()):
             key = uuid4()
             start = self._start(key)
@@ -239,6 +249,7 @@ class LiveDefenseApiTest(unittest.TestCase):
             self.assertFalse(fourth["is_follow_up"])
             self.assertTrue(advance(4, "按进度分配不同角色")["finished"])
             self.assertTrue(advance(4, "按进度分配不同角色")["finished"])
+        notify.assert_called_once_with(args=(session,), retry=False, ignore_result=True)
         report = self.client.get(path + "/report")
         self.assertEqual(report.json()["data"]["report_status"], "pending")
         with self.factory() as db:
@@ -254,9 +265,12 @@ class LiveDefenseApiTest(unittest.TestCase):
 
         with patch.object(RAGService, "retrieve_practice", side_effect=AssertionError("must grade pinned facts")) as retrieval, \
                 patch("app.ai.defense.service.LLMFactory.get", return_value=MockLLM()):
-            for _ in range(5):
-                self.assertTrue(process_one(self.factory))
-            self.assertFalse(process_one(self.factory))
+            for step in range(5):
+                self.assertEqual(step + 1, notify.call_count)
+                session_id, = notify.call_args_list[step].kwargs["args"]
+                self.assertTrue(process_one(self.factory, session_id=session_id))
+            self.assertEqual(5, notify.call_count)  # Four scores and one summary, no trailing message.
+            self.assertFalse(process_one(self.factory, session_id=session))
         retrieval.assert_not_called()
         final = self.client.get(path + "/report").json()["data"]
         self.assertEqual(final["report_status"], "ready")
@@ -265,6 +279,20 @@ class LiveDefenseApiTest(unittest.TestCase):
         self.assertTrue(all(t["assessment"] and t["total_score"] is not None for t in final["turns"]))
         main = [t["total_score"] for t in final["turns"] if not t["is_follow_up"]]
         self.assertEqual(final["overall_score"], round(sum(main) / len(main)))
+
+    def test_retry_notifies_only_after_failed_report_becomes_pending(self):
+        with self.factory.begin() as db:
+            db.add(AIDefenseSession(id=17, student_id=self.owner, status="FINISHED", live_request_id="retry",
+                                    report_status="failed", report_attempts=3))
+        with patch("app.tasks.practice_reports.CELERY_ENABLED", True), \
+                patch("app.tasks.practice_reports.process_due_task.apply_async", side_effect=ConnectionError) as publish:
+            for _ in range(2):
+                response = self.client.post("/ai/defense/sessions/17/report/retry")
+                self.assertEqual(response.json()["data"]["report_status"], "pending")
+            publish.assert_called_once()
+        with self.factory() as db:
+            row = db.get(AIDefenseSession, 17)
+            self.assertEqual(("pending", 0, None), (row.report_status, row.report_attempts, row.report_lease_until))
 
     def test_stale_report_token_cannot_publish(self):
         with patch("app.ai.defense.dialogue.LLMFactory.get", return_value=MockLLM()):

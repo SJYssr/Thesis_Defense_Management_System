@@ -34,14 +34,13 @@ def upgrade() -> None:
     op.create_index('ix_archive_package_student_id', 'archive_package', ['student_id'])
     op.create_index('ix_archive_package_teacher_id', 'archive_package', ['teacher_id'])
 
-    # 回填: 纯 SQL UPDATE ... JOIN, 不走 ORM(迁移时模型可能已领先于库结构)
+    # 回填: 使用跨数据库的标量子查询, 不走 ORM(迁移时模型可能已领先于库结构)
     # cycle_id 是 NOT NULL + FK, 故每条归档包都能查到所属流程实例。
     op.execute(
         """
         UPDATE archive_package AS p
-        JOIN graduation_cycle AS c ON c.id = p.cycle_id
-        SET p.student_id = c.student_id,
-            p.teacher_id = c.teacher_id
+        SET student_id = (SELECT c.student_id FROM graduation_cycle AS c WHERE c.id = p.cycle_id),
+            teacher_id = (SELECT c.teacher_id FROM graduation_cycle AS c WHERE c.id = p.cycle_id)
         WHERE p.student_id IS NULL
         """
     )

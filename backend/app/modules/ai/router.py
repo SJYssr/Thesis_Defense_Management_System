@@ -2,9 +2,10 @@
 import asyncio
 import json
 import logging
+from functools import partial
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -29,8 +30,8 @@ from app.core.permissions import (
     require_teacher_or_admin,
 )
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
 from app.db.redis import RedisKeys, redis_client
+from app.db.session import get_db
 from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocument
 from app.models.enums import AIDocumentType
 from app.shared.storage import pathlib_suffix, read_upload
@@ -41,12 +42,13 @@ from app.shared.upload_policy import (
     ensure_daily_quota,
     max_upload_size_mb,
 )
+from app.tasks.practice_reports import notify_pending_report
 
 logger = logging.getLogger("app.ai.router")
 
 router = APIRouter(prefix="/ai", tags=["AI"])
 
-STATUS_CN = {"WAITING": "待处理", "PROCESSING": "处理中", "SUCCESS": "已完成", "FAILED": "失败"}
+STATUS_CN = {"WAITING": "待处理", "PROCESSING": "处理中", "SUCCESS": "已完成", "PARTIAL": "向量待补建", "FAILED": "失败"}
 
 
 def _check_ai_rate(user: CurrentUser, db: Session, *, bucket: str = "") -> None:
@@ -113,6 +115,7 @@ def list_documents(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=10
         "practice_eligible": d.id in ready, "practice_upload": bool(uploaded),
         "id": d.id, "document_name": d.document_name, "document_type": d.document_type,
         "index_status": d.index_status, "status_cn": STATUS_CN.get(d.index_status, d.index_status),
+        "index_retry_at": d.index_retry_at.isoformat() if d.index_status == "FAILED" and d.index_retry_at else None,
         "chunk_count": d.chunk_count, "version": d.version, "error_message": public_index_error(d.error_message),
         "file_size": file_size, "file_id": d.file_id,
         "indexed_at": d.indexed_at.isoformat() if d.indexed_at and d.index_status == "SUCCESS" else None,
@@ -141,6 +144,14 @@ def index_document(document_id: int, user: CurrentUser = Depends(require_student
         raise BusinessException("文档不存在")
     from app.tasks.dispatcher import dispatch_index_task
 
+    # Record explicit rebuild requests before publishing: an unavailable broker
+    # leaves committed work discoverable by the scheduler.
+    if doc.index_status != "PROCESSING":
+        doc.index_status = "WAITING"
+        doc.index_retry_at = None
+        doc.index_attempts = 0
+        doc.error_message = None
+        db.commit()
     try:
         result = dispatch_index_task(document_id)
     except ValueError as exc:
@@ -158,6 +169,7 @@ def document_status(document_id: int, user: CurrentUser = Depends(require_studen
         raise BusinessException("文档不存在")
     return ResponseUtil.success({"id": doc.id, "index_status": doc.index_status,
                                  "status_cn": STATUS_CN.get(doc.index_status, doc.index_status),
+                                 "index_retry_at": doc.index_retry_at.isoformat() if doc.index_status == "FAILED" and doc.index_retry_at else None,
                                  "chunk_count": doc.chunk_count, "error_message": public_index_error(doc.error_message)})
 
 
@@ -169,6 +181,10 @@ def index_stage_reports(user: CurrentUser = Depends(require_student), db: Sessio
     result = rag.index_stage_reports(user.profile_id)
     failed = len(result["failed_document_ids"])
     message = f"已同步 {result['indexed']} 份材料"
+    if result.get("queued_document_ids"):
+        message += f"，{len(result['queued_document_ids'])} 份已提交后台索引"
+    if result.get("partial_document_ids"):
+        message += f"，{len(result['partial_document_ids'])} 份向量等待后台补建"
     if failed:
         message += f"，{failed} 份索引失败，请查看文档状态后重试"
     return ResponseUtil.success(result, message=message)
@@ -187,7 +203,7 @@ class RAGQueryRequest(BaseModel):
 def rag_query(body: RAGQueryRequest, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     _check_ai_rate(user, db)
     rag = RAGService(db)
-    doc_types = [t.value for t in body.document_types] if body.document_types else None
+    doc_types = [t.value for t in body.document_types] if body.document_types is not None else None
     chunks = rag.retrieve(body.query, user.profile_id, doc_types, top_k=body.top_k)
     return ResponseUtil.success({
         "query": body.query,
@@ -218,7 +234,7 @@ def chat_stream(body: ChatRequest, user: CurrentUser = Depends(require_student),
 
     def event_stream():
         # 独立会话: 流式生成中不做数据库写入的依赖
-        from app.db.mysql import SessionLocal
+        from app.db.session import SessionLocal
 
         local_db = SessionLocal()
         try:
@@ -335,10 +351,12 @@ def start_live(body: LiveStart, user: CurrentUser = Depends(require_student), db
 
 
 @defense.post("/sessions/{session_id}/live/advance")
-def advance_live(session_id: int, body: LiveAnswer, user: CurrentUser = Depends(require_student),
+def advance_live(session_id: int, body: LiveAnswer, background: BackgroundTasks, user: CurrentUser = Depends(require_student),
                  db: Session = Depends(get_db)):
     _check_ai_rate(user, db, bucket="live-advance")
-    return ResponseUtil.success(DefenseService(db).advance_live(user.profile_id, session_id, body.turn_no, body.answer))
+    result = DefenseService(db).advance_live(user.profile_id, session_id, body.turn_no, body.answer,
+                                             on_report_pending=partial(background.add_task, notify_pending_report))
+    return ResponseUtil.success(result)
 
 
 class PracticeObservations(BaseModel):
@@ -468,9 +486,12 @@ def get_report(session_id: int, user: CurrentUser = Depends(require_student), db
 
 
 @defense.post("/sessions/{session_id}/report/retry")
-def retry_live_report(session_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+def retry_live_report(session_id: int, background: BackgroundTasks, user: CurrentUser = Depends(require_student),
+                      db: Session = Depends(get_db)):
     _check_ai_rate(user, db, bucket="live-report")
-    return ResponseUtil.success(DefenseService(db).retry_live_report(user.profile_id, session_id))
+    result = DefenseService(db).retry_live_report(user.profile_id, session_id,
+                                                  on_report_pending=partial(background.add_task, notify_pending_report))
+    return ResponseUtil.success(result)
 
 
 # ---------- PPT 大纲 ----------

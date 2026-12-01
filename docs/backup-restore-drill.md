@@ -1,5 +1,7 @@
 # 本地备份恢复演练
 
+本文记录旧 MySQL 环境的演练。当前 PostgreSQL 安装的备份与恢复命令见[数据库迁移说明](postgresql-migration.md#postgresql-备份恢复)。
+
 日期：2026-10-01（Asia/Shanghai）
 
 ## 范围与方法
