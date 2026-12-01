@@ -133,39 +133,47 @@ class VectorStore:
             )
             return True
         except Exception as exc:
-            logger.warning("RediSearch 不可用, 降级 MySQL 向量检索: %s", exc)
+            # Redis serializes FT.CREATE. Another cold-starting worker may have
+            # won the race between our FT.INFO and FT.CREATE.
+            if "index already exists" in str(exc).lower():
+                try:
+                    redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
+                    return True
+                except Exception:
+                    pass
+            logger.warning("RediSearch 不可用, 降级 PostgreSQL 向量检索: %s", exc)
             return False
 
     # ---------- 写入 ----------
 
+    def check_dimension(self, expected: int) -> None:
+        if self.mode != "redis":
+            raise RuntimeError("Redis 向量索引尚未就绪")
+        # HSET itself succeeds even when RediSearch rejects an incompatible vector.
+        info = redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
+        attributes = info[info.index(b"attributes") + 1]
+        for field in attributes:
+            if b"VECTOR" in field and b"embedding" in field and b"dim" in field:
+                if int(field[field.index(b"dim") + 1]) == expected:
+                    return
+        raise RuntimeError("Redis 向量索引维度与已保存向量不一致")
+
     def upsert_chunk(self, chunk_id: int, metadata: dict, embedding: list[float]) -> None:
-        if self.mode == "redis":
-            key = RedisKeys.RAG_CHUNK.format(chunk_id=chunk_id)
-            mapping = {
-                "document_id": str(metadata.get("document_id") or 0),
-                "student_id": str(metadata.get("student_id") or 0),
-                "topic_id": str(metadata.get("topic_id") or 0),
-                "document_type": metadata.get("document_type") or "",
-                "scope": metadata.get("scope") or "STUDENT",
-                "section": (metadata.get("section_title") or "")[:200],
-                "content": metadata.get("content") or "",
-                "embedding": vec_to_bytes(embedding),
-            }
-            try:
-                redis_client.hset(key, mapping=mapping)
-            except Exception as exc:  # noqa: BLE001 — 向量库故障不影响已落库的降级副本
-                logger.warning("Redis 向量写入失败, 仅保留 MySQL 降级副本: %s", exc)
-        # mysql 模式: embedding 直接写入 AIDocumentChunk.embedding 列(由调用方无条件落库)
+        key = RedisKeys.RAG_CHUNK.format(chunk_id=chunk_id)
+        redis_client.hset(key, mapping={
+            "document_id": str(metadata.get("document_id") or 0),
+            "student_id": str(metadata.get("student_id") or 0),
+            "topic_id": str(metadata.get("topic_id") or 0),
+            "document_type": metadata.get("document_type") or "",
+            "scope": metadata.get("scope") or "STUDENT",
+            "section": (metadata.get("section_title") or "")[:200],
+            "content": metadata.get("content") or "",
+            "embedding": vec_to_bytes(embedding),
+        })
 
     def delete_chunks(self, chunk_ids: list[int]) -> None:
-        if not chunk_ids:
-            return
-        if self.mode == "redis":
-            keys = [RedisKeys.RAG_CHUNK.format(chunk_id=cid) for cid in chunk_ids]
-            try:
-                redis_client.delete(*keys)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Redis 向量删除失败, 索引残留由回表 student 过滤兜底(D44): %s", exc)
+        if chunk_ids:
+            redis_client.delete(*(RedisKeys.RAG_CHUNK.format(chunk_id=cid) for cid in chunk_ids))
 
     # ---------- 检索 ----------
 

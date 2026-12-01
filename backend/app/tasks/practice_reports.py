@@ -27,11 +27,14 @@ def _pending():
     return (row.status == "FINISHED", row.live_request_id.is_not(None), row.report_status == "pending")
 
 
-def claim_one(db: Session, now: datetime) -> tuple[int, str] | None:
+def claim_one(db: Session, now: datetime, session_id: int | None = None) -> tuple[int, str] | None:
     row = AIDefenseSession
     due = or_(row.report_lease_until.is_(None), row.report_lease_until <= now)
-    candidate = db.execute(select(row.id, row.report_attempts).where(*_pending(), due)
-                           .order_by(row.finished_at, row.id).limit(1)).one_or_none()
+    stmt = select(row.id, row.report_attempts).where(*_pending(), due)
+    if session_id is not None:
+        stmt = stmt.where(row.id == session_id)
+    candidate = db.execute(stmt.order_by(row.finished_at, row.id).limit(1)
+                           .with_for_update(skip_locked=True)).one_or_none()
     if candidate is None:
         db.rollback()
         return None
@@ -71,11 +74,12 @@ def _release(db: Session, session_id: int, token: str, now: datetime, *, failed:
     db.commit()
 
 
-def process_one(session_factory: Callable[[], Session], clock: Callable[[], datetime] = datetime.now) -> bool:
+def process_one(session_factory: Callable[[], Session], clock: Callable[[], datetime] = datetime.now,
+                *, session_id: int | None = None) -> bool:
     from app.ai.defense.service import DefenseService
 
     with session_factory() as db:
-        job = claim_one(db, clock())
+        job = claim_one(db, clock(), session_id)
         if job is None:
             return False
         session_id, token = job
@@ -99,12 +103,32 @@ def process_one(session_factory: Callable[[], Session], clock: Callable[[], date
         return True
 
 
-def process_due_practice_report() -> bool:
+def dispatch_due_reports() -> int:
     from app.db.session import SessionLocal
 
-    return process_one(SessionLocal)
+    row = AIDefenseSession
+    from app.tasks.celery_app import queue_has_backlog
+
+    if queue_has_backlog("reports"):
+        return 0
+    with SessionLocal() as db:
+        ids = list(db.scalars(select(row.id).where(*_pending(), or_(row.report_lease_until.is_(None),
+                                 row.report_lease_until <= datetime.now())).order_by(row.finished_at, row.id).limit(32)))
+    for session_id in ids:
+        process_due_task.apply_async(args=(session_id,), expires=5)
+    return len(ids)
+
+
+def process_due_practice_report(session_id: int | None = None) -> bool:
+    from app.db.session import SessionLocal
+
+    return process_one(SessionLocal, session_id=session_id)
 
 
 process_due_task = (celery_app.task(process_due_practice_report, name=TASK_NAME,
                                     time_limit=HARD_LIMIT_SECONDS, ignore_result=True, max_retries=0)
                     if celery_app is not None else None)
+
+
+dispatch_reports_task = (celery_app.task(dispatch_due_reports, name="tasks.dispatch_due_reports", ignore_result=True)
+                         if celery_app is not None else None)

@@ -19,7 +19,7 @@ export const aiApi = {
   ragConfig: () => request.get('/ai/rag/config'),
   indexDocument: (id: number) => request.post(`/ai/documents/${id}/index`),
   documentStatus: (id: number) => request.get(`/ai/documents/${id}/status`),
-  indexReports: () => request.post<unknown, ApiEnvelope<{ indexed: number; failed_document_ids: number[] }>>('/ai/documents/index-reports'),
+  indexReports: () => request.post<unknown, ApiEnvelope<{ indexed: number; failed_document_ids: number[]; partial_document_ids?: number[]; queued_document_ids?: number[] }>>('/ai/documents/index-reports'),
   /**
    * document_types 在后端是枚举强校验(list[AIDocumentType])，传非法值直接 42200，
    * 所以这里只允许枚举值；undefined 表示不过滤。
