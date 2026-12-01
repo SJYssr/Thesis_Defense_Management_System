@@ -68,7 +68,7 @@ const menus = computed<MenuNode[]>(() => {
   if (userStore.role === 'ADMIN') {
     return withoutAiEntries([
       { title: '系统首页', icon: 'home', path: '/admin/home' },
-      { title: '数据统计', icon: 'chart', path: '/admin/statistics', chevron: true },
+      { title: '数据统计', icon: 'chart', path: '/admin/statistics' },
       {
         title: '毕业设计管理',
         icon: 'cap',
@@ -91,18 +91,18 @@ const menus = computed<MenuNode[]>(() => {
           { title: '成绩复核', path: '/admin/score-review' },
         ],
       },
-      { title: '公告管理', icon: 'horn', path: '/admin/announcements', chevron: true },
+      { title: '公告管理', icon: 'horn', path: '/admin/announcements' },
       { title: '用户管理', icon: 'userbox', children: [
         { title: '管理员信息', path: '/admin/users', query: { role: 'ADMIN' } },
         { title: '教师信息', path: '/admin/users', query: { role: 'TEACHER' } },
         { title: '学生信息', path: '/admin/users', query: { role: 'STUDENT' } },
       ] },
       { title: '个人中心', icon: 'userbox', path: '/profile' },
-      { title: '系统设置', icon: 'gear', path: '/admin/settings', chevron: true },
-      { title: '学年配置', icon: 'gear', path: '/admin/academic-schedule', chevron: true },
-      { title: 'Prompt 配置', icon: 'doc', path: '/admin/prompts', chevron: true },
+      { title: '系统设置', icon: 'gear', path: '/admin/settings' },
+      { title: '学年配置', icon: 'gear', path: '/admin/academic-schedule' },
+      { title: 'Prompt 配置', icon: 'doc', path: '/admin/prompts' },
       { title: '操作日志', icon: 'doc', path: '/admin/logs' },
-      { title: 'AI 调用日志', icon: 'chart', path: '/admin/ai-logs', chevron: true },
+      { title: 'AI 调用日志', icon: 'chart', path: '/admin/ai-logs' },
     ])
   }
   if (userStore.role === 'TEACHER') {
@@ -140,6 +140,7 @@ const menus = computed<MenuNode[]>(() => {
     { title: 'PPT 大纲', icon: 'doc', path: '/student/ai-ppt' },
     { title: 'AI 知识准备', icon: 'spark', path: '/student/ai-knowledge' },
     { title: '知识问答', icon: 'spark', path: '/student/ai-chat' },
+    { title: '公告信息', icon: 'horn', path: '/announcements' },
     { title: '个人中心', icon: 'userbox', path: '/profile' },
   ])
 })
@@ -190,7 +191,13 @@ watch(
 )
 
 function toggleGroup(node: MenuNode) {
-  if (collapsed.value) return
+  if (collapsed.value) {
+    collapsed.value = false
+    const next = new Set(expanded.value)
+    next.add(node.title)
+    expanded.value = next
+    return
+  }
   const next = new Set(expanded.value)
   next.has(node.title) ? next.delete(node.title) : next.add(node.title)
   expanded.value = next
@@ -201,12 +208,48 @@ function go(path: string, query?: Record<string, string>) {
   router.push({ path, query })
 }
 
+const roleHomePath = computed(() =>
+  userStore.role === 'ADMIN' ? '/admin/home' : userStore.role === 'TEACHER' ? '/teacher/home' : '/student/home',
+)
+
+/* ---------- 顶栏: 快捷功能跳转 ---------- */
+const quickSearch = ref('')
+interface QuickNavItem { value: string; group: string; path: string; query?: Record<string, string> }
+const navEntries = computed<QuickNavItem[]>(() => {
+  const out: QuickNavItem[] = []
+  for (const node of menus.value) {
+    if (node.path) {
+      out.push({ value: node.title, group: '', path: node.path, query: node.query })
+    } else if (node.children) {
+      for (const leaf of node.children) {
+        out.push({ value: leaf.title, group: node.title, path: leaf.path, query: leaf.query })
+      }
+    }
+  }
+  return out
+})
+
+function searchMenus(queryString: string, cb: (items: QuickNavItem[]) => void) {
+  const kw = queryString.trim().toLowerCase()
+  const matched = kw
+    ? navEntries.value.filter((item) => item.value.toLowerCase().includes(kw) || item.group.toLowerCase().includes(kw))
+    : navEntries.value.slice(0, 8)
+  cb(matched)
+}
+
+function onQuickSelect(item: Record<string, any>) {
+  if (item?.path) {
+    go(item.path, item.query)
+    quickSearch.value = ''
+  }
+}
+
 /* ---------- 顶栏: 页面标题 ---------- */
 const pageTitle = computed(() => {
   if (route.path === '/admin/users') {
     const r = String(route.query.role || '').toUpperCase()
     const n = r === 'ADMIN' ? '管理员信息管理' : r === 'TEACHER' ? '教师信息管理' : '学生信息管理'
-    return `毕业设计管理 / ${n}`
+    return `用户管理 / ${n}`
   }
   if (route.meta.title) return String(route.meta.title)
   for (const node of menus.value) {
@@ -230,9 +273,9 @@ function toggleFullscreen() {
 }
 
 /* ---------- 通知中心 ---------- */
-const notifVisible = ref(false)
 const notifications = ref<any[]>([])
 const unreadCount = ref(0)
+const markingAll = ref(false)
 let timer: number | undefined
 
 async function loadNotifications() {
@@ -245,14 +288,27 @@ async function loadNotifications() {
   }
 }
 
-async function markRead(id: number) {
-  await notificationApi.markRead(id)
-  await loadNotifications()
+async function markRead(n: any) {
+  if (n.is_read) return
+  try {
+    await notificationApi.markRead(n.id)
+    await loadNotifications()
+  } catch {
+    /* 已提示 */
+  }
 }
 
 async function markAllRead() {
-  await notificationApi.markAllRead()
-  await loadNotifications()
+  if (!unreadCount.value || markingAll.value) return
+  markingAll.value = true
+  try {
+    await notificationApi.markAllRead()
+    await loadNotifications()
+  } catch {
+    /* 已提示 */
+  } finally {
+    markingAll.value = false
+  }
 }
 
 function handleCommand(cmd: string) {
@@ -282,7 +338,7 @@ onUnmounted(() => {
     <div v-if="isNarrow && !collapsed" class="sidebar-backdrop" @click="collapsed = true" />
     <!-- 深蓝侧栏 -->
     <el-aside :width="isNarrow ? (collapsed ? '0px' : sidebarWidth) : (collapsed ? '64px' : sidebarWidth)" class="sidebar" :class="{ 'sidebar-mobile': isNarrow, 'sidebar-mobile-closed': isNarrow && collapsed }">
-      <div class="logo" @click="collapsed = !collapsed">
+      <div class="logo" @click="go(roleHomePath)">
         <svg class="logo-cap" viewBox="0 0 24 24" fill="none">
           <path d="M12 3 2 8l10 5 10-5-10-5z" fill="#fff" />
           <path d="M6.5 10.8v3.4c0 1.4 2.5 2.8 5.5 2.8s5.5-1.4 5.5-2.8v-3.4L12 13.6l-5.5-2.8z" fill="#fff" />
@@ -299,19 +355,18 @@ onUnmounted(() => {
               v-if="!node.children"
               class="menu-item"
               :class="{ active: isExactActive(node) }"
+              :title="collapsed ? node.title : undefined"
               @click="go(node.path!, node.query)"
             >
               <svg class="m-icon" viewBox="0 0 24 24" fill="currentColor" v-html="ICONS[node.icon]" />
               <span v-if="!collapsed" class="m-label">{{ node.title }}</span>
-              <svg v-if="node.chevron && !collapsed" class="m-arrow" viewBox="0 0 12 12">
-                <path d="M2.5 4.2 6 7.7l3.5-3.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
             </div>
             <!-- 一级: 可展开分组 -->
             <template v-else>
               <div
                 class="menu-item group-header"
                 :class="{ 'has-active': containingGroup(node) && !collapsed }"
+                :title="collapsed ? node.title : undefined"
                 @click="toggleGroup(node)"
               >
                 <svg class="m-icon" viewBox="0 0 24 24" fill="currentColor" v-html="ICONS[node.icon]" />
@@ -355,11 +410,31 @@ onUnmounted(() => {
         </div>
 
         <div class="topbar-search">
-          <el-input placeholder="请输入关键词搜索..." :prefix-icon="'Search'" />
+          <el-autocomplete
+            v-model="quickSearch"
+            :fetch-suggestions="searchMenus"
+            placeholder="快速跳转功能页面..."
+            prefix-icon="Search"
+            clearable
+            @select="onQuickSelect"
+          >
+            <template #default="{ item }">
+              <div class="quick-nav-option">
+                <span>{{ item.value }}</span>
+                <small v-if="item.group">{{ item.group }}</small>
+              </div>
+            </template>
+          </el-autocomplete>
         </div>
 
         <div class="topbar-right">
-          <el-popover v-model:visible="notifVisible" placement="bottom" :width="380">
+          <el-popover
+            placement="bottom-end"
+            trigger="click"
+            :width="360"
+            popper-style="max-width: calc(100vw - 24px)"
+            @show="loadNotifications"
+          >
             <template #reference>
               <el-badge :value="unreadCount" :hidden="!unreadCount" :max="99" class="tb-btn">
                 <el-icon :size="18"><Bell /></el-icon>
@@ -367,11 +442,11 @@ onUnmounted(() => {
             </template>
             <div class="notif-header">
               <span>通知中心</span>
-              <el-button link type="primary" size="small" @click="markAllRead">全部已读</el-button>
+              <el-button link type="primary" size="small" :disabled="!unreadCount" :loading="markingAll" @click="markAllRead">全部已读</el-button>
             </div>
             <el-empty v-if="!notifications.length" description="暂无通知" :image-size="60" />
             <div v-else class="notif-list">
-              <div v-for="n in notifications" :key="n.id" class="notif-item" :class="{ unread: !n.is_read }" @click="markRead(n.id)">
+              <div v-for="n in notifications" :key="n.id" class="notif-item" :class="{ unread: !n.is_read }" @click="markRead(n)">
                 <div class="notif-title">
                   <el-tag size="small" :type="n.type === 'REVIEW_RESULT' ? 'success' : n.type === 'REMINDER' ? 'warning' : 'info'">
                     {{ n.type === 'REVIEW_RESULT' ? '审核' : n.type === 'REMINDER' ? '提醒' : '通知' }}
@@ -394,7 +469,7 @@ onUnmounted(() => {
                   <path d="M4.8 20.4c.6-3.6 3.6-5.6 7.2-5.6s6.6 2 7.2 5.6c.1.6-.4 1.2-1 1.2H5.8c-.6 0-1.1-.6-1-1.2z" />
                 </svg>
               </span>
-              <span class="user-name">{{ userStore.role === 'ADMIN' ? '管理员' : (userStore.user?.real_name || ROLE_CN[userStore.role]) }}</span>
+              <span class="user-name">{{ userStore.user?.real_name || ROLE_CN[userStore.role] || '管理员' }}</span>
               <el-icon :size="12" color="#909399"><ArrowDown /></el-icon>
             </span>
             <template #dropdown>
@@ -715,10 +790,25 @@ onUnmounted(() => {
 
 .notif-content {
   font-size: 12px;
-  color: #909399;
+  color: #606266;
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.quick-nav-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.quick-nav-option small {
+  color: #909399;
+  font-size: 11px;
 }
 
 .notif-time {

@@ -173,7 +173,7 @@ export function healthBlockStatus(key: string, block?: AiHealthBlock | null): st
     return 'unknown'
   }
   if (key === 'ollama') {
-    return block.reachable === true ? 'ok' : 'not_configured'
+    return block.reachable === true ? 'ok' : 'disabled'
   }
   const status = String(block.status ?? '').trim().toLowerCase()
   return status || 'unknown'
@@ -216,30 +216,40 @@ export function healthRows(health?: AiHealthSnapshot | null): AiHealthRow[] {
   })
 }
 
-/** 第一条需要管理员处理的原因(降级详情), 供页头状态带使用 */
+/** 第一条需要管理员处理的原因(降级详情), 供页头状态带使用(忽略仅信息展示的本地 Ollama 未启用状态) */
 export function healthIssueDetail(health?: AiHealthSnapshot | null): string {
-  const row = healthRows(health).find((item) => item.type === 'danger' || item.type === 'warning' || item.status === 'not_configured')
+  const row = healthRows(health).find((item) => item.key !== 'ollama' && (item.type === 'danger' || item.type === 'warning' || item.status === 'not_configured'))
   return row ? row.label + ': ' + row.detail : ''
 }
 
 /**
  * 未配置/降级时的修复指引。not_configured 是"还没填", 不是故障 —— 文案要能直接照做:
- * 指到本页的供应商与绑定区, 并点明换向量模型要重建知识库。
+ * 指到本页的供应商与绑定区, 并点明换向量模型要重建知识库; 向量库降级单独给出 Redis Stack 排查指引。
  */
 export function aiHealthFixHint(health?: AiHealthSnapshot | null): string {
-  const rows = healthRows(health)
-  const broken = rows.filter((row) => row.type === 'danger' || row.type === 'warning'
+  const rows = healthRows(health).filter((row) => row.key !== 'ollama')
+  const modelRows = rows.filter((row) => row.key !== 'vector_store')
+  const brokenModels = modelRows.filter((row) => row.type === 'danger' || row.type === 'warning'
     || row.status === 'not_configured')
-  if (!broken.length) return ''
-  const names = broken.map((row) => row.label).join(' / ')
-  const unconfigured = broken.some((row) => row.status === 'not_configured')
-  if (unconfigured) {
-    return '修复指引: 在下方「供应商」添加一个供应商(填 Base URL 与 API Key)并点「刷新模型」, '
-      + '再到「能力绑定」把 ' + names + ' 指向该供应商与具体模型名; 保存即生效, 无需重启。'
-      + '使用本地模型时确认 Ollama 端口可达; 更换向量模型或维度后需要在知识库页重建索引。'
+  const vectorRow = rows.find((row) => row.key === 'vector_store' && (row.type === 'danger' || row.type === 'warning'))
+
+  const hints: string[] = []
+  if (brokenModels.length) {
+    const names = brokenModels.map((row) => row.label).join(' / ')
+    const unconfigured = brokenModels.some((row) => row.status === 'not_configured')
+    if (unconfigured) {
+      hints.push('修复指引: 在下方「供应商」添加一个供应商(填 Base URL 与 API Key)并点「刷新模型」, '
+        + '再到「能力绑定」把 ' + names + ' 指向该供应商与具体模型名; 保存即生效, 无需重启。'
+        + '使用本地模型时确认 Ollama 端口可达; 更换向量模型或维度后需要在知识库页重建索引。')
+    } else {
+      hints.push('排查指引: ' + names + ' 已绑定但探测失败, 先核对供应商的 Base URL 与 Key 是否有效、模型名是否存在, '
+        + '再点该供应商的「刷新模型」重试。')
+    }
   }
-  return '排查指引: ' + names + ' 已绑定但探测失败, 先核对供应商的 Base URL 与 Key 是否有效、模型名是否存在, '
-    + '再点该供应商的「刷新模型」重试。'
+  if (vectorRow) {
+    hints.push('向量库提示: 当前向量库降级为 PostgreSQL 暴力检索，请检查 Redis Stack / RediSearch 服务及向量索引状态。')
+  }
+  return hints.join(' ')
 }
 
 /** 学生端可用性提示: 未配置或降级必须可见, 不允许静默 */

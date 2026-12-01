@@ -159,16 +159,14 @@ function onBindingModelChange(key: AiSlotKey, value: number | string | boolean |
 async function loadAi(): Promise<void> {
   aiLoading.value = true
   try {
-    const [presetBody, providerBody, bindingBody, overviewBody] = await Promise.all([
-      aiAdminApi.presets(),
-      aiAdminApi.providers(),
-      aiAdminApi.bindings(),
+    const [presetBody, overviewBody] = await Promise.all([
+      presets.value.length ? Promise.resolve({ data: presets.value }) : aiAdminApi.presets(),
       aiAdminApi.overview(),
     ])
     presets.value = presetBody.data ?? []
-    providers.value = providerBody.data ?? []
     overview.value = overviewBody.data ?? null
-    applyBindings(bindingBody.data ?? overviewBody.data ?? null)
+    providers.value = overviewBody.data?.providers ?? []
+    applyBindings(overviewBody.data ?? null)
   } catch {
     // 请求层已显示服务端原因。
   } finally {
@@ -184,7 +182,7 @@ async function onToggleAi(value: string | number | boolean): Promise<void> {
     const res = await aiAdminApi.saveBindings({ enabled: next })
     applyBindings(res.data ?? null)
     ElMessage.success(next ? 'AI 功能已开启' : 'AI 功能已关闭, 学生端 AI 接口统一停用')
-    await loadAi()
+    await Promise.all([loadAi(), refreshPublicConfig()])
   } catch {
     await loadAi()
   } finally {
@@ -212,7 +210,10 @@ const editorPreset = computed(() => (editor.kind ? presetOf(editor.kind) : null)
 /** 编辑态不回显明文, 用 key_hint 说明"已保存什么, 留空即不修改" */
 const keyPlaceholder = computed(() => {
   if (editor.mode === 'edit') {
-    return '已保存 ' + (editingProvider.value?.key_hint || '密钥') + ', 留空不修改'
+    if (editingProvider.value?.has_key) {
+      return '已保存 ' + (editingProvider.value.key_hint || '密钥') + ', 留空不修改'
+    }
+    return '未配置密钥, 如需鉴权请粘贴(留空不修改)'
   }
   return editorPreset.value && editorPreset.value.needs_key === false ? '该供应商不需要 Key' : '粘贴 API Key'
 })
@@ -273,9 +274,9 @@ async function submitProvider(): Promise<void> {
       ElMessage.success('已添加供应商, 建议点「刷新模型」拉取真实模型清单')
     } else {
       const payload: AiProviderUpdate = { name, kind: editor.kind || 'custom', base_url: baseUrl, enabled: editor.enabled }
-      // 密钥三态: 留空 = 不修改; 填了新值 = 覆盖; 勾"清空密钥" = 显式清空
+      // 密钥三态: 留空 = 不修改; 填了新值 = 覆盖; 勾"清空密钥" = 显式清空(二者互斥)
       if (apiKey) payload.api_key = apiKey
-      if (editor.clear_key) payload.clear_key = true
+      else if (editor.clear_key) payload.clear_key = true
       await aiAdminApi.updateProvider(editor.id, payload)
       ElMessage.success('已保存供应商')
     }
@@ -683,9 +684,15 @@ onMounted(async () => {
             show-password
             autocomplete="new-password"
             :placeholder="keyPlaceholder"
+            @input="editor.api_key && (editor.clear_key = false)"
           />
           <div class="field-hint">
-            <el-checkbox v-if="editor.mode === 'edit'" v-model="editor.clear_key" size="small">清空密钥(保存后该供应商不再有 Key)</el-checkbox>
+            <el-checkbox
+              v-if="editor.mode === 'edit' && editingProvider?.has_key"
+              v-model="editor.clear_key"
+              size="small"
+              @change="editor.clear_key && (editor.api_key = '')"
+            >清空密钥(保存后该供应商不再有 Key)</el-checkbox>
             <span v-else>密钥只写不读, 保存后界面只显示后四位</span>
           </div>
         </el-form-item>

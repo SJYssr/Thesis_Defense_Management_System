@@ -60,11 +60,11 @@
         <el-form label-position="left" label-width="96px" class="pwd-form">
           <el-form-item required>
             <template #label>原密码</template>
-            <el-input v-model="pwdForm.old_password" type="password" suffix-icon="View" placeholder="请输入原密码" />
+            <el-input v-model="pwdForm.old_password" type="password" show-password placeholder="请输入原密码" />
           </el-form-item>
           <el-form-item required>
             <template #label>新密码</template>
-            <el-input v-model="pwdForm.new_password" type="password" suffix-icon="View" placeholder="请输入新密码" />
+            <el-input v-model="pwdForm.new_password" type="password" show-password placeholder="请输入新密码" />
             <div class="pwd-tip">
               <svg viewBox="0 0 24 24" fill="none" stroke="#1878fd" stroke-width="1.6"><circle cx="12" cy="12" r="9" /><path d="M12 11v5" stroke-linecap="round" /><circle cx="12" cy="8" r="0.8" fill="#1878fd" stroke="none" /></svg>
               <span>密码长度8-20位，包含字母、数字和特殊字符中的至少两种</span>
@@ -72,7 +72,7 @@
           </el-form-item>
           <el-form-item required>
             <template #label>确认新密码</template>
-            <el-input v-model="pwdForm.confirm" type="password" suffix-icon="View" placeholder="请再次输入新密码" />
+            <el-input v-model="pwdForm.confirm" type="password" show-password placeholder="请再次输入新密码" />
           </el-form-item>
         </el-form>
 
@@ -139,7 +139,7 @@ const mustChangePassword = computed(() => userStore.mustChangePassword)
 
 const ROLE_CN: Record<string, string> = { ADMIN: '系统管理员', TEACHER: '教师', STUDENT: '学生' }
 const roleCn = computed(() => ROLE_CN[userStore.role] || userStore.role || '系统管理员')
-const displayName = computed(() => (userStore.role === 'ADMIN' ? '管理员' : userStore.user?.real_name) || '管理员')
+const displayName = computed(() => userStore.user?.real_name || ROLE_CN[userStore.role] || '管理员')
 
 function switchTab(t: string) {
   router.replace({ query: { ...route.query, tab: t } })
