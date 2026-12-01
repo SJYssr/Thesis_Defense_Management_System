@@ -379,9 +379,10 @@ def _review_material(db: Session, material_id: int, user: CurrentUser,
     # MATERIAL 表块与模型状态 1:1, 直接走唯一入口; 留痕角色取 actor.role(D36)
     sm.transition(db, sm.MATERIAL, m, decision, user, comment=comment)
     if decision == "approve":
-        # 传本记录自己的 cycle_id: 跨学年审核历史材料不得改写当前学年流程实例(D30)
+        # 传本记录自己的 cycle_id: 跨学年审核历史材料不得改写当前学年流程实例(D30, 内部已调 recompute)
         GraduationWorkflowService.on_stage_approved(db, m.student_id, ProcessStage.MATERIAL, cycle_id=m.cycle_id)
-    ProgressService.recompute(db, m.student_id, cycle_id=m.cycle_id)
+    else:
+        ProgressService.recompute(db, m.student_id, cycle_id=m.cycle_id)
     student_user_id = db.execute(select(StudentProfile.user_id).where(StudentProfile.id == m.student_id)).scalar()
     result_cn = {"approve": "通过，请在「毕业成果」查看归档条件", "reject": "被驳回",
                  "request_revision": "被要求修改后重新提交"}[decision]

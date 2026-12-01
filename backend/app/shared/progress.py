@@ -117,38 +117,38 @@ class ProgressService:
                                     completed=False, blockers=[BLOCKER_SELECTION])
 
         cycle_id = cycle_obj.id
-        sel = db.execute(
-            select(TopicSelection).where(TopicSelection.cycle_id == cycle_id, TopicSelection.active_flag == 1)
+        sel_status = db.execute(
+            select(TopicSelection.status).where(TopicSelection.cycle_id == cycle_id, TopicSelection.active_flag == 1)
         ).scalar_one_or_none()
-        opening = db.execute(select(OpeningReport).where(OpeningReport.cycle_id == cycle_id)).scalar_one_or_none()
-        midterm = db.execute(select(MidtermReport).where(MidtermReport.cycle_id == cycle_id)).scalar_one_or_none()
-        final = db.execute(select(FinalDefense).where(FinalDefense.cycle_id == cycle_id)).scalar_one_or_none()
-        material = db.execute(select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle_id)).scalar_one_or_none()
+        opening_status = db.execute(select(OpeningReport.status).where(OpeningReport.cycle_id == cycle_id)).scalar_one_or_none()
+        midterm_status = db.execute(select(MidtermReport.status).where(MidtermReport.cycle_id == cycle_id)).scalar_one_or_none()
+        final_status = db.execute(select(FinalDefense.status).where(FinalDefense.cycle_id == cycle_id)).scalar_one_or_none()
+        material_status = db.execute(select(GraduationMaterial.status).where(GraduationMaterial.cycle_id == cycle_id)).scalar_one_or_none()
 
         # 正式结论: 只认人工发布(PUBLISHED)的 FINAL 结论
-        result = db.execute(
-            select(DefenseResult)
+        result_decision = db.execute(
+            select(DefenseResult.decision)
             .where(DefenseResult.cycle_id == cycle_id, DefenseResult.stage == "FINAL",
                    DefenseResult.status == "PUBLISHED")
             .order_by(DefenseResult.id.desc())
         ).scalars().first()
-        archive = db.execute(
-            select(ArchivePackage).where(ArchivePackage.cycle_id == cycle_id).order_by(ArchivePackage.id.desc())
+        archive_status = db.execute(
+            select(ArchivePackage.status).where(ArchivePackage.cycle_id == cycle_id).order_by(ArchivePackage.id.desc())
         ).scalars().first()
 
         steps = [
-            (ProcessStage.SELECTION, sel, BLOCKER_SELECTION),
-            (ProcessStage.OPENING, opening, BLOCKER_OPENING),
-            (ProcessStage.MIDTERM, midterm, BLOCKER_MIDTERM),
-            (ProcessStage.FINAL, final, BLOCKER_FINAL),
-            (ProcessStage.MATERIAL, material, BLOCKER_MATERIAL),
+            (ProcessStage.SELECTION, sel_status, BLOCKER_SELECTION),
+            (ProcessStage.OPENING, opening_status, BLOCKER_OPENING),
+            (ProcessStage.MIDTERM, midterm_status, BLOCKER_MIDTERM),
+            (ProcessStage.FINAL, final_status, BLOCKER_FINAL),
+            (ProcessStage.MATERIAL, material_status, BLOCKER_MATERIAL),
         ]
         percent = 0
         blockers: list[str] = []
         stage = ProcessStage.SELECTION.value
         current_open = False
-        for step_stage, obj, blocker in steps:
-            if _approved(obj):
+        for step_stage, st, blocker in steps:
+            if st == "APPROVED":
                 percent += STAGE_WEIGHTS[step_stage]
                 continue
             blockers.append(blocker)
@@ -156,16 +156,16 @@ class ProgressService:
                 stage = step_stage.value
                 current_open = True
 
-        defense_passed = result is not None and result.decision == "PASS"
-        if result is None:
+        defense_passed = result_decision == "PASS"
+        if result_decision is None:
             blockers.append(BLOCKER_RESULT_MISSING)
         elif not defense_passed:
             blockers.append(BLOCKER_DEFENSE_FAILED)
-        archive_approved = archive is not None and archive.status in ARCHIVE_APPROVED_STATUSES
+        archive_approved = archive_status in ARCHIVE_APPROVED_STATUSES
         if not archive_approved:
             blockers.append(BLOCKER_ARCHIVE)
 
-        completed = _approved(material) and defense_passed and archive_approved
+        completed = (material_status == "APPROVED") and defense_passed and archive_approved
         if completed:
             stage = ProcessStage.COMPLETED.value
             percent = 100
@@ -187,10 +187,11 @@ class ProgressService:
 
     @classmethod
     def compute_risk(cls, db: Session, student_id: int,
-                     cycle: GraduationCycle | int | None = None) -> tuple[str, str | None]:
+                     cycle: GraduationCycle | int | None = None,
+                     *, snapshot: ProgressSnapshot | None = None) -> tuple[str, str | None]:
         """规则引擎判定风险: 截止时间逾期 + 连续驳回次数."""
         cycle_obj = cls.resolve_cycle(db, student_id, cycle)
-        stage = cls.compute(db, student_id, cycle_obj).stage
+        stage = snapshot.stage if snapshot is not None else cls.compute(db, student_id, cycle_obj).stage
         schedule = db.execute(
             select(GraduationSchedule).where(
                 GraduationSchedule.academic_year == cycle_obj.academic_year)
@@ -269,7 +270,7 @@ class ProgressService:
             process.cycle_id = target_cycle_id
 
         snapshot = cls.compute(db, student_id, target_cycle)
-        risk, reason = cls.compute_risk(db, student_id, target_cycle)
+        risk, reason = cls.compute_risk(db, student_id, target_cycle, snapshot=snapshot)
         process.current_stage = snapshot.stage
         process.progress_percent = snapshot.percent
         process.risk_level = risk

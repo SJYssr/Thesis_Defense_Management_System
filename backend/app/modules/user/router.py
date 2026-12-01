@@ -86,30 +86,74 @@ class UserUpdateRequest(BaseModel):
 
 # ---------- 用户管理 ----------
 
-def _user_conditions(role: str, keyword: str | None, status: int | None) -> list:
+def _user_conditions(role: str, keyword: str | None, status: int | None,
+                     college_id: int | None = None, major_id: int | None = None,
+                     class_id: int | None = None) -> list:
     """D25: 列表 items 与 total 的唯一条件来源, 避免两处条件漂移."""
     conds = [SysUser.role == role, SysUser.deleted_at.is_(None)]
     if keyword:
         fields = [SysUser.username.icontains(keyword), SysUser.real_name.icontains(keyword)]
         if role == "TEACHER":
             fields.append(SysUser.id.in_(select(TeacherProfile.user_id).where(TeacherProfile.teacher_no.icontains(keyword))))
+        elif role == "STUDENT":
+            fields.append(SysUser.id.in_(select(StudentProfile.user_id).where(StudentProfile.student_no.icontains(keyword))))
         conds.append(or_(*fields))
     if status is not None:
         conds.append(SysUser.status == status)
+    if role == "STUDENT" and (college_id is not None or major_id is not None or class_id is not None):
+        sp_stmt = select(StudentProfile.user_id)
+        if college_id is not None:
+            sp_stmt = sp_stmt.where(StudentProfile.college_id == college_id)
+        if major_id is not None:
+            sp_stmt = sp_stmt.where(StudentProfile.major_id == major_id)
+        if class_id is not None:
+            sp_stmt = sp_stmt.where(StudentProfile.class_id == class_id)
+        conds.append(SysUser.id.in_(sp_stmt))
     return conds
 
 
 @router.get("/{role}")
 def list_users(role: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                keyword: str | None = None, status: int | None = None,
+               college_id: int | None = None, major_id: int | None = None, class_id: int | None = None,
                _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     if role not in ("ADMIN", "TEACHER", "STUDENT"):
         raise BusinessException("角色类型错误")
-    conds = _user_conditions(role, keyword, status)
+    conds = _user_conditions(role, keyword, status, college_id=college_id, major_id=major_id, class_id=class_id)
     total = db.execute(select(func.count(SysUser.id)).where(*conds)).scalar()
     users = db.execute(
         select(SysUser).where(*conds).order_by(SysUser.id.desc()).offset((page - 1) * page_size).limit(page_size)
     ).scalars().all()
+
+    user_ids = [u.id for u in users]
+    admins: dict[int, AdminProfile] = {}
+    teachers: dict[int, TeacherProfile] = {}
+    students: dict[int, StudentProfile] = {}
+    college_names: dict[int, str] = {}
+    major_names: dict[int, str] = {}
+    class_names: dict[int, str] = {}
+    if user_ids:
+        if role == "ADMIN":
+            admins = {ap.user_id: ap for ap in db.execute(
+                select(AdminProfile).where(AdminProfile.user_id.in_(user_ids))
+            ).scalars().all()}
+        elif role == "TEACHER":
+            teachers = {tp.user_id: tp for tp in db.execute(
+                select(TeacherProfile).where(TeacherProfile.user_id.in_(user_ids))
+            ).scalars().all()}
+        elif role == "STUDENT":
+            students = {sp.user_id: sp for sp in db.execute(
+                select(StudentProfile).where(StudentProfile.user_id.in_(user_ids))
+            ).scalars().all()}
+            cids = {sp.college_id for sp in students.values() if sp.college_id}
+            mids = {sp.major_id for sp in students.values() if sp.major_id}
+            clids = {sp.class_id for sp in students.values() if sp.class_id}
+            if cids:
+                college_names = dict(db.execute(select(College.id, College.name).where(College.id.in_(cids))).all())
+            if mids:
+                major_names = dict(db.execute(select(Major.id, Major.name).where(Major.id.in_(mids))).all())
+            if clids:
+                class_names = dict(db.execute(select(ClassInfo.id, ClassInfo.name).where(ClassInfo.id.in_(clids))).all())
 
     items = []
     for u in users:
@@ -118,17 +162,24 @@ def list_users(role: str, page: int = Query(1, ge=1), page_size: int = Query(20,
                 "must_change_password": bool(u.must_change_password),
                 "last_login_time": u.last_login_time.isoformat() if u.last_login_time else None,
                 "created_at": u.created_at.isoformat() if u.created_at else None}
-        if role == "TEACHER":
-            tp = db.execute(select(TeacherProfile).where(TeacherProfile.user_id == u.id)).scalar_one_or_none()
+        if role == "ADMIN":
+            ap = admins.get(u.id)
+            if ap:
+                item.update({"profile_id": ap.id, "department": ap.department})
+        elif role == "TEACHER":
+            tp = teachers.get(u.id)
             if tp:
                 item.update({"profile_id": tp.id, "teacher_no": tp.teacher_no, "title": tp.title,
                              "department": tp.department, "research_direction": tp.research_direction,
                              "max_students": tp.max_students})
         elif role == "STUDENT":
-            sp = db.execute(select(StudentProfile).where(StudentProfile.user_id == u.id)).scalar_one_or_none()
+            sp = students.get(u.id)
             if sp:
                 item.update({"profile_id": sp.id, "student_no": sp.student_no, "grade": sp.grade,
-                             "college_id": sp.college_id, "major_id": sp.major_id, "class_id": sp.class_id})
+                             "college_id": sp.college_id, "major_id": sp.major_id, "class_id": sp.class_id,
+                             "college_name": college_names.get(sp.college_id) if sp.college_id else None,
+                             "major_name": major_names.get(sp.major_id) if sp.major_id else None,
+                             "class_name": class_names.get(sp.class_id) if sp.class_id else None})
         items.append(item)
     return ResponseUtil.page(items, total, page, page_size)
 

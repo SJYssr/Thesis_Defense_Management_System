@@ -162,7 +162,20 @@ class VectorStore:
 
     def upsert_chunk(self, chunk_id: int, metadata: dict, embedding: list[float]) -> None:
         key = RedisKeys.RAG_CHUNK.format(chunk_id=chunk_id)
-        redis_client.hset(key, mapping={
+        redis_client.hset(key, mapping=self._chunk_mapping(metadata, embedding))
+
+    def upsert_chunks(self, items: list[tuple[int, dict, list[float]]]) -> None:
+        """批量流水线写入 Redis 向量哈希, 减少持锁期往返次数."""
+        if not items:
+            return
+        pipe = redis_client.pipeline(transaction=False)
+        for chunk_id, metadata, embedding in items:
+            pipe.hset(RedisKeys.RAG_CHUNK.format(chunk_id=chunk_id), mapping=self._chunk_mapping(metadata, embedding))
+        pipe.execute()
+
+    @staticmethod
+    def _chunk_mapping(metadata: dict, embedding: list[float]) -> dict:
+        return {
             "document_id": str(metadata.get("document_id") or 0),
             "student_id": str(metadata.get("student_id") or 0),
             "topic_id": str(metadata.get("topic_id") or 0),
@@ -171,7 +184,7 @@ class VectorStore:
             "section": (metadata.get("section_title") or "")[:200],
             "content": metadata.get("content") or "",
             "embedding": vec_to_bytes(embedding),
-        })
+        }
 
     def delete_chunks(self, chunk_ids: list[int]) -> None:
         if chunk_ids:

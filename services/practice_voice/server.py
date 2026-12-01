@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -12,10 +13,12 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, Response, Uploa
 from pydantic import BaseModel, Field
 from worker import ASR_MODEL, MAX_INPUT_WAV, TTS_MODEL
 
+logger = logging.getLogger("practice_voice")
+
 
 class SpeechRequest(BaseModel):
     model: Literal["melo-tts-zh"]
-    input: str = Field(min_length=1, max_length=1200)
+    input: str = Field(min_length=1, max_length=1600)
     response_format: Literal["wav"] = "wav"
 
 
@@ -35,7 +38,7 @@ def create_app(models: Path) -> FastAPI:
             # API closes this connection when the browser stops waiting for a question.
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, str(Path(__file__).with_name("worker.py")), task, str(models),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
             )
             output = asyncio.create_task(proc.communicate(payload))
@@ -45,8 +48,11 @@ def create_app(models: Path) -> FastAPI:
                         if await request.is_disconnected():
                             raise HTTPException(499)
                         await asyncio.wait({output}, timeout=0.1)
-                audio, _ = output.result()
+                audio, err_bytes = output.result()
                 if proc.returncode or not audio:
+                    err_msg = (err_bytes or b"").decode("utf-8", errors="ignore").strip()[-500:]
+                    if err_msg:
+                        logger.warning("voice worker task=%s rc=%s stderr=%s", task, proc.returncode, err_msg)
                     raise HTTPException(503, "语音生成或识别未完成")
                 return audio
             except TimeoutError:
@@ -84,7 +90,12 @@ def create_app(models: Path) -> FastAPI:
         payload = await file.read(MAX_INPUT_WAV + 1)
         if len(payload) > MAX_INPUT_WAV:
             raise HTTPException(413, "录音过长")
-        return json.loads(await infer("listen", payload, request))
+        raw = await infer("listen", payload, request)
+        try:
+            return json.loads(raw)
+        except ValueError:
+            logger.warning("voice worker returned non-JSON transcription payload")
+            raise HTTPException(503, "语音识别结果解析失败") from None
 
     return app
 

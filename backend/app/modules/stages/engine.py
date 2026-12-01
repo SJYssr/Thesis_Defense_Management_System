@@ -394,10 +394,11 @@ class StageEngine:
                       comment=comment)
 
         if action == "approve":
-            # A3: 显式传 cycle_id, 审核历史学年材料不会改写当前学年流程实例
+            # A3: 显式传 cycle_id, 审核历史学年材料不会改写当前学年流程实例(内部已调 recompute)
             GraduationWorkflowService.on_stage_approved(
                 db, report.student_id, self.cfg.stage, cycle_id=getattr(report, "cycle_id", None))
-        ProgressService.recompute(db, report.student_id, cycle_id=getattr(report, "cycle_id", None))
+        else:
+            ProgressService.recompute(db, report.student_id, cycle_id=getattr(report, "cycle_id", None))
 
         student_user_id = db.execute(
             select(StudentProfile.user_id).where(StudentProfile.id == report.student_id)
