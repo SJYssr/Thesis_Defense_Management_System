@@ -166,7 +166,7 @@
               <div class="ai-risk-row">
                 <span>AI 风险评估:</span>
                 <span class="status-tag" :class="riskClass(analysis.risk_level)">{{ riskCn(analysis.risk_level) }}</span>
-                <small class="muted-note">规则引擎: {{ analysis.rule_snapshot?.rule_risk }} · 进度 {{ analysis.rule_snapshot?.progress_percent }}%</small>
+                <small class="muted-note">规则引擎: {{ riskCn(analysis.rule_snapshot?.rule_risk) }} · 进度 {{ analysis.rule_snapshot?.progress_percent }}%</small>
               </div>
               <div class="content-block"><strong>总体分析：</strong>{{ analysis.summary }}</div>
               <div v-if="analysis.problems?.length" class="content-block">
@@ -223,7 +223,7 @@ const WARN_ICON = '<path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/
 
 const STAGES = ['选题', '开题', '中期', '终期', '材料']
 const STAGE_VALUE_CN: Record<string, string> = {
-  SELECTION: '选题', OPENING: '开题', MIDTERM: '中期', FINAL: '终期', MATERIAL: '毕业材料', COMPLETED: '毕业材料',
+  SELECTION: '选题', OPENING: '开题', MIDTERM: '中期', FINAL: '终期', MATERIAL: '毕业材料', COMPLETED: '已完成',
 }
 const STAGE_OPTIONS = Object.entries(STAGE_VALUE_CN).map(([value, label]) => ({ value, label }))
 

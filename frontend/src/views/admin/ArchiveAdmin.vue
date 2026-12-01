@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import FileDownload from '@/components/FileDownload.vue'
+import { downloadBlob } from '@/utils/download'
+
+const FILE_ROLE_CN: Record<string, string> = {
+  THESIS: '毕业论文', DESIGN: '设计作品', SOURCE_CODE: '源代码', MANUAL: '说明文档', VIDEO: '演示视频', OTHER: '其他附件',
+}
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { archiveApi } from '@/api/defense'
@@ -89,7 +94,11 @@ async function returnPackage(p: any) {
 }
 
 async function revokePackage(p: any) {
-  await ElMessageBox.confirm('撤回后检索与下载立即失效, 归档记录保留。确认撤回?', '撤回归档', { type: 'warning' })
+  try {
+    await ElMessageBox.confirm('撤回后检索与下载立即失效, 归档记录保留。确认撤回?', '撤回归档', { type: 'warning' })
+  } catch {
+    return
+  }
   await archiveApi.revokePackage(p.id)
   ElMessage.success('已撤回')
   await Promise.all([load(), loadPendingTotal()])
@@ -97,12 +106,7 @@ async function revokePackage(p: any) {
 
 async function exportList() {
   const res: any = await archiveApi.exportList()
-  const url = URL.createObjectURL(new Blob([res as any], { type: 'text/csv' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = 'archive_list.csv'
-  a.click()
-  URL.revokeObjectURL(url)
+  downloadBlob(new Blob([res as any], { type: 'text/csv;charset=utf-8' }), 'archive_list.csv')
 }
 
 onMounted(async () => {
@@ -187,7 +191,9 @@ onMounted(async () => {
         <p class="d-title">{{ detail.title || detail.topic_title }}</p>
         <p class="d-abstract">{{ detail.abstract }}</p>
         <el-table :data="detail.files" size="small">
-          <el-table-column prop="file_role" label="类型" width="110" />
+          <el-table-column label="类型" width="110">
+            <template #default="{ row }">{{ FILE_ROLE_CN[row.file_role] || row.file_role }}</template>
+          </el-table-column>
           <el-table-column prop="original_name" label="文件" min-width="180" />
           <el-table-column prop="sha256" label="SHA256" width="110" show-overflow-tooltip />
           <el-table-column label="下载" width="70">

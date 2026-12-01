@@ -120,11 +120,30 @@ async function loadRubrics() {
   rubrics.value = res.data || []
 }
 
+const savingRubric = ref(false)
 async function saveRubric() {
-  await rubricApi.create({ ...rubricForm.value })
-  ElMessage.success('评分表已创建(未启用)')
-  rubricDialog.value = false
-  loadRubrics()
+  if (savingRubric.value) return
+  const weights = rubricForm.value.weights || []
+  if (!weights.length || weights.some((w: any) => !String(w.name || '').trim())) {
+    ElMessage.warning('请填写完整的评分项名称')
+    return
+  }
+  const sum = weights.reduce((acc: number, w: any) => acc + Number(w.weight || 0), 0)
+  if (Math.abs(sum - 100) > 0.01) {
+    ElMessage.warning(`各项权重合计须等于 100%，当前为 ${sum}%`)
+    return
+  }
+  savingRubric.value = true
+  try {
+    await rubricApi.create({ ...rubricForm.value })
+    ElMessage.success('评分表已创建(未启用)')
+    rubricDialog.value = false
+    await loadRubrics()
+  } catch {
+    /* 已提示 */
+  } finally {
+    savingRubric.value = false
+  }
 }
 
 async function enableRubric(r: any) {

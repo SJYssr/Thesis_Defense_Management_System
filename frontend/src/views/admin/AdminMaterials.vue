@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import FileDownload from '@/components/FileDownload.vue'
+import { downloadBlob } from '@/utils/download'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialApi } from '@/api/business'
@@ -67,7 +68,11 @@ async function loadFilters() {
 }
 async function search() {
   applied.value = { ...query, dateRange: [...query.dateRange] }
-  page.value = 1
+  if (page.value !== 1) {
+    page.value = 1
+    await loadStats()
+    return
+  }
   await Promise.all([load(), loadStats()])
 }
 async function chooseTab(value: string) {
@@ -79,7 +84,11 @@ async function reset() {
     student: '', materialType: '', status: '', dateRange: [] })
   await search()
 }
-watch([page, pageSize], () => { load() })
+watch(pageSize, () => {
+  if (page.value !== 1) page.value = 1
+  else load()
+})
+watch(page, () => { load() })
 watch(() => query.collegeId, () => { query.majorId = undefined })
 function openReview(row: MaterialRow) { reviewRow.value = row; comment.value = ''; reviewVisible.value = true }
 function selectMobile(row: MaterialRow, checked: boolean) {
@@ -101,7 +110,11 @@ async function review(approve: boolean) {
 async function batchApprove() {
   const pending = selected.value.filter(r => r.status === 'SUBMITTED')
   if (!pending.length) { ElMessage.warning('请先勾选待审核的材料'); return }
-  await ElMessageBox.confirm(`确认通过选中的 ${pending.length} 份待审核材料？`, '批量审核', { type: 'warning' })
+  try {
+    await ElMessageBox.confirm(`确认通过选中的 ${pending.length} 份待审核材料？`, '批量审核', { type: 'warning' })
+  } catch {
+    return
+  }
   for (const row of pending) await materialApi.adminApprove(row.id)
   ElMessage.success(`已审核 ${pending.length} 份材料`)
   selected.value = []
@@ -120,9 +133,7 @@ async function exportCsv() {
   for (const row of all) lines.push([row.academic_year, row.student_name, row.student_no, row.college_name,
     row.major_name, row.teacher_name, row.status_cn, row.submitted_at,
     row.files.map(f => f.original_name).join('；'), row.review_comment].map(csvCell).join(','))
-  const url = URL.createObjectURL(new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }))
-  const a = document.createElement('a'); a.href = url; a.download = '毕业材料清单.csv'; a.click()
-  URL.revokeObjectURL(url)
+  downloadBlob(new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), '毕业材料清单.csv')
 }
 onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStats()]) })
 </script>
@@ -140,7 +151,7 @@ onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStat
         <label>学年<el-select v-model="query.year" clearable placeholder="全部学年"><el-option v-for="year in filters.years" :key="year" :label="year" :value="year" /></el-select></label>
         <label>学院<el-select v-model="query.collegeId" clearable placeholder="全部学院"><el-option v-for="c in filters.colleges" :key="c.id" :label="c.name" :value="c.id" /></el-select></label>
         <label>专业<el-select v-model="query.majorId" clearable placeholder="全部专业"><el-option v-for="m in majorOptions" :key="m.id" :label="m.name" :value="m.id" /></el-select></label>
-        <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" /></label>
+        <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" @keyup.enter="search" /></label>
         <label>材料类型<el-select v-model="query.materialType" clearable placeholder="全部类型"><el-option label="毕业论文" value="THESIS" /><el-option label="毕业设计" value="DESIGN" /><el-option label="源代码" value="SOURCE_CODE" /><el-option label="说明文档" value="MANUAL" /><el-option label="演示视频" value="VIDEO" /><el-option label="其他" value="OTHER" /></el-select></label>
         <label>提交状态<el-select v-model="query.status" clearable placeholder="全部状态"><el-option v-for="tab in tabs.slice(1)" :key="tab.value" :label="tab.label" :value="tab.value" /></el-select></label>
         <label>指导教师<el-select v-model="query.teacherId" clearable placeholder="全部教师"><el-option v-for="t in filters.teachers" :key="t.id" :label="t.name" :value="t.id" /></el-select></label>
@@ -157,7 +168,7 @@ onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStat
         <el-table-column label="材料类型" min-width="95"><template #default="{ row }">{{ row.files.map((f: MaterialFile) => f.material_type_cn).join('、') || '未上传' }}</template></el-table-column>
         <el-table-column label="文件名称" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ row.files.map((f: MaterialFile) => f.original_name).join('、') || '—' }}</template></el-table-column>
         <el-table-column label="提交时间" min-width="140"><template #default="{ row }">{{ row.submitted_at?.replace('T', ' ').slice(0, 16) || '—' }}</template></el-table-column>
-        <el-table-column label="审核状态" min-width="100"><template #default="{ row }"><span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending' : row.status === 'DRAFT' ? 's-missing' : 's-failed'">{{ row.status_cn }}</span></template></el-table-column>
+        <el-table-column label="审核状态" min-width="100"><template #default="{ row }"><span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending' : (row.status === 'DRAFT' || row.status === 'NOT_SUBMITTED') ? 's-missing' : 's-failed'">{{ row.status_cn }}</span></template></el-table-column>
         <el-table-column prop="review_comment" label="评审意见" min-width="130" show-overflow-tooltip />
         <el-table-column label="操作" width="150" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="detail = row; detailVisible = true">查看</el-button><el-button v-if="row.status === 'SUBMITTED'" link type="primary" @click="openReview(row)">审核</el-button></template></el-table-column>
       </el-table>

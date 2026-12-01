@@ -144,7 +144,11 @@ function windowText(row: Schedule, key: string) {
   return `${fmt(start)} ~ ${fmt(end)}`
 }
 
-watch([page, pageSize], () => { load() })
+watch(pageSize, () => {
+  if (page.value !== 1) page.value = 1
+  else load()
+})
+watch(page, () => { load() })
 onMounted(load)
 </script>
 

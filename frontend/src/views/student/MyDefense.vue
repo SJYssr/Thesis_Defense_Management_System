@@ -2,12 +2,20 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { defenseApi } from '@/api/defense'
+import { aiEnabled } from '@/stores/app'
 
 const sessions = ref<any[]>([])
 const loaded = ref(false)
+const ackingId = ref<number | null>(null)
 
 const SEAT_CN: Record<string, string> = {
   SCHEDULED: '已排期', ATTENDED: '已到场', ABSENT: '缺席', POSTPONED: '已延期', RETAKE: '重答辩',
+}
+function seatTagType(status: string): 'warning' | 'success' | 'danger' | 'info' {
+  if (status === 'ATTENDED') return 'success'
+  if (status === 'ABSENT') return 'danger'
+  if (status === 'SCHEDULED' || status === 'POSTPONED' || status === 'RETAKE') return 'warning'
+  return 'info'
 }
 
 const STEP_CN = ['材料审核', '已排期', '已答辩', '评审中', '结论已发布']
@@ -26,9 +34,17 @@ async function load() {
 }
 
 async function ack(s: any) {
-  await defenseApi.acknowledge(s.assignment.id)
-  ElMessage.success('已确认')
-  load()
+  if (ackingId.value) return
+  ackingId.value = s.assignment.id
+  try {
+    await defenseApi.acknowledge(s.assignment.id)
+    ElMessage.success('已确认')
+    await load()
+  } catch {
+    /* 已提示 */
+  } finally {
+    ackingId.value = null
+  }
 }
 
 onMounted(load)
@@ -37,7 +53,7 @@ onMounted(load)
 <template>
   <header class="student-heading"><h1>我的答辩</h1><p>正式答辩场次、评委名单与发布后的结论</p></header>
 
-  <section class="page-card ai-tip">
+  <section v-if="aiEnabled" class="page-card ai-tip">
     AI 模拟答辩为<b>练习功能，不计入正式成绩</b>。正式结论以下方场次发布为准。
     <el-button size="small" text type="primary" @click="$router.push('/student/ai-defense')">进入练习</el-button>
   </section>
@@ -72,7 +88,7 @@ onMounted(load)
       <div><span class="k">地点</span>{{ s.is_online ? '线上' : s.location || '待定' }}
         <el-link v-if="s.online_link" type="primary" :href="s.online_link" target="_blank">会议链接</el-link>
       </div>
-      <div><span class="k">席位状态</span><el-tag size="small" :type="s.assignment.seat_status === 'SCHEDULED' ? 'warning' : 'success'">{{ SEAT_CN[s.assignment.seat_status] }}</el-tag></div>
+      <div><span class="k">席位状态</span><el-tag size="small" :type="seatTagType(s.assignment.seat_status)">{{ SEAT_CN[s.assignment.seat_status] || s.assignment.seat_status }}</el-tag></div>
       <div v-if="s.assignment.remark"><span class="k">备注</span>{{ s.assignment.remark }}</div>
     </div>
 
@@ -113,7 +129,7 @@ onMounted(load)
     </div>
 
     <div class="card-foot" v-if="s.status !== 'CANCELLED' && s.assignment.seat_status === 'SCHEDULED' && !s.assignment.acknowledged_at">
-      <el-button type="primary" size="small" @click="ack(s)">确认已读</el-button>
+      <el-button type="primary" size="small" :loading="ackingId === s.assignment.id" @click="ack(s)">确认已读</el-button>
     </div>
     <div class="card-foot acknowledged" v-else-if="s.assignment.acknowledged_at">
       已于 {{ s.assignment.acknowledged_at.replace('T', ' ').slice(0, 16) }} 确认

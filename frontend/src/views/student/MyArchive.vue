@@ -291,13 +291,14 @@ onMounted(() => {
   <div v-for="p in packages" :key="p.id" class="page-card pkg-card">
     <div class="pkg-head">
       <strong class="pkg-title">{{ p.title || p.topic_title || '毕业设计成果' }}</strong>
-      <el-tag size="small" :type="p.status === 'ARCHIVED' ? 'success' : 'info'">{{ p.status_cn }}</el-tag>
-      <el-tag v-if="p.status === 'PENDING'" size="small" type="warning">待学院确认</el-tag>
+      <el-tag size="small" :type="p.status === 'ARCHIVED' ? 'success' : p.status === 'PENDING' ? 'warning' : 'info'">
+        {{ p.status === 'PENDING' ? '待学院确认' : p.status_cn }}
+      </el-tag>
       <el-tag size="small" :type="p.visibility === 'PRIVATE' ? 'info' : 'warning'">{{ p.visibility_cn }}</el-tag>
     </div>
     <div class="pkg-meta">
       <span>{{ p.academic_year }}</span>
-      <span v-if="p.result_score != null">答辩成绩 {{ p.result_score }} 分（{{ p.result_decision === 'PASS' ? '通过' : p.result_decision }}）</span>
+      <span v-if="p.result_score != null">答辩成绩 {{ p.result_score }} 分（{{ p.result_decision === 'PASS' ? '通过' : p.result_decision === 'FAIL' ? '不通过' : '待修改/延期' }}）</span>
       <span>归档于 {{ p.archived_at?.replace('T', ' ').slice(0, 16) || '—' }}</span>
       <span>{{ p.file_count }} 个文件</span>
       <el-link type="primary" @click="openDetail(p)">查看文件清单</el-link>

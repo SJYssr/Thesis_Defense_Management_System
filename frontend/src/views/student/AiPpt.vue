@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { aiApi } from '@/api/common'
 import { useUserStore } from '@/stores/user'
+import { downloadBlob } from '@/utils/download'
 const user = useUserStore()
 const key = `defense-ppt-${user.user?.id}`
 let saved: any = null
@@ -14,7 +15,7 @@ const isCore = computed(() => /架构|RAG|AI|核心|实现/.test(page.value?.tit
 async function generate() { busy.value = true; try { outline.value = (await aiApi.pptOutline()).data; selected.value = 0; sessionStorage.setItem(key, JSON.stringify(outline.value)) } finally { busy.value = false } }
 function download() {
   const text = `# ${outline.value.title}\n\n` + outline.value.pages.map((p: any) => `## ${p.page}. ${p.title}\n\n页面目标：${p.goal || p.title}\n\n${p.key_points.map((k: string) => '- ' + k).join('\n')}\n\n讲解提示：${p.speaker_notes}\n\n建议图表：${p.recommended_visual}`).join('\n\n')
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' })); const a = document.createElement('a'); a.href = url; a.download = '答辩PPT大纲.md'; a.click(); URL.revokeObjectURL(url)
+  downloadBlob(new Blob([text], { type: 'text/markdown;charset=utf-8' }), '答辩PPT大纲.md')
 }
 const exporting = ref(false)
 async function downloadPptx() {
@@ -22,7 +23,7 @@ async function downloadPptx() {
   exporting.value = true
   try {
     const blob = (await aiApi.exportPptx(outline.value)) as unknown as Blob
-    const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = '答辩PPT大纲.pptx'; a.click(); URL.revokeObjectURL(url)
+    downloadBlob(blob, '答辩PPT大纲.pptx')
   } finally { exporting.value = false }
 }
 </script>

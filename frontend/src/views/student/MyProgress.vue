@@ -40,7 +40,7 @@
               <i class="ft-dot" :class="t.done ? 'done' : t.status === 'NOT_SUBMITTED' ? 'todo' : 'doing'" />
               <i v-if="i < timelineData.length - 1" class="ft-line" />
             </div>
-            <span class="ft-date">{{ (t.reviewed_at || t.submitted_at || '—').slice(5, 10).replace('-', '/') }}</span>
+            <span class="ft-date">{{ (t.reviewed_at || t.submitted_at) ? (t.reviewed_at || t.submitted_at).slice(5, 10).replace('-', '/') : '—' }}</span>
             <span class="ft-text">{{ flowText(t) }}</span>
             <span class="status-tag" :class="tagCls(t)">{{ stageCn(t) }}</span>
           </div>
@@ -51,13 +51,13 @@
       <!-- 风险与提醒 -->
       <section class="page-card risk-card">
         <h3 class="block-title">风险与提醒</h3>
-        <span class="status-tag risk-pill" :class="data?.risk_level === 'NORMAL' ? 's-passed' : data?.risk_level === 'WARNING' ? 's-warn' : 's-high'">
-          {{ data?.risk_level === 'NORMAL' ? '正常' : data?.risk_level === 'WARNING' ? '滞后' : '预警' }}
+        <span v-if="data?.risk_level" class="status-tag risk-pill" :class="data.risk_level === 'NORMAL' ? 's-passed' : data.risk_level === 'WARNING' ? 's-warn' : 's-high'">
+          {{ data.risk_level === 'NORMAL' ? '正常' : data.risk_level === 'WARNING' ? '滞后' : '预警' }}
         </span>
         <div class="risk-callout">
           <strong>{{ data?.risk_reason || '按计划推进毕业设计' }}</strong>
           <p v-if="data?.deadline_info?.days_left != null">距离本阶段截止仅剩 {{ data.deadline_info.days_left }} 天</p>
-          <el-button type="primary" size="small" @click="$router.push('/student/ai-defense')">查看 AI 分析</el-button>
+          <el-button v-if="aiEnabled" type="primary" size="small" @click="$router.push('/student/ai-defense')">前往模拟答辩</el-button>
         </div>
 
         <h4>教师提醒</h4>
@@ -76,6 +76,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { progressApi } from '@/api/business'
+import { aiEnabled } from '@/stores/app'
 
 const data = ref<any>(null)
 const timelineData = ref<any[]>([])

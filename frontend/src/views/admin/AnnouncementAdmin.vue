@@ -136,20 +136,8 @@
           <el-form-item required>
             <template #label>公告内容</template>
             <div class="editor">
-              <div class="editor-toolbar">
-                <span class="et-item">正文 ▾</span>
-                <span class="et-item"><b>B</b></span>
-                <span class="et-item"><i>I</i></span>
-                <span class="et-item"><u>U</u></span>
-                <span class="et-sep" />
-                <span class="et-item">•≡</span>
-                <span class="et-item">1≡</span>
-                <span class="et-sep" />
-                <span class="et-item">🔗</span>
-                <span class="et-item">🖼</span>
-              </div>
               <el-input
-                v-model="form.content" type="textarea" :rows="5"
+                v-model="form.content" type="textarea" :rows="6"
                 placeholder="请输入公告内容..." maxlength="5000"
               />
               <div class="editor-counter">{{ form.content.length }}/5000</div>
@@ -164,15 +152,15 @@
           </el-form-item>
           <el-form-item v-if="editingId">
             <template #label>发布时间</template>
-            <span class="readonly-value">{{ fmtTime(editingPublishTime) }}（由后端状态机写入, 不在此处编辑）</span>
+            <span class="readonly-value">{{ fmtTime(editingPublishTime) }}（发布时自动记录）</span>
           </el-form-item>
         </el-form>
         <div class="form-hint">
-          已发布 / 已下线的公告不能退回草稿（后端 40003）: 要撤下用列表里的「下线」, 下线后可用「重新上线」恢复。
+          已发布或已下线的公告不可退回草稿，可在列表中执行「下线」或「重新上线」。
         </div>
         <div class="detail-footer">
           <el-button class="ghost-btn" @click="onCancel">取消</el-button>
-          <el-button type="primary" :disabled="form.status === 'DRAFT' && draftDisabled" @click="onSubmit(form.status)">
+          <el-button type="primary" :loading="submitting" :disabled="form.status === 'DRAFT' && draftDisabled" @click="onSubmit(form.status)">
             {{ submitLabel }}
           </el-button>
         </div>
@@ -401,23 +389,32 @@ function onEdit(row: AnnRow) {
 
 function onCancel() { resetForm() }
 
+const submitting = ref(false)
 async function onSubmit(status: 'DRAFT' | 'PUBLISHED') {
+  if (submitting.value) return
   if (form.title.trim().length < 2) { ElMessage.warning('公告标题至少 2 个字'); return }
   if (form.content.trim().length < 2) { ElMessage.warning('公告内容至少 2 个字'); return }
   if (editingId.value && status === 'DRAFT' && editingStatus.value !== 'DRAFT') {
     ElMessage.warning('已发布/已下线的公告不能退回草稿，请改用「下线」')
     return
   }
-  const body = payload(status)
-  if (editingId.value) {
-    await announcementApi.update(editingId.value, body)
-    ElMessage.success(status === 'DRAFT' ? '草稿已保存' : '公告已更新')
-  } else {
-    await announcementApi.create(body)
-    ElMessage.success(status === 'DRAFT' ? '草稿已保存' : '公告已发布')
+  submitting.value = true
+  try {
+    const body = payload(status)
+    if (editingId.value) {
+      await announcementApi.update(editingId.value, body)
+      ElMessage.success(status === 'DRAFT' ? '草稿已保存' : '公告已更新')
+    } else {
+      await announcementApi.create(body)
+      ElMessage.success(status === 'DRAFT' ? '草稿已保存' : '公告已发布')
+    }
+    resetForm()
+    await refresh()
+  } catch {
+    /* 已提示 */
+  } finally {
+    submitting.value = false
   }
-  resetForm()
-  await refresh()
 }
 
 /* 查看弹窗 */
@@ -542,6 +539,14 @@ onMounted(() => { load(); loadCounts() })
   display: flex;
   gap: 12px;
   align-items: stretch;
+}
+@media (max-width: 1100px) {
+  .main-cols {
+    flex-direction: column;
+  }
+  .detail-card {
+    width: 100% !important;
+  }
 }
 .table-card {
   flex: 1;

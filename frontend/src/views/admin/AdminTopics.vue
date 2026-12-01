@@ -201,6 +201,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { STAT_ICONS } from '@/components/statIcons'
 import { topicApi } from '@/api/business'
 import { userAdminApi } from '@/api/common'
+import { downloadBlob } from '@/utils/download'
 
 interface CollegeOption { id: number; name: string }
 interface MajorOption { id: number; name: string; college_id: number }
@@ -361,9 +362,7 @@ async function onExport() {
   const csv = [['题目名称', '学院', '专业', '类型', '教师', '人数上限', '已选人数', '状态', '发布时间'],
     ...all.map(r => [r.title, r.college_name, r.major_name, r.topic_type, r.teacher_name,
                      r.max_students, r.approved_count, r.status, r.publish_time])].map(line => line.map(quote).join(',')).join('\r\n')
-  const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }))
-  const a = document.createElement('a')
-  a.href = url; a.download = 'topics.csv'; a.click(); URL.revokeObjectURL(url)
+  downloadBlob(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }), 'topics.csv')
 }
 async function loadTeachers() {
   const teachers: TeacherOption[] = []
