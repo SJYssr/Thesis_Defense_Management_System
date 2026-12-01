@@ -46,7 +46,9 @@ interface MenuNode {
  * 关掉 AI 后仍应有据可查, 所以不在这张表里。
  */
 const AI_ONLY_PATHS = new Set([
+  '/admin/ai-assistant',
   '/teacher/ai-progress',
+  '/teacher/ai-assistant',
   '/student/ai-defense',
   '/student/ai-ppt',
   '/student/ai-knowledge',
@@ -101,6 +103,7 @@ const menus = computed<MenuNode[]>(() => {
       { title: '系统设置', icon: 'gear', path: '/admin/settings' },
       { title: '学年配置', icon: 'gear', path: '/admin/academic-schedule' },
       { title: 'Prompt 配置', icon: 'doc', path: '/admin/prompts' },
+      { title: 'Super-Agent 助手', icon: 'spark', path: '/admin/ai-assistant' },
       { title: '操作日志', icon: 'doc', path: '/admin/logs' },
       { title: 'AI 调用日志', icon: 'chart', path: '/admin/ai-logs' },
     ])
@@ -119,6 +122,7 @@ const menus = computed<MenuNode[]>(() => {
       { title: '指导任务', icon: 'doc', path: '/teacher/tasks' },
       { title: '评阅与答辩', icon: 'userbox', path: '/teacher/review-workbench' },
       { title: 'AI 进度分析', icon: 'spark', path: '/teacher/ai-progress' },
+      { title: 'Super-Agent 助手', icon: 'spark', path: '/teacher/ai-assistant' },
       { title: '公告信息', icon: 'horn', path: '/announcements' },
       { title: '个人中心', icon: 'userbox', path: '/profile' },
     ])

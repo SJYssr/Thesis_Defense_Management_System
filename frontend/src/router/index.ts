@@ -28,6 +28,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'student/ai-ppt', component: () => import('@/views/student/AiPpt.vue'), meta: { roles: ['STUDENT'], title: '答辩 PPT 大纲' } },
       { path: 'student/ai-knowledge', component: () => import('@/views/student/AiKnowledge.vue'), meta: { roles: ['STUDENT'], title: 'AI 知识准备' } },
       { path: 'teacher/ai-progress', component: () => import('@/views/teacher/AiProgress.vue'), meta: { roles: ['TEACHER'], title: '教师 / AI 进度分析' } },
+      { path: 'teacher/ai-assistant', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['TEACHER'], title: '教师 / Super-Agent 助手' } },
       // ===== 教师 =====
       { path: 'teacher/home', component: () => import('@/views/dashboards/TeacherHome.vue'), meta: { roles: ['TEACHER'] } },
       { path: 'teacher/topics', component: () => import('@/views/teacher/MyTopics.vue'), meta: { roles: ['TEACHER'], title: '教师 / 我的题目' } },
@@ -59,6 +60,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'admin/prompts', component: () => import('@/views/admin/PromptAdmin.vue'), meta: { roles: ['ADMIN'], title: '系统设置 / Prompt 配置' } },
       { path: 'admin/logs', component: () => import('@/views/admin/OperationLogs.vue'), meta: { roles: ['ADMIN'], title: '操作日志' } },
       { path: 'admin/ai-logs', component: () => import('@/views/admin/AiUsageLogs.vue'), meta: { roles: ['ADMIN'], title: '系统设置 / AI 调用日志' } },
+      { path: 'admin/ai-assistant', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['ADMIN'], title: 'Super-Agent 运维助手' } },
       // ===== 通用 =====
       { path: 'profile', component: () => import('@/views/common/ProfileView.vue') },
       { path: 'announcements', component: () => import('@/views/common/AnnouncementList.vue') },
