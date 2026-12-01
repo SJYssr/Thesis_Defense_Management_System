@@ -282,7 +282,7 @@ def agent_trace_recent(limit: int = Query(default=20, ge=1, le=200),
     return ResponseUtil.success({
         "items": rows,
         "total": len(rows),
-        "scope": "process-local-ring-buffer",
+        "scope": agent_trace.backend_scope,
         "keep": int(getattr(settings, "agent_trace_keep", 50) or 50),
     })
 

@@ -6,6 +6,7 @@
 import base64
 import logging
 import re
+import time
 
 import numpy as np
 from sqlalchemy import or_, select
@@ -92,18 +93,17 @@ def b64_to_vec(data: str) -> np.ndarray:
 
 
 class VectorStore:
-    """统一向量库接口."""
+    """统一向量库接口(RediSearch HNSW 为主, PostgreSQL 余弦降级兜底)."""
+
+    _PROBE_OK_TTL_SECONDS = 15.0
 
     def __init__(self):
-        self._mode: str | None = None  # 仅记录最近一次探测结果用于日志, 不再作为进程内锁定
+        self._mode: str | None = None  # 仅记录最近一次探测结果用于日志
+        self._redis_ok_at: float = 0.0
 
     @property
     def mode(self) -> str:
-        """每次真实探测 Redis(RediSearch)能力, 失败即降级 PostgreSQL(D42).
-
-        历史实现把首次探测结果永久缓存在进程内: Redis/RediSearch 中途失效后仍走 Redis
-        分支导致召回恒空; 现改为每次尝试(FT.INFO 探测为本地微秒级开销)。
-        """
+        """探测 RediSearch 能力, 失败即降级 PostgreSQL(D42); 正常态短时复用探测结果减少 FT.INFO 往返."""
         mode = "redis" if self._probe_redis() else "postgresql"
         if mode != self._mode:
             logger.info("Vector store mode: %s", mode)
@@ -111,7 +111,41 @@ class VectorStore:
         return mode
 
     def _probe_redis(self) -> bool:
-        return self._index_info() is not None
+        now = time.monotonic()
+        if self._mode == "redis" and (now - self._redis_ok_at) < self._PROBE_OK_TTL_SECONDS:
+            return True
+        ok = self._index_info() is not None
+        if ok:
+            self._redis_ok_at = now
+        else:
+            self._redis_ok_at = 0.0
+        return ok
+
+    def index_stats(self) -> dict:
+        """读取 RediSearch 索引实时统计, 供 Super-Agent 运维诊断与健康检查使用."""
+        info = self._index_info()
+        if info is None:
+            self._redis_ok_at = 0.0
+            return {"mode": "postgresql", "index_name": RedisKeys.RAG_INDEX, "ready": False, "num_docs": 0}
+        self._redis_ok_at = time.monotonic()
+        parsed: dict[str, object] = {}
+        if isinstance(info, (list, tuple)):
+            for i in range(0, len(info) - 1, 2):
+                k = info[i].decode("utf-8", errors="ignore") if isinstance(info[i], bytes) else str(info[i])
+                v = info[i + 1]
+                if k in ("num_docs", "num_records", "indexing", "percent_indexed", "hash_indexing_failures"):
+                    if isinstance(v, bytes):
+                        v = v.decode("utf-8", errors="ignore")
+                    parsed[k] = v
+        num_docs = int(float(parsed.get("num_docs") or parsed.get("num_records") or 0))
+        return {
+            "mode": "redis",
+            "index_name": RedisKeys.RAG_INDEX,
+            "ready": True,
+            "num_docs": num_docs,
+            "indexing": str(parsed.get("indexing", "0")) == "1",
+            "percent_indexed": parsed.get("percent_indexed"),
+        }
 
     def _index_info(self, expected_dimension: int | None = None):
         try:
@@ -168,6 +202,12 @@ class VectorStore:
         """批量流水线写入 Redis 向量哈希, 减少持锁期往返次数."""
         if not items:
             return
+        import redis as redis_lib
+
+        if not isinstance(redis_client, redis_lib.Redis):
+            for chunk_id, metadata, embedding in items:
+                self.upsert_chunk(chunk_id, metadata, embedding)
+            return
         pipe = redis_client.pipeline(transaction=False)
         for chunk_id, metadata, embedding in items:
             pipe.hset(RedisKeys.RAG_CHUNK.format(chunk_id=chunk_id), mapping=self._chunk_mapping(metadata, embedding))
@@ -223,6 +263,8 @@ class VectorStore:
                 "SORTBY", "__score", "RETURN", "1", "__score", "LIMIT", "0", str(top_k), "DIALECT", "2",
             )
         except Exception as exc:
+            self._redis_ok_at = 0.0
+            self._mode = "postgresql"
             logger.warning("Redis KNN 失败, 降级 PostgreSQL: %s", exc)
             return self._search_postgresql(query_embedding, student_id, document_types, top_k, document_ids)
 
