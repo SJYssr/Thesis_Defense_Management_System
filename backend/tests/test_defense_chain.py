@@ -5,18 +5,16 @@
 2. 席位 SCHEDULED -> ATTENDED/ABSENT, 且出席是结论计算的前置条件
 4. 正式结论 PENDING -> READY -> PUBLISHED -> WITHDRAWN; 未 calculate 就 publish -> 40003
 5. 评分单轨: 只写 DefenseResult.score, FinalDefense.score 保持 None
-6. 并发: 真库(MySQL)两个连接同时发布同一结论, 只有一个成功
+6. 并发: 真库(PostgreSQL)两个连接同时发布同一结论, 只有一个成功
 """
 import json
 import os
-import subprocess
-import sys
 import threading
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessException, ConflictException
@@ -47,14 +45,10 @@ from app.modules.defense.service import (
     withdraw_result,
 )
 from app.shared.state_machine import SESSION, allowed_actions, can
+from tests.postgres_support import postgres_schema
 
 ADMIN = SimpleNamespace(id=1, username="admin", role="ADMIN")
 INVALID = 40003
-
-BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MYSQL_SERVER = os.getenv("P2A_MYSQL_SERVER", "mysql+pymysql://root:root123456@127.0.0.1:3306/")
-MYSQL_DSN = os.getenv("P2A_MYSQL_DSN", "mysql+pymysql://root:root123456@127.0.0.1:3306/graduation_p2a")
-
 
 # ---------------- fixtures ----------------
 
@@ -75,7 +69,7 @@ def _setup(db: Session, pass_line: int = 60, min_examiners: int = 2) -> ReviewRu
         StudentProfile(id=1, user_id=21, student_no="20260001"),
         StudentProfile(id=2, user_id=22, student_no="20260002"),
     ])
-    db.flush()  # MySQL 有外键约束: 必须先落 profile 再插 topic/cycle
+    db.flush()  # PostgreSQL 有外键约束: 必须先落 profile 再插 topic/cycle
     db.add(GraduationTopic(id=1, teacher_id=1, title="题目X", status="PUBLISHED"))
     db.flush()
     db.add_all([
@@ -480,7 +474,7 @@ class ResultStateMachineTest(unittest.TestCase):
 
     def test_scoring_is_single_track_final_defense_score_untouched(self):
         """评分单轨: 只写 DefenseResult.score, FinalDefense.score 恒为 None."""
-        # SQLite 下 BigInteger 主键不自增, 显式给 id(MySQL 侧无影响)
+        # SQLite 下 BigInteger 主键不自增, 显式给 id(PostgreSQL 侧无影响)
         fd = FinalDefense(id=1, student_id=1, cycle_id=1, topic_id=1, teacher_id=3,
                           status="APPROVED", score=None)
         self.db.add(fd)
@@ -497,62 +491,14 @@ class ResultStateMachineTest(unittest.TestCase):
         self.assertEqual(detail["summary"]["missing_item_policy"], service.MISSING_ITEM_POLICY)
 
 
-# ---------------- 6. 并发发布(真库 MySQL) ----------------
+# ---------------- 6. 并发发布(真实 PostgreSQL) ----------------
 
-_SCHEMA_SCRIPT = """
-import sys
-from sqlalchemy import create_engine
-from app.db.base import Base
-from app.models import all as _all  # noqa: F401
-
-url, action = sys.argv[1], sys.argv[2]
-engine = create_engine(url)
-Base.metadata.drop_all(engine)
-if action == "recreate":
-    Base.metadata.create_all(engine)
-engine.dispose()
-"""
-
-
-def _schema(action: str = "recreate") -> None:
-    """在独立解释器里建/删表.
-
-    同进程内 tests/test_state_machine.py 会把 Base.metadata 的 BigInteger 主键改写成
-    Integer(sqlite 自增需要), 该改动是全局的; 若在本进程里对 MySQL create_all,
-    外键两侧类型不一致会直接失败。子进程重新 import 模型, 元数据是干净的。
-    """
-    subprocess.run([sys.executable, "-c", _SCHEMA_SCRIPT, MYSQL_DSN, action],
-                   cwd=BACKEND_DIR, check=True, capture_output=True)
-
-
-def _mysql_engine():
-    try:
-        server = create_engine(MYSQL_SERVER, pool_pre_ping=True)
-        dbname = MYSQL_DSN.rsplit("/", 1)[-1]
-        with server.begin() as conn:
-            conn.execute(text(f"CREATE DATABASE IF NOT EXISTS {dbname} CHARACTER SET utf8mb4"))
-        server.dispose()
-        engine = create_engine(MYSQL_DSN, pool_pre_ping=True, pool_size=5, max_overflow=5)
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        return engine
-    except Exception as exc:  # 真库不可用: 跳过而不是伪装通过
-        print(f"[concurrency] MySQL 不可用, 跳过: {exc}")
-        return None
-
-
-@unittest.skipUnless(
-    os.getenv("P2A_MYSQL") == "1",
-    "真库并发用例: 设置 P2A_MYSQL=1 才运行(会重建 graduation_p2a 库, 并行跑测试时互相冲突)",
-)
+@unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离的 PostgreSQL 测试库")
 class ConcurrentPublishTest(unittest.TestCase):
     """真库并发: 两个独立连接同时发布同一结论, 只有一个成功(条件更新 rowcount 挡住第二个)."""
 
     def setUp(self):
-        self.engine = _mysql_engine()
-        if self.engine is None:
-            self.skipTest("真库 MySQL 不可用(需要 127.0.0.1:3306 root), 并发用例跳过")
-        _schema("recreate")
+        self.engine = self.enterContext(postgres_schema())
         db = Session(self.engine)
         try:
             _setup(db)
@@ -572,14 +518,6 @@ class ConcurrentPublishTest(unittest.TestCase):
             self.result_id = r.id
         finally:
             db.close()
-
-    def tearDown(self):
-        if getattr(self, "engine", None) is not None:
-            self.engine.dispose()
-            try:
-                _schema("drop")
-            except subprocess.CalledProcessError as exc:  # 清库失败不影响结论
-                print(f"[concurrency] 清理失败: {exc.stderr[-300:]!r}")
 
     def test_two_connections_publish_only_one_wins(self):
         barrier = threading.Barrier(2)
