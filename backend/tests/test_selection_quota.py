@@ -1,10 +1,6 @@
 """D27 名额超额回归: 提交与审核两条路径都不允许突破 max_students.
 
-unit 部分跑 sqlite in-memory(默认 suite); 并发部分需要真库(MySQL REPEATABLE READ 下
-锁定读才能被证伪/证实), 由环境变量 P2B_MYSQL=1 打开:
-
-    P2B_MYSQL=1 P2B_MYSQL_URL="mysql+pymysql://root:root123456@127.0.0.1:3306/graduation_p2b" \
-        .venv/bin/python -m unittest tests.test_selection_quota -v
+unit 部分使用 SQLite；设置 TEST_POSTGRES_URL 后，真库并发用例在独立临时 schema 验证名额复查。
 """
 import os
 import threading
@@ -12,7 +8,7 @@ import unittest
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import BigInteger, Integer, create_engine, func, select, text, update
+from sqlalchemy import BigInteger, Integer, create_engine, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -30,6 +26,7 @@ from app.modules.selection.router import (
     _review_selection,
     apply_selection,
 )
+from tests.postgres_support import postgres_schema
 
 TEACHER_USER = CurrentUser(id=1, username="t001", real_name="教师甲", role="TEACHER", profile_id=1)
 STUDENT_A = CurrentUser(id=2, username="s001", real_name="学生甲", role="STUDENT", profile_id=1)
@@ -250,39 +247,16 @@ class SelectionDecisionTest(unittest.TestCase):
         print(f"[decision] 选题非法值 -> HTTP {resp.status_code}")
 
 
-MYSQL_URL = os.getenv(
-    "P2B_MYSQL_URL", "mysql+pymysql://root:root123456@127.0.0.1:3306/graduation_p2b")
-
-
-@unittest.skipUnless(os.getenv("P2B_MYSQL") == "1", "真库并发用例: 设置 P2B_MYSQL=1 才运行")
+@unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离的 PostgreSQL 测试库")
 class QuotaConcurrencyTest(unittest.TestCase):
-    """真库(REPEATABLE READ)并发: 两个连接同时抢同一个题目的最后 1 个名额."""
+    """同一课题的并发操作共用题目锁并在 PostgreSQL READ COMMITTED 下复查。"""
 
-    @classmethod
-    def setUpClass(cls):
-        server_url, _, db_name = MYSQL_URL.rpartition("/")
-        admin_engine = create_engine(server_url, isolation_level="AUTOCOMMIT")
-        with admin_engine.connect() as conn:
-            conn.execute(text(f"DROP DATABASE IF EXISTS {db_name}"))
-            conn.execute(text(f"CREATE DATABASE {db_name} DEFAULT CHARACTER SET utf8mb4"))
-        admin_engine.dispose()
-        cls.engine = create_engine(MYSQL_URL, isolation_level="REPEATABLE READ", future=True)
-        Base.metadata.create_all(cls.engine)
-        cls.Session = sessionmaker(bind=cls.engine, future=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.engine.dispose()
+    def setUp(self):
+        self.engine = self.enterContext(postgres_schema())
+        self.Session = sessionmaker(bind=self.engine)
 
     def _seed(self) -> tuple[int, int, int]:
         with self.Session() as db:
-            db.execute(text("SET FOREIGN_KEY_CHECKS=0"))
-            for table in ("review_record", "notification", "graduation_process", "topic_selection",
-                          "graduation_cycle", "graduation_topic", "student_profile",
-                          "teacher_profile", "sys_user"):
-                db.execute(text(f"DELETE FROM {table}"))
-            db.execute(text("SET FOREIGN_KEY_CHECKS=1"))
-            db.commit()
             topic = seed(db, max_students=1)
             first = add_selection(db, topic_id=topic.id, student_id=1, status="PENDING", selection_id=1)
             second = add_selection(db, topic_id=topic.id, student_id=2, status="PENDING", selection_id=2)
@@ -339,7 +313,7 @@ class QuotaConcurrencyTest(unittest.TestCase):
     def test_apply_reads_fresh_quota_under_stale_snapshot(self):
         """D27 提交路径: 本连接先建立一致性快照 → 期间另一连接占满名额 → 提交时必须看到最新名额.
 
-        REPEATABLE READ 下聚合快照读会读到"未满"; 锁定读(当前读)才能看到对方刚提交的 APPROVED。
+        默认 READ COMMITTED 下，拿到题目锁后重新读取已提交名额。
         """
         topic_id, sel_a, _ = self._seed()
         with self.Session() as db:
@@ -355,7 +329,7 @@ class QuotaConcurrencyTest(unittest.TestCase):
         def late_applier():
             db = self.Session()
             try:
-                # 关键: 先做一次普通读, 让本事务的一致性快照定格在"名额未占满"的时刻
+                # 关键: 先做一次普通读, 证明事务开始时名额尚未占满
                 db.execute(select(TopicSelection.id).limit(1)).all()
                 applier_snapshot_ready.set()
                 approval_committed.wait(timeout=20)
