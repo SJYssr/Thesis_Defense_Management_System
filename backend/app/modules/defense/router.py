@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin
 from app.core.response import ResponseUtil, page_dict
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationTopic
 from app.models.defense import (
     DefenseAssignment,

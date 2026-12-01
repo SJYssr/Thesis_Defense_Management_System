@@ -46,7 +46,7 @@ from app.ai.rag.retriever import HybridRetriever, RetrievedChunk
 from app.core.config import settings
 from app.core.permissions import CurrentUser, get_current_user, require_student
 from app.db.base import Base
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models import all as _all_models  # noqa: F401
 from app.models.ai import AIUsageLog
 from app.models.business import (
@@ -574,7 +574,7 @@ class ChatStreamSwitchTest(_AgentTestBase):
     def _patches(self, agent_stream, single_stream):
         return [
             mock.patch.object(ai_router_module, "_check_ai_rate", lambda *a, **k: None),
-            mock.patch("app.db.mysql.SessionLocal", lambda: self.db),
+            mock.patch("app.db.session.SessionLocal", lambda: self.db),
             mock.patch.object(RAGService, "answer_stream", side_effect=agent_stream),
             mock.patch.object(RAGService, "answer_agent_stream", side_effect=single_stream),
         ]

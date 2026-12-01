@@ -29,7 +29,7 @@ from app.core.permissions import (
     require_teacher_or_admin,
 )
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.db.redis import RedisKeys, redis_client
 from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocument
 from app.models.enums import AIDocumentType
@@ -218,7 +218,7 @@ def chat_stream(body: ChatRequest, user: CurrentUser = Depends(require_student),
 
     def event_stream():
         # 独立会话: 流式生成中不做数据库写入的依赖
-        from app.db.mysql import SessionLocal
+        from app.db.session import SessionLocal
 
         local_db = SessionLocal()
         try:

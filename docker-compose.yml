@@ -1,26 +1,24 @@
 name: graduation-system
 
 services:
-  mysql:
-    image: mysql:8.0
-    container_name: graduation-mysql
+  postgres:
+    image: postgres:16
+    container_name: graduation-postgres
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: root123456
-      MYSQL_DATABASE: graduation_system
-      MYSQL_USER: graduation
-      MYSQL_PASSWORD: graduation123
+      POSTGRES_DB: graduation_system
+      POSTGRES_USER: graduation
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-graduation123}
       TZ: Asia/Shanghai
     ports:
-      - "3306:3306"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - graduation-mysql-data:/var/lib/mysql
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+      - graduation-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot123456"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      retries: 30
 
   redis:
     # redis-stack 自带 RediSearch, 支持 FT.CREATE 向量索引与 KNN 检索
@@ -40,5 +38,5 @@ services:
       retries: 20
 
 volumes:
-  graduation-mysql-data:
+  graduation-postgres-data:
   graduation-redis-data:

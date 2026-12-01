@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.system import Announcement, Notification
 from app.models.user import SysUser
 from app.shared import audit

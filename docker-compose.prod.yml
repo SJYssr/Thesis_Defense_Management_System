@@ -1,25 +1,23 @@
-# 生产部署编排(roadmap 八十八): nginx(前端) + backend + celery-worker + mysql + redis
+# 生产部署编排(roadmap 八十八): nginx(前端) + backend + celery-worker + postgres + redis
 # 用法: docker compose -f docker-compose.prod.yml up -d --build
 # 首次启动后初始化: docker compose -f docker-compose.prod.yml exec backend python seed.py
 
 name: graduation-system-prod
 
 services:
-  mysql:
-    image: mysql:8.0
-    container_name: gs-mysql
+  postgres:
+    image: postgres:16
+    container_name: gs-postgres
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123456}
-      MYSQL_DATABASE: graduation_system
-      MYSQL_USER: graduation
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-graduation123}
+      POSTGRES_DB: graduation_system
+      POSTGRES_USER: graduation
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       TZ: Asia/Shanghai
     volumes:
-      - gs-mysql-data:/var/lib/mysql
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+      - gs-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root123456}"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -44,11 +42,11 @@ services:
       APP_ENV: production
       # 必填且 >= 32 字符, 未设置时 compose 直接失败(避免用弱密钥上线)
       SECRET_KEY: ${SECRET_KEY:?请在 .env.prod 设置 SECRET_KEY(>=32 字符)}
-      MYSQL_HOST: mysql
-      MYSQL_PORT: "3306"
-      MYSQL_DATABASE: graduation_system
-      MYSQL_USER: graduation
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-graduation123}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: graduation_system
+      POSTGRES_USER: graduation
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       UPLOAD_DIR: /data/uploads
@@ -63,7 +61,7 @@ services:
     # 启动前先把迁移跑完, 再交给 uvicorn; 迁移失败则容器不启动(fail fast)
     command: sh -c "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
     depends_on:
-      mysql:
+      postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -101,6 +99,6 @@ services:
       - backend
 
 volumes:
-  gs-mysql-data:
+  gs-postgres-data:
   gs-redis-data:
   gs-uploads:

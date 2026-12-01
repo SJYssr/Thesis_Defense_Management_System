@@ -21,7 +21,7 @@ from app.ai.rag.rag_service import RAGService
 from app.core.exceptions import BusinessException, register_exception_handlers
 from app.core.permissions import CurrentUser, require_student
 from app.db.base import Base
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocumentChunk, AIUsageLog
 from app.models.business import GraduationCycle, GraduationTopic, TopicSelection
 from app.modules.ai.router import defense

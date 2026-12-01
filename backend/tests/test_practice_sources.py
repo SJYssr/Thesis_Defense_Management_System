@@ -185,7 +185,7 @@ class PracticeSourcesTest(unittest.TestCase):
         doc = self.upload()
         self.rag.index_document(doc.id)
         with patch("app.tasks.dispatcher.dispatch_index_task", side_effect=RuntimeError("queue connection lost")), \
-                patch("app.db.mysql.SessionLocal", return_value=Session(self.engine)):
+                patch("app.db.session.SessionLocal", return_value=Session(self.engine)):
             index_uploaded_material(doc.id)
         self.db.refresh(doc)
         self.assertEqual(doc.index_status, "SUCCESS")

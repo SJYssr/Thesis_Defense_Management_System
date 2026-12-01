@@ -930,7 +930,7 @@ class DefenseService:
                  "key_points": ["行业现状与痛点", "研究价值"], "speaker_notes": "用例子说明痛点",
                  "recommended_visual": "背景图"},
                 {"page": 3, "title": "系统总体架构", "goal": "讲清系统分层与组件职责",
-                 "key_points": ["前端 Vue3", "后端 FastAPI", "MySQL + Redis"], "speaker_notes": "按调用链讲一遍",
+                 "key_points": ["前端 Vue3", "后端 FastAPI", "PostgreSQL + Redis"], "speaker_notes": "按调用链讲一遍",
                  "recommended_visual": "架构图"},
                 {"page": 4, "title": "核心功能实现", "goal": "展示核心业务流程的技术方案",
                  "key_points": ["毕业流程状态机", "审核工作流", "进度跟踪"], "speaker_notes": "重点讲状态机设计",

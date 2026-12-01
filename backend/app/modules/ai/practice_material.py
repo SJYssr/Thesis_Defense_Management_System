@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import FileException
 from app.core.permissions import CurrentUser, require_student
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIDocument
 from app.models.enums import AIDocumentType
 from app.models.system import SysFile

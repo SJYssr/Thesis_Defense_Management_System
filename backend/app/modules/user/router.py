@@ -15,7 +15,7 @@ from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin, require_teacher_or_admin
 from app.core.response import ResponseUtil
 from app.core.security import hash_password
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.user import AdminProfile, ClassInfo, College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import audit
 

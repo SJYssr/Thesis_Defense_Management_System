@@ -14,7 +14,7 @@ from app.ai import providers as svc
 from app.ai.health import embedding_needs_reindex, probe_all
 from app.core.permissions import CurrentUser, require_admin
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 
 router = APIRouter(prefix="/admin/ai", tags=["AI-Admin"])
 

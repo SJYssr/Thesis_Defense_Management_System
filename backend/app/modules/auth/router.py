@@ -18,7 +18,7 @@ from app.core.exceptions import AuthenticationException, BusinessException
 from app.core.permissions import CurrentUser, get_current_user
 from app.core.response import ResponseUtil
 from app.core.security import create_access_token, create_refresh_token, decode_token, hash_password, verify_password
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.db.redis import RedisKeys, redis_client
 from app.models.system import LoginLog
 from app.models.user import StudentProfile, SysUser, TeacherProfile

@@ -1,7 +1,7 @@
 """RAGService: 统一入口 index / retrieve / answer(roadmap 三十七/九十四章).
 
 文档入库流程(roadmap 三十二章):
-文件解析 → 文本清洗 → 章节识别 → Chunk → Embedding → Redis Vector / MySQL → 元数据落库.
+文件解析 → 文本清洗 → 章节识别 → Chunk → Embedding → Redis Vector / PostgreSQL → 元数据落库.
 """
 import logging
 from collections.abc import Generator
@@ -66,7 +66,7 @@ class RAGService:
             raise error from None
         self.db.commit()
 
-        # MySQL is now authoritative. Until its commit the old Redis keys remain usable.
+        # PostgreSQL is now authoritative. Until its commit the old Redis keys remain usable.
         try:
             self._sync_vector_cache(document_id, old_ids, writes)
         except Exception as exc:

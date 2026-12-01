@@ -26,14 +26,14 @@ def upgrade() -> None:
     # Only files with an unambiguous student/material relationship can be backfilled.
     # Legacy text reports are refreshed from the approved report of the active cycle.
     op.execute("""
-        UPDATE ai_document d
-        JOIN (
-            SELECT f.file_id, m.student_id, MIN(m.cycle_id) AS cycle_id
+        UPDATE ai_document AS d
+        SET cycle_id = (
+            SELECT MIN(m.cycle_id)
             FROM graduation_material_file f JOIN graduation_material m ON m.id = f.material_id
-            GROUP BY f.file_id, m.student_id
+            WHERE f.file_id = d.file_id AND m.student_id = d.student_id
             HAVING COUNT(DISTINCT m.cycle_id) = 1 AND COUNT(m.cycle_id) = COUNT(*)
-        ) source ON source.file_id = d.file_id AND source.student_id = d.student_id
-        SET d.cycle_id = source.cycle_id
+        )
+        WHERE d.file_id IS NOT NULL
     """)
 
 

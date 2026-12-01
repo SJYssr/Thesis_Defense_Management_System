@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationSchedule
 from app.models.defense import DefenseSession, ReviewRubric, StageTask
 from app.models.system import OperationLog

@@ -27,7 +27,7 @@ class AIDocument(Base, TimestampMixin):
 
 
 class AIDocumentChunk(Base):
-    """Chunk 元数据存 MySQL; 向量优先存 Redis(RediSearch), 无 Search 模块时降级存本表 embedding 列."""
+    """Chunk 元数据存 PostgreSQL; 向量优先存 Redis(RediSearch), 无 Search 模块时降级存本表 embedding 列."""
 
     __tablename__ = "ai_document_chunk"
 

@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin, require_student
 from app.core.response import ResponseUtil
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models.ai import AIDocument
 from app.models.business import (
     GraduationCycle,

@@ -23,7 +23,7 @@ OVERDUE_SCAN_BATCH_SIZE = 100
 
 def default_session_factory():
     """扫描专用 Session 来源; 测试可注入替身(每批独立事务)."""
-    from app.db.mysql import SessionLocal
+    from app.db.session import SessionLocal
 
     return SessionLocal()
 

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessException, PermissionDeniedException, register_exception_handlers
 from app.core.permissions import CurrentUser
 from app.db.base import Base
-from app.db.mysql import get_db
+from app.db.session import get_db
 from app.models import all as _all_models  # noqa: F401
 from app.models.business import (
     FinalDefense,

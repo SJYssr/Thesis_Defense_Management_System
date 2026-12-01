@@ -315,7 +315,7 @@ def _probe_vector_store():
     elif mode == "unknown":
         detail = "未能确认向量库模式(探测超时)"
     else:
-        detail = "MySQL 暴力余弦降级"
+        detail = "PostgreSQL 暴力余弦降级"
     return {"mode": mode, "detail": detail}
 
 
