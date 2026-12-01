@@ -89,9 +89,9 @@ def _user_conditions(role: str, keyword: str | None, status: int | None) -> list
     """D25: 列表 items 与 total 的唯一条件来源, 避免两处条件漂移."""
     conds = [SysUser.role == role, SysUser.deleted_at.is_(None)]
     if keyword:
-        fields = [SysUser.username.contains(keyword), SysUser.real_name.contains(keyword)]
+        fields = [SysUser.username.icontains(keyword), SysUser.real_name.icontains(keyword)]
         if role == "TEACHER":
-            fields.append(SysUser.id.in_(select(TeacherProfile.user_id).where(TeacherProfile.teacher_no.contains(keyword))))
+            fields.append(SysUser.id.in_(select(TeacherProfile.user_id).where(TeacherProfile.teacher_no.icontains(keyword))))
         conds.append(or_(*fields))
     if status is not None:
         conds.append(SysUser.status == status)
@@ -139,7 +139,7 @@ def create_user(role: str, body: UserCreateRequest, request: Request,
         audit.record(db, current, "USER", "CREATE_USER", audit.RESULT_FAIL, request=request,
                      detail={"role": role, "username": body.username, "reason": "路径角色与请求体不一致"})
         raise BusinessException("路径角色与请求体不一致")
-    exists = db.execute(select(SysUser.id).where(SysUser.username == body.username)).scalar_one_or_none()
+    exists = db.execute(select(SysUser.id).where(SysUser.matches_username(body.username))).scalar_one_or_none()
     if exists:
         audit.record(db, current, "USER", "CREATE_USER", audit.RESULT_FAIL, request=request,
                      detail={"role": role, "username": body.username, "reason": "用户名已存在"})

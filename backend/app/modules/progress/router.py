@@ -157,7 +157,7 @@ def teacher_students_progress(risk_level: str | None = None, stage: str | None =
         conds.append(GraduationProcess.student_id.in_(
             select(StudentProfile.id)
             .join(SysUser, SysUser.id == StudentProfile.user_id)
-            .where(or_(SysUser.real_name.contains(text), StudentProfile.student_no.contains(text)))
+            .where(or_(SysUser.real_name.icontains(text), StudentProfile.student_no.icontains(text)))
         ))
     total = db.execute(select(func.count(GraduationProcess.id)).where(*conds)).scalar()
     processes = db.execute(
@@ -230,8 +230,8 @@ def admin_progress(risk_level: str | None = None, stage: str | None = None,
         if major_id:
             students = students.where(StudentProfile.major_id == major_id)
         if student:
-            students = students.where(or_(SysUser.real_name.contains(student),
-                                          StudentProfile.student_no.contains(student)))
+            students = students.where(or_(SysUser.real_name.icontains(student),
+                                          StudentProfile.student_no.icontains(student)))
         conds.append(GraduationProcess.student_id.in_(students))
     processes, total = paginate(db, select(GraduationProcess).order_by(
         GraduationProcess.risk_level.desc(), GraduationProcess.id), page=page, size=page_size, filters=conds)

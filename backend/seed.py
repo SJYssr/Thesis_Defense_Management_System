@@ -158,7 +158,7 @@ def seed(force: bool = False):
     _ensure_schema()
     db = SessionLocal()
     try:
-        existing = db.execute(select(SysUser).where(SysUser.username == "admin")).scalar_one_or_none()
+        existing = db.execute(select(SysUser).where(SysUser.matches_username("admin"))).scalar_one_or_none()
         if existing and not force:
             print("种子数据已存在, 跳过。(删除数据后或 --force 重新执行)")
             return

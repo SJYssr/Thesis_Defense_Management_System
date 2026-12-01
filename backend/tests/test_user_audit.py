@@ -71,6 +71,13 @@ class _DbCase(unittest.TestCase):
 class CreateUserTest(_DbCase):
     """D21: 密码必填且 >=8 位含字母+数字; 新账号带 must_change_password."""
 
+    def test_login_lookup_and_duplicate_check_ignore_case(self):
+        self._create(teacher_body("Teacher_Mixed"))
+        self.assertEqual(self.db.query(SysUser).filter(SysUser.matches_username("TEACHER_MIXED")).one().username,
+                         "Teacher_Mixed")
+        with self.assertRaisesRegex(BusinessException, "用户名已存在"):
+            self._create(teacher_body("teacher_mixed"))
+
     def test_password_required(self):
         with self.assertRaises(ValidationError):
             UserCreateRequest(username="t1", real_name="甲", role="TEACHER")

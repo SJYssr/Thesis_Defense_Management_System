@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import AuthenticationException, PermissionDeniedException
 from app.core.security import TOKEN_VERSION_CLAIM, decode_token
-from app.db.session import get_db
 from app.db.redis import RedisKeys, redis_client
+from app.db.session import get_db
 from app.models.business import GraduationTopic, TopicSelection
 from app.models.enums import Role
 from app.models.user import StudentProfile, SysUser, TeacherProfile

@@ -232,7 +232,7 @@ def admin_list_topics(page: int = Query(1, ge=1), page_size: int = Query(20, ge=
                       _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     conds = [GraduationTopic.deleted_at.is_(None)]
     if keyword:
-        conds.append(or_(GraduationTopic.title.contains(keyword), GraduationTopic.description.contains(keyword)))
+        conds.append(or_(GraduationTopic.title.icontains(keyword), GraduationTopic.description.icontains(keyword)))
     if status:
         conds.append(GraduationTopic.status == status)
     if teacher_id:
@@ -244,7 +244,7 @@ def admin_list_topics(page: int = Query(1, ge=1), page_size: int = Query(20, ge=
     if teacher_name:
         conds.append(GraduationTopic.teacher_id.in_(
             select(TeacherProfile.id).join(SysUser, SysUser.id == TeacherProfile.user_id)
-            .where(SysUser.real_name.contains(teacher_name))))
+            .where(SysUser.real_name.icontains(teacher_name))))
     if topic_type:
         conds.append(GraduationTopic.topic_type == topic_type)
     if published_from:
