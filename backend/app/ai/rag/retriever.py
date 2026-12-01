@@ -13,7 +13,7 @@ import logging
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import LLMFactory, extract_json
@@ -153,7 +153,7 @@ class HybridRetriever:
             conds.append(AIDocumentChunk.document_type.in_(safe_document_types(document_types)))
         chunk_map = {
             c.id: c for c in self.db.execute(
-                select(AIDocumentChunk).where(
+                select(AIDocumentChunk).options(defer(AIDocumentChunk.embedding)).where(
                     AIDocumentChunk.id.in_([cid for cid, _ in ranked]),
                     *conds,
                 )
