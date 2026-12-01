@@ -31,6 +31,7 @@ GLOBAL_DOCUMENT_TYPES = (AIDocumentType.DEFENSE_RULE.value, AIDocumentType.REFER
 # 归属身份参数名: 任何工具都不接受调用方指定
 IDENTITY_ARG_NAMES = frozenset({
     "student_id", "studentId", "student", "sid", "owner_id", "profile_id", "user_id",
+    "teacher_id", "teacherId", "tid",
 })
 
 _MAX_TOP_K = 10
@@ -43,16 +44,25 @@ class AgentToolError(RuntimeError):
 
 @dataclass(frozen=True)
 class AgentContext:
-    """一次 agent 会话的身份上下文(不可由 LLM 改写)."""
+    """一次 Super-Agent / Agent-RAG 会话的身份上下文(不可由 LLM 改写)."""
 
-    student_id: int
+    student_id: int | None = None
     user_id: int | None = None
     scene: str = "QA"
     history: list[dict] | None = field(default=None, compare=False)
+    role: str = "STUDENT"
+    teacher_id: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.student_id, int) or self.student_id <= 0:
-            raise AgentToolError("AgentContext.student_id 必须是正整数(身份由系统注入)")
+        role = str(self.role or "STUDENT").upper()
+        if role == "STUDENT":
+            if not isinstance(self.student_id, int) or self.student_id <= 0:
+                raise AgentToolError("AgentContext.student_id 必须是正整数(身份由系统注入)")
+        elif role == "TEACHER":
+            if not isinstance(self.teacher_id, int) or self.teacher_id <= 0:
+                raise AgentToolError("AgentContext.teacher_id 必须是正整数(身份由系统注入)")
+        elif role != "ADMIN":
+            raise AgentToolError(f"不支持的角色上下文: {role}")
 
 
 def _reject_identity_args(args: dict) -> None:
@@ -130,7 +140,9 @@ def _search_regulations(db: Session, ctx: AgentContext, query: Any = None,
                         top_k: Any = None) -> list[dict]:
     """只检索全局知识库(答辩规范 / 参考资料)."""
     text = _require_query(query, "search_regulations")
-    chunks = HybridRetriever(db).retrieve(text, ctx.student_id,
+    # 教师/管理员上下文中 student_id=None, 仅召回 GLOBAL 规范片段, 绝不读取任何学生私有库
+    scope_student = ctx.student_id if str(ctx.role).upper() == "STUDENT" else None
+    chunks = HybridRetriever(db).retrieve(text, scope_student,
                                           list(GLOBAL_DOCUMENT_TYPES),
                                           top_k=_clean_top_k(top_k, default=5))
     return _result_refs(chunks)
@@ -252,6 +264,520 @@ def _get_rubric(db: Session, ctx: AgentContext) -> dict:
     }
 
 
+def _get_my_tasks(db: Session, ctx: AgentContext) -> dict:
+    """读取本人当前学年的阶段任务、截止时间及服务端提交/逾期状态."""
+    from datetime import datetime
+
+    from app.shared.task_policy import tasks_for_student
+    from app.shared.workflow import GraduationWorkflowService
+
+    year, rows = tasks_for_student(db, ctx.student_id)
+    snap = GraduationWorkflowService.get_stage_snapshot(db, ctx.student_id)
+    stage_key = {"SELECTION": "selection", "OPENING": "opening", "MIDTERM": "midterm",
+                 "FINAL": "final", "MATERIAL": "material"}
+    now_dt = datetime.now()
+    items = []
+    for t in rows[:12]:
+        mat = snap.get(stage_key.get(t.stage, ""))
+        st = mat.status if mat is not None else "NOT_SUBMITTED"
+        overdue = bool(t.due_at and now_dt > t.due_at and st not in ("APPROVED", "SUBMITTED", "PENDING"))
+        items.append({
+            "title": t.title,
+            "stage": t.stage,
+            "status": st,
+            "due_at": t.due_at.isoformat(timespec="minutes") if t.due_at else None,
+            "late_policy": t.late_policy,
+            "overdue": overdue,
+        })
+    return {"academic_year": year, "total": len(rows), "tasks": items}
+
+
+def _get_my_defense(db: Session, ctx: AgentContext) -> dict:
+    """读取本人正式答辩场次安排、席位状态与已发布正式结论(不含未发布草稿)."""
+    from app.models.defense import DefenseAssignment, DefenseResult, DefenseSession
+    from app.shared.cycle import get_active_cycle
+
+    cycle = get_active_cycle(db, ctx.student_id)
+    if cycle is None:
+        return {"sessions": [], "note": "尚未建立当前学年毕设流程, 暂无正式答辩排期"}
+    rows = db.execute(
+        select(DefenseAssignment, DefenseSession)
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .where(DefenseAssignment.cycle_id == cycle.id)
+        .order_by(DefenseSession.starts_at.desc())
+        .limit(5)
+    ).all()
+    out = []
+    for assign, sess in rows:
+        res = db.execute(
+            select(DefenseResult).where(
+                DefenseResult.assignment_id == assign.id, DefenseResult.status == "PUBLISHED"
+            ).order_by(DefenseResult.id.desc()).limit(1)
+        ).scalars().first()
+        out.append({
+            "session_title": sess.title,
+            "stage": sess.stage,
+            "session_status": sess.status,
+            "starts_at": sess.starts_at.isoformat(timespec="minutes") if sess.starts_at else None,
+            "ends_at": sess.ends_at.isoformat(timespec="minutes") if sess.ends_at else None,
+            "location": sess.location,
+            "seat_status": assign.seat_status,
+            "acknowledged": bool(assign.acknowledged_at),
+            "published_result": (
+                {"score": float(res.score) if res.score is not None else None,
+                 "decision": res.decision}
+                if res is not None else None
+            ),
+        })
+    return {"academic_year": cycle.academic_year, "sessions": out}
+
+
+def _get_my_archive(db: Session, ctx: AgentContext) -> dict:
+    """读取本人毕业成果归档包状态与归档前置条件(答辩通过 + 毕业材料通过)."""
+    from app.models.business import GraduationMaterial
+    from app.models.defense import ArchivePackage, DefenseResult
+    from app.shared.cycle import get_active_cycle
+
+    cycle = get_active_cycle(db, ctx.student_id)
+    if cycle is None:
+        return {"eligible": False, "packages": [], "note": "尚未建立毕设流程"}
+    mat = db.execute(
+        select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
+    ).scalar_one_or_none()
+    res = db.execute(
+        select(DefenseResult).where(
+            DefenseResult.cycle_id == cycle.id, DefenseResult.stage == "FINAL",
+            DefenseResult.status == "PUBLISHED", DefenseResult.decision == "PASS",
+        ).order_by(DefenseResult.id.desc()).limit(1)
+    ).scalars().first()
+    pkgs = db.execute(
+        select(ArchivePackage).where(ArchivePackage.cycle_id == cycle.id)
+        .order_by(ArchivePackage.id.desc()).limit(5)
+    ).scalars().all()
+    return {
+        "academic_year": cycle.academic_year,
+        "material_approved": bool(mat and mat.status == "APPROVED"),
+        "defense_passed": res is not None,
+        "eligible": bool(mat and mat.status == "APPROVED" and res is not None),
+        "packages": [
+            {"id": p.id, "status": p.status,
+             "archived_at": p.archived_at.isoformat(timespec="minutes") if p.archived_at else None}
+            for p in pkgs
+        ],
+    }
+
+
+def _get_my_practice_summary(db: Session, ctx: AgentContext) -> dict:
+    """读取本人近期 AI 模拟答辩练习记录与弱项建议(仅供备考, 非正式成绩)."""
+    from app.models.ai import AIDefenseSession
+
+    sessions = db.execute(
+        select(AIDefenseSession).where(AIDefenseSession.student_id == ctx.student_id)
+        .order_by(AIDefenseSession.id.desc()).limit(5)
+    ).scalars().all()
+    if not sessions:
+        return {"total_recent": 0, "sessions": [], "note": "尚未进行过 AI 模拟答辩练习"}
+    items = []
+    for s in sessions:
+        report = None
+        if s.report_json:
+            try:
+                raw = json.loads(s.report_json)
+                report = {
+                    "overall_score": raw.get("overall_score"),
+                    "weaknesses": (raw.get("weaknesses") or [])[:3],
+                    "suggestions": (raw.get("suggestions") or [])[:3],
+                }
+            except (TypeError, ValueError):
+                report = None
+        items.append({
+            "session_id": s.id,
+            "status": s.status,
+            "question_count": s.question_count,
+            "answered_count": s.answered_count,
+            "total_score": s.total_score,
+            "report": report,
+        })
+    return {"total_recent": len(items), "sessions": items}
+
+
+def _get_announcements(db: Session, ctx: AgentContext) -> list[dict]:
+    """读取最新已发布且未过期的全校系统公告(最多 5 条)."""
+    from datetime import datetime
+
+    from sqlalchemy import or_
+
+    from app.models.system import Announcement
+
+    now_dt = datetime.now()
+    rows = db.execute(
+        select(Announcement)
+        .where(
+            Announcement.status == "PUBLISHED",
+            or_(Announcement.expire_time.is_(None), Announcement.expire_time >= now_dt),
+        )
+        .order_by(Announcement.publish_time.desc(), Announcement.id.desc())
+        .limit(5)
+    ).scalars().all()
+    return [
+        {
+            "title": a.title,
+            "priority": a.priority,
+            "publish_time": a.publish_time.isoformat(timespec="minutes") if a.publish_time else None,
+            "summary": (a.content or "")[:240],
+        }
+        for a in rows
+    ]
+
+
+# ---------- 教师专属只读工具(严格限定本人指导学生与评委场次) ----------
+
+def _get_guided_students_overview(db: Session, ctx: AgentContext) -> dict:
+    """读取本教师名下已通过选题学生的阶段与风险分布."""
+    from app.models.business import GraduationProcess, TopicSelection
+    from app.models.user import StudentProfile, SysUser
+
+    sids = list(db.execute(
+        select(TopicSelection.student_id).where(
+            TopicSelection.teacher_id == ctx.teacher_id,
+            TopicSelection.status == "APPROVED",
+            TopicSelection.active_flag == 1,
+        )
+    ).scalars().all())
+    if not sids:
+        return {"student_count": 0, "stage_counts": {}, "risk_counts": {}, "at_risk": []}
+    procs = db.execute(
+        select(GraduationProcess).where(GraduationProcess.student_id.in_(sids))
+    ).scalars().all()
+    stage_counts: dict[str, int] = {}
+    risk_counts: dict[str, int] = {"NORMAL": 0, "WARNING": 0, "HIGH": 0}
+    risk_rows = []
+    for p in procs:
+        stage_counts[p.current_stage] = stage_counts.get(p.current_stage, 0) + 1
+        risk_counts[p.risk_level] = risk_counts.get(p.risk_level, 0) + 1
+        if p.risk_level in ("HIGH", "WARNING"):
+            risk_rows.append(p)
+    risk_rows.sort(key=lambda x: (0 if x.risk_level == "HIGH" else 1, x.progress_percent or 0))
+    top_ids = [p.student_id for p in risk_rows[:8]]
+    names = dict(db.execute(
+        select(StudentProfile.id, SysUser.real_name)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(StudentProfile.id.in_(top_ids))
+    ).all()) if top_ids else {}
+    return {
+        "student_count": len(sids),
+        "stage_counts": stage_counts,
+        "risk_counts": risk_counts,
+        "at_risk": [
+            {"student_name": names.get(p.student_id, f"学生#{p.student_id}"),
+             "stage": p.current_stage, "progress_percent": p.progress_percent,
+             "risk_level": p.risk_level, "risk_reason": p.risk_reason}
+            for p in risk_rows[:8]
+        ],
+    }
+
+
+def _get_teacher_pending_reviews(db: Session, ctx: AgentContext) -> dict:
+    """读取本教师待审核的选题/开题/中期/终期/毕业材料及待提交答辩评分数量."""
+    from sqlalchemy import func
+
+    from app.models.business import (
+        FinalDefense,
+        GraduationMaterial,
+        MidtermReport,
+        OpeningReport,
+        TopicSelection,
+    )
+    from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSession, ExaminerScore
+
+    tid = ctx.teacher_id
+    pending_sel = db.execute(select(func.count(TopicSelection.id)).where(
+        TopicSelection.teacher_id == tid, TopicSelection.status == "PENDING", TopicSelection.active_flag == 1
+    )).scalar() or 0
+    pending_opening = db.execute(select(func.count(OpeningReport.id)).where(
+        OpeningReport.teacher_id == tid, OpeningReport.status == "SUBMITTED"
+    )).scalar() or 0
+    pending_midterm = db.execute(select(func.count(MidtermReport.id)).where(
+        MidtermReport.teacher_id == tid, MidtermReport.status == "SUBMITTED"
+    )).scalar() or 0
+    pending_final = db.execute(select(func.count(FinalDefense.id)).where(
+        FinalDefense.teacher_id == tid, FinalDefense.status == "SUBMITTED"
+    )).scalar() or 0
+    pending_material = db.execute(select(func.count(GraduationMaterial.id)).where(
+        GraduationMaterial.teacher_id == tid, GraduationMaterial.status == "SUBMITTED"
+    )).scalar() or 0
+
+    scored_sub = select(ExaminerScore.id).where(
+        ExaminerScore.assignment_id == DefenseAssignment.id,
+        ExaminerScore.examiner_id == tid,
+        ExaminerScore.status == "SUBMITTED",
+    ).exists()
+    pending_scores = db.execute(
+        select(func.count(DefenseAssignment.id))
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .join(DefenseExaminer, DefenseExaminer.session_id == DefenseSession.id)
+        .where(
+            DefenseExaminer.teacher_id == tid,
+            DefenseSession.status.in_(("PUBLISHED", "IN_PROGRESS")),
+            ~scored_sub,
+        )
+    ).scalar() or 0
+    return {
+        "pending_selections": pending_sel,
+        "pending_opening": pending_opening,
+        "pending_midterm": pending_midterm,
+        "pending_final": pending_final,
+        "pending_materials": pending_material,
+        "pending_defense_scores": pending_scores,
+        "total_pending": pending_sel + pending_opening + pending_midterm + pending_final + pending_material + pending_scores,
+    }
+
+
+def _get_student_brief(db: Session, ctx: AgentContext, keyword: Any = None) -> dict:
+    """按姓名或学号查询本教师名下某位指导学生的进度与风险详情(严格校验归属)."""
+    from sqlalchemy import or_
+
+    from app.models.business import GraduationProcess, GraduationTopic, TopicSelection
+    from app.models.user import StudentProfile, SysUser
+
+    kw = str(keyword or "").strip()[:64]
+    if not kw:
+        raise AgentToolError("get_student_brief 缺少参数 keyword(学生姓名或学号)")
+    own_sids = select(TopicSelection.student_id).where(
+        TopicSelection.teacher_id == ctx.teacher_id,
+        TopicSelection.status == "APPROVED",
+        TopicSelection.active_flag == 1,
+    )
+    rows = db.execute(
+        select(StudentProfile, SysUser)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(
+            StudentProfile.id.in_(own_sids),
+            or_(SysUser.real_name.icontains(kw), StudentProfile.student_no.icontains(kw)),
+        ).limit(5)
+    ).all()
+    if not rows:
+        return {"matches": [], "note": f"在您指导的学生中未找到匹配「{kw}」的记录"}
+    out = []
+    for sp, u in rows:
+        proc = db.execute(
+            select(GraduationProcess).where(GraduationProcess.student_id == sp.id)
+            .order_by(GraduationProcess.id.desc()).limit(1)
+        ).scalars().first()
+        topic = db.get(GraduationTopic, proc.topic_id) if (proc and proc.topic_id) else None
+        out.append({
+            "student_name": u.real_name,
+            "student_no": sp.student_no,
+            "topic_title": topic.title if topic else None,
+            "stage": proc.current_stage if proc else "SELECTION",
+            "progress_percent": proc.progress_percent if proc else 0,
+            "risk_level": proc.risk_level if proc else "NORMAL",
+            "risk_reason": proc.risk_reason if proc else None,
+        })
+    return {"matches": out}
+
+
+def _get_teacher_defense_sessions(db: Session, ctx: AgentContext) -> dict:
+    """读取本教师作为评委参与的正式答辩场次."""
+    from sqlalchemy import func
+
+    from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSession
+
+    rows = db.execute(
+        select(DefenseSession, DefenseExaminer.examiner_role)
+        .join(DefenseExaminer, DefenseExaminer.session_id == DefenseSession.id)
+        .where(DefenseExaminer.teacher_id == ctx.teacher_id)
+        .order_by(DefenseSession.starts_at.desc())
+        .limit(8)
+    ).all()
+    out = []
+    for s, erole in rows:
+        seat_cnt = db.execute(
+            select(func.count(DefenseAssignment.id)).where(DefenseAssignment.session_id == s.id)
+        ).scalar() or 0
+        out.append({
+            "title": s.title,
+            "stage": s.stage,
+            "status": s.status,
+            "my_role": erole,
+            "starts_at": s.starts_at.isoformat(timespec="minutes") if s.starts_at else None,
+            "location": s.location,
+            "student_count": seat_cnt,
+        })
+    return {"sessions": out}
+
+
+# ---------- 管理员专属只读工具(全校治理 + RediSearch 诊断) ----------
+
+def _get_cohort_overview(db: Session, ctx: AgentContext) -> dict:
+    """读取当前学年全校毕设人数、选题率、各阶段分布与风险统计."""
+    from sqlalchemy import func
+
+    from app.models.business import GraduationCycle, GraduationProcess, TopicSelection
+    from app.models.user import StudentProfile, SysUser
+    from app.shared.cycle import academic_year_for
+
+    year = academic_year_for(db)
+    total_students = db.execute(
+        select(func.count(StudentProfile.id))
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(SysUser.deleted_at.is_(None), StudentProfile.deleted_at.is_(None))
+    ).scalar() or 0
+    year_cycles = select(GraduationCycle.id).where(GraduationCycle.academic_year == year)
+    selected = db.execute(
+        select(func.count(func.distinct(TopicSelection.student_id)))
+        .where(TopicSelection.cycle_id.in_(year_cycles), TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1)
+    ).scalar() or 0
+    stage_rows = db.execute(
+        select(GraduationProcess.current_stage, func.count(GraduationProcess.id))
+        .where(GraduationProcess.cycle_id.in_(year_cycles))
+        .group_by(GraduationProcess.current_stage)
+    ).all()
+    risk_rows = db.execute(
+        select(GraduationProcess.risk_level, func.count(GraduationProcess.id))
+        .where(GraduationProcess.cycle_id.in_(year_cycles), GraduationProcess.completed_at.is_(None))
+        .group_by(GraduationProcess.risk_level)
+    ).all()
+    completed = db.execute(
+        select(func.count(GraduationProcess.id))
+        .where(GraduationProcess.cycle_id.in_(year_cycles), GraduationProcess.completed_at.is_not(None))
+    ).scalar() or 0
+    return {
+        "academic_year": year,
+        "total_students": total_students,
+        "selected_students": selected,
+        "selection_rate_pct": round(selected / total_students * 100, 1) if total_students else 0.0,
+        "completed_students": completed,
+        "stage_counts": dict(stage_rows),
+        "active_risk_counts": dict(risk_rows),
+    }
+
+
+def _get_overdue_risk_students(db: Session, ctx: AgentContext, limit: Any = None) -> dict:
+    """读取当前学年严重滞后(HIGH)与进度滞后(WARNING)学生前 N 名."""
+    from sqlalchemy import case
+
+    from app.models.business import GraduationCycle, GraduationProcess
+    from app.models.user import StudentProfile, SysUser, TeacherProfile
+    from app.shared.cycle import academic_year_for
+
+    top_n = _clean_top_k(limit, default=10)
+    year = academic_year_for(db)
+    year_cycles = select(GraduationCycle.id).where(GraduationCycle.academic_year == year)
+    risk_order = case((GraduationProcess.risk_level == "HIGH", 0), else_=1)
+    procs = db.execute(
+        select(GraduationProcess)
+        .where(
+            GraduationProcess.cycle_id.in_(year_cycles),
+            GraduationProcess.completed_at.is_(None),
+            GraduationProcess.risk_level.in_(("HIGH", "WARNING")),
+        )
+        .order_by(risk_order, GraduationProcess.progress_percent, GraduationProcess.id)
+        .limit(top_n)
+    ).scalars().all()
+    sids = [p.student_id for p in procs]
+    tids = [p.teacher_id for p in procs if p.teacher_id]
+    stu_map = {
+        sp_id: (name, sno)
+        for sp_id, name, sno in db.execute(
+            select(StudentProfile.id, SysUser.real_name, StudentProfile.student_no)
+            .join(SysUser, SysUser.id == StudentProfile.user_id)
+            .where(StudentProfile.id.in_(sids))
+        ).all()
+    } if sids else {}
+    tea_map = dict(db.execute(
+        select(TeacherProfile.id, SysUser.real_name)
+        .join(SysUser, SysUser.id == TeacherProfile.user_id)
+        .where(TeacherProfile.id.in_(tids))
+    ).all()) if tids else {}
+    return {
+        "academic_year": year,
+        "items": [
+            {
+                "student_name": stu_map.get(p.student_id, ("学生", ""))[0],
+                "student_no": stu_map.get(p.student_id, ("", ""))[1],
+                "teacher_name": tea_map.get(p.teacher_id) if p.teacher_id else None,
+                "stage": p.current_stage,
+                "progress_percent": p.progress_percent,
+                "risk_level": p.risk_level,
+                "risk_reason": p.risk_reason,
+            }
+            for p in procs
+        ],
+    }
+
+
+def _get_defense_archive_overview(db: Session, ctx: AgentContext) -> dict:
+    """读取正式答辩排期、评委缺口、待评阅席位与归档完成情况."""
+    from sqlalchemy import func
+
+    from app.models.defense import (
+        ArchivePackage,
+        DefenseAssignment,
+        DefenseExaminer,
+        DefenseResult,
+        DefenseSession,
+        ExaminerScore,
+    )
+
+    active_sessions = db.execute(
+        select(func.count(DefenseSession.id)).where(
+            DefenseSession.status.in_(("DRAFT", "READY", "PUBLISHED", "IN_PROGRESS"))
+        )
+    ).scalar() or 0
+    no_examiner = db.execute(
+        select(func.count(DefenseSession.id)).where(
+            DefenseSession.status.in_(("DRAFT", "READY", "PUBLISHED", "IN_PROGRESS")),
+            ~DefenseSession.id.in_(select(DefenseExaminer.session_id)),
+        )
+    ).scalar() or 0
+    scored_exists = select(ExaminerScore.id).where(
+        ExaminerScore.assignment_id == DefenseAssignment.id,
+        ExaminerScore.status == "SUBMITTED",
+    ).exists()
+    pending_review = db.execute(
+        select(func.count(DefenseAssignment.id))
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .where(DefenseSession.status.in_(("PUBLISHED", "IN_PROGRESS")), ~scored_exists)
+    ).scalar() or 0
+    published_pass = db.execute(
+        select(func.count(DefenseResult.id)).where(
+            DefenseResult.stage == "FINAL", DefenseResult.status == "PUBLISHED", DefenseResult.decision == "PASS"
+        )
+    ).scalar() or 0
+    archive_counts = dict(db.execute(
+        select(ArchivePackage.status, func.count(ArchivePackage.id)).group_by(ArchivePackage.status)
+    ).all())
+    return {
+        "active_sessions": active_sessions,
+        "sessions_without_examiner": no_examiner,
+        "pending_review_seats": pending_review,
+        "published_final_pass": published_pass,
+        "archive_counts": archive_counts,
+    }
+
+
+def _get_vector_index_health(db: Session, ctx: AgentContext) -> dict:
+    """读取 PostgreSQL 文档索引状态、待补建向量作业与 RediSearch 索引实时指标."""
+    from sqlalchemy import func
+
+    from app.ai.vector.store import vector_store
+    from app.models.ai import AIDocument, AIDocumentChunk, VectorProjectionJob
+
+    doc_status = dict(db.execute(
+        select(AIDocument.index_status, func.count(AIDocument.id)).group_by(AIDocument.index_status)
+    ).all())
+    chunk_total = db.execute(select(func.count(AIDocumentChunk.id))).scalar() or 0
+    pending_jobs = db.execute(select(func.count(VectorProjectionJob.id))).scalar() or 0
+    return {
+        "database": "PostgreSQL",
+        "vector_search": vector_store.index_stats(),
+        "document_status_counts": doc_status,
+        "sql_chunk_total": chunk_total,
+        "pending_projection_jobs": pending_jobs,
+    }
+
+
 # ---------- 注册表 ----------
 
 @dataclass(frozen=True)
@@ -336,6 +862,123 @@ _register(AgentTool(
     parameters={"type": "object", "properties": {}, "required": []},
     func=_get_rubric,
 ))
+
+_register(AgentTool(
+    name="get_my_tasks",
+    description="读取本人当前学年的阶段任务、截止时间及服务端提交/逾期状态。",
+    parameters={"type": "object", "properties": {}, "required": []},
+    func=_get_my_tasks,
+))
+
+_register(AgentTool(
+    name="get_my_defense",
+    description="读取本人正式答辩场次安排、时间地点、席位状态与已发布的正式答辩结论。",
+    parameters={"type": "object", "properties": {}, "required": []},
+    func=_get_my_defense,
+))
+
+_register(AgentTool(
+    name="get_my_archive",
+    description="读取本人毕业成果归档前置条件(答辩通过+材料通过)与归档包状态。",
+    parameters={"type": "object", "properties": {}, "required": []},
+    func=_get_my_archive,
+))
+
+_register(AgentTool(
+    name="get_my_practice_summary",
+    description="读取本人近期 AI 模拟答辩练习得分、薄弱项与改进建议(仅供备考, 不计入正式成绩)。",
+    parameters={"type": "object", "properties": {}, "required": []},
+    func=_get_my_practice_summary,
+))
+
+_register(AgentTool(
+    name="get_announcements",
+    description="读取全校最新有效公告(最多 5 条), 用于了解答辩时间通知与重要制度更新。",
+    parameters={"type": "object", "properties": {}, "required": []},
+    func=_get_announcements,
+))
+
+TEACHER_TOOL_REGISTRY: dict[str, AgentTool] = {
+    tool.name: tool
+    for tool in (
+        TOOL_REGISTRY["search_regulations"],
+        AgentTool(
+            name="get_guided_students_overview",
+            description="读取本教师名下全部指导学生的阶段分布、风险人数及高风险名单。",
+            parameters={"type": "object", "properties": {}, "required": []},
+            func=_get_guided_students_overview,
+        ),
+        AgentTool(
+            name="get_teacher_pending_reviews",
+            description="读取本教师当前待审核的选题/开题/中期/终期/毕业材料及待提交正式答辩评分数。",
+            parameters={"type": "object", "properties": {}, "required": []},
+            func=_get_teacher_pending_reviews,
+        ),
+        AgentTool(
+            name="get_student_brief",
+            description="按姓名或学号查询本教师名下指定指导学生的题目、阶段与风险详情。",
+            parameters={
+                "type": "object",
+                "properties": {"keyword": {"type": "string", "description": "学生姓名或学号关键词"}},
+                "required": ["keyword"],
+            },
+            func=_get_student_brief,
+        ),
+        AgentTool(
+            name="get_teacher_defense_sessions",
+            description="读取本教师被指派为评委的正式答辩场次、时间地点与席位数。",
+            parameters={"type": "object", "properties": {}, "required": []},
+            func=_get_teacher_defense_sessions,
+        ),
+        TOOL_REGISTRY["get_announcements"],
+    )
+}
+
+ADMIN_TOOL_REGISTRY: dict[str, AgentTool] = {
+    tool.name: tool
+    for tool in (
+        TOOL_REGISTRY["search_regulations"],
+        AgentTool(
+            name="get_cohort_overview",
+            description="读取当前学年全校毕设人数、选题率、完成人数及各阶段/风险统计总览。",
+            parameters={"type": "object", "properties": {}, "required": []},
+            func=_get_cohort_overview,
+        ),
+        AgentTool(
+            name="get_overdue_risk_students",
+            description="读取当前学年严重滞后(HIGH)与进度滞后(WARNING)学生名单及指导教师。",
+            parameters={
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K, "description": "返回条数, 默认 10"}},
+                "required": [],
+            },
+            func=_get_overdue_risk_students,
+        ),
+        AgentTool(
+            name="get_defense_archive_overview",
+            description="读取全校答辩场次、缺评委场次、待评阅席位、终期通过数与归档包统计。",
+            parameters={"type": "object", "properties": {}, "required": []},
+            func=_get_defense_archive_overview,
+        ),
+        AgentTool(
+            name="get_vector_index_health",
+            description="读取 PostgreSQL 文档索引状态、待补建向量队列与 RediSearch 索引实时指标。",
+            parameters={"type": "object", "properties": {}, "required": []},
+            func=_get_vector_index_health,
+        ),
+        TOOL_REGISTRY["get_announcements"],
+    )
+}
+
+
+def toolbox_for_role(role: str) -> "AgentToolbox":
+    """按登录角色返回严格隔离的只读工具箱."""
+    clean = str(role or "STUDENT").upper()
+    if clean == "TEACHER":
+        return AgentToolbox(TEACHER_TOOL_REGISTRY)
+    if clean == "ADMIN":
+        return AgentToolbox(ADMIN_TOOL_REGISTRY)
+    return AgentToolbox(TOOL_REGISTRY)
 
 
 class AgentToolbox:

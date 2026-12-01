@@ -420,10 +420,12 @@ class RAGService:
         import time as _time
 
         from app.ai.agent.loop import AgentRunner
+        from app.ai.agent.super_agent import route_query
         from app.ai.agent.tools import AgentContext, AgentToolbox
         from app.ai.agent.trace import agent_trace
         from app.core.config import settings
 
+        route = route_query(query, "STUDENT")
         started = datetime.now()
         wall = _time.monotonic()
         model_name = "unknown"
@@ -459,6 +461,11 @@ class RAGService:
             yield {"event": "meta", "data": {
                 "provider": model_name,
                 "agent": True,
+                "super_agent": True,
+                "role": "STUDENT",
+                "specialist": route.primary,
+                "specialist_label": route.primary_label,
+                "collaborators": route.collaborators,
                 "tools": [item["name"] for item in toolbox.describe()],
                 "tool_details": toolbox.describe(),
                 "sources": [],
@@ -469,7 +476,8 @@ class RAGService:
                 raise RuntimeError(failure or "Agent 上下文不可用")
 
             runner = AgentRunner(self.db, ctx, toolbox=toolbox, llm=llm,
-                                 stream_deltas=not citation_check)
+                                 stream_deltas=not citation_check,
+                                 specialist_note=route.specialist_note)
             for event in runner.run(query, history):
                 name = event["event"]
                 if name == "answer_text":
@@ -554,7 +562,8 @@ class RAGService:
                 agent_trace.record(query=query, student_id=student_id, steps=steps,
                                    elapsed_ms=elapsed_ms, tool_calls=tool_calls,
                                    status=status, degraded=degraded,
-                                   forced=forced or "", sources=source_count)
+                                   forced=forced or "", sources=source_count,
+                                   role="STUDENT", specialist=route.primary, user_id=user_id)
             except Exception:  # noqa: BLE001 — 轨迹记录失败不影响回答
                 logger.exception("agent trace 记录失败")
 
