@@ -9,6 +9,7 @@ services:
     image: postgres:16
     container_name: gs-postgres
     restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_DB: graduation_system
       POSTGRES_USER: graduation
@@ -69,7 +70,10 @@ services:
   worker-index: &worker
     build: ./backend
     restart: unless-stopped
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "3"
     volumes:
       - gs-uploads:/data/uploads
     depends_on:
@@ -105,7 +109,8 @@ services:
     ports:
       - "${APP_PORT:-8080}:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   gs-postgres-data:

@@ -385,3 +385,9 @@ def invalidate_ai_config() -> None:
         reset_reranker_cache()
     except Exception as exc:  # noqa: BLE001
         logger.warning("重置精排工厂失败: %s: %s", type(exc).__name__, exc)
+    try:
+        from app.ai.health import invalidate_health_cache
+
+        invalidate_health_cache()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("重置 AI 探测缓存失败: %s: %s", type(exc).__name__, exc)

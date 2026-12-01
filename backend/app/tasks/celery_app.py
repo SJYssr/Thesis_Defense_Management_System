@@ -9,6 +9,7 @@ logger = logging.getLogger("app.tasks")
 try:
     from celery import Celery
     from celery.schedules import crontab
+    from celery.signals import worker_process_init
     from kombu import Queue
     from kombu.utils.url import as_url
 
@@ -63,6 +64,23 @@ try:
             "schedule": crontab(hour=2, minute=30),
         },
     }
+
+    @worker_process_init.connect
+    def _reset_forked_pools(**_kwargs):
+        """prefork 子进程启动后重置父进程继承的数据库与 Redis 连接池, 避免跨进程套接字串流."""
+        try:
+            from app.db.session import engine
+
+            engine.dispose()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worker_process_init 重置数据库池失败: %s", exc)
+        try:
+            from app.db.redis import redis_client
+
+            redis_client.connection_pool.disconnect()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worker_process_init 重置 Redis 池失败: %s", exc)
+
     CELERY_AVAILABLE = True
 except Exception:  # celery 未安装或 Redis 不可用
     celery_app = None

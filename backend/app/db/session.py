@@ -8,8 +8,8 @@ engine = create_engine(
     settings.sqlalchemy_database_uri,
     pool_pre_ping=True,
     pool_recycle=3600,
-    pool_size=10,
-    max_overflow=20,
+    pool_size=settings.db_pool_size,
+    max_overflow=settings.db_max_overflow,
     echo=False,
 )
 
