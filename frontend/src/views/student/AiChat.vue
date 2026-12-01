@@ -3,7 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
 import { SESSION_EXPIRED_MESSAGE, authorizedFetch } from '@/api/sse'
-import { healthApi } from '@/api/common'
+import { aiApi, healthApi } from '@/api/common'
+import { useUserStore } from '@/stores/user'
 import {
   aiAvailabilityNotice,
   citationLine,
@@ -12,7 +13,14 @@ import {
   truncate,
   type AiNotice,
 } from '@/utils/aiService'
-import type { AiChatStep, AiCitationSource, AiCitationsPayload, AiChatDonePayload, AiHealthSnapshot } from '@/types/api'
+import type {
+  AiChatStep,
+  AiCitationSource,
+  AiCitationsPayload,
+  AiChatDonePayload,
+  AiHealthSnapshot,
+  SuperAgentCapabilities,
+} from '@/types/api'
 
 interface Message {
   role: 'user' | 'assistant'
@@ -20,6 +28,8 @@ interface Message {
   /** 旧单轮路径: meta 事件里的 chunk 引用(保持原样显示, 不与 citations 重复) */
   sources?: AiCitationSource[]
   streaming?: boolean
+  /** Super-Agent 路由出的主专家标签 */
+  specialistLabel?: string
   /** Agent 多步路径: step 事件按到达顺序累积; 为空表示后端走了单轮, 不渲染思考区块 */
   steps: AiChatStep[]
   /** citations 事件; checked=false 表示核验没跑, 此时不显示重写/移除提示 */
@@ -30,6 +40,19 @@ interface Message {
   openSteps: string[]
 }
 
+const userStore = useUserStore()
+const isStudent = computed(() => userStore.role === 'STUDENT')
+const pageTitle = computed(() => {
+  if (userStore.role === 'ADMIN') return '教务 Super-Agent 运维助手'
+  if (userStore.role === 'TEACHER') return '教师 Super-Agent 指导助手'
+  return 'Super-Agent 知识问答'
+})
+const pageSubtitle = computed(() => {
+  if (userStore.role === 'ADMIN') return 'PostgreSQL 实时态势 + RediSearch 向量检索 + 教务只读工具'
+  if (userStore.role === 'TEACHER') return '严格隔离至本人指导学生与评委场次，辅助审核与风险排查'
+  return 'Super-Agent 专家路由 + Agent-RAG 混合检索，溯源引用拒绝幻觉'
+})
+
 const messages = ref<Message[]>([])
 const input = ref('')
 const sending = ref(false)
@@ -37,8 +60,22 @@ const listRef = ref<HTMLElement>()
 /** 多步检索开关: 默认开启, 关闭时请求体 agent=false 走单轮老路径 */
 const agentEnabled = ref(true)
 const aiNotice = ref<AiNotice | null>(null)
+const capabilities = ref<SuperAgentCapabilities | null>(null)
 
 const hasMessages = computed(() => messages.value.length > 0)
+const vectorModeTag = computed(() => {
+  const ve = capabilities.value?.vector_engine
+  if (!ve) return null
+  if (ve.mode === 'redis' && ve.ready) {
+    return { type: 'success' as const, text: `RediSearch HNSW (${ve.num_docs} 片段)` }
+  }
+  return { type: 'warning' as const, text: 'PostgreSQL 向量回退' }
+})
+const quickPrompts = computed(() => {
+  const list = capabilities.value?.quick_prompts
+  if (list && list.length) return list
+  return suggestions.map((q) => ({ label: q, query: q }))
+})
 
 function emptyAssistant(): Message {
   return {
@@ -69,9 +106,9 @@ function stepMetaText(step: AiChatStep): string {
   return parts.join(' · ')
 }
 
-/** observe 步额外展示观察结果前 200 字 */
+/** observe/route 步额外展示观察结果或路由依据前 200 字 */
 function observationOf(step: AiChatStep): string {
-  if (step.kind !== 'observe') return ''
+  if (step.kind !== 'observe' && step.kind !== 'route') return ''
   return truncate(step.observation, 200)
 }
 
@@ -103,13 +140,20 @@ async function send() {
 
   try {
     // 流式接口走不了 axios 拦截器，用 authorizedFetch 复用同一套 token 过期/401 恢复策略
-    const resp = await authorizedFetch('/api/v1/ai/chat/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      // agent 为可选字段: true 让后端走多步(规划-查询-观察-作答), false 走原单轮
-      body: JSON.stringify({ query: q, history, agent: agentEnabled.value }),
-    })
+    const resp = isStudent.value
+      ? await authorizedFetch('/api/v1/ai/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          // agent 为可选字段: true 让后端走多步(规划-查询-观察-作答), false 走原单轮
+          body: JSON.stringify({ query: q, history, agent: agentEnabled.value }),
+        })
+      : await authorizedFetch('/api/v1/ai/super-agent/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({ query: q, history }),
+        })
     if (!resp.ok || !resp.body) {
       const errBody = await resp.json().catch(() => null)
       const msg = (errBody && typeof errBody.message === 'string' && errBody.message) || `HTTP ${resp.status}`
@@ -174,6 +218,9 @@ function handleEvent(msg: Message, eventType: string, data: any) {
       // 旧路径把 chunk 引用放在 meta.sources; 新路径 step/citations 另有来源
       const list = Array.isArray(data?.sources) ? data.sources : []
       msg.sources = list
+      if (typeof data?.specialist_label === 'string' && data.specialist_label) {
+        msg.specialistLabel = data.specialist_label
+      }
       return
     }
     case 'step': {
@@ -243,12 +290,17 @@ function verificationVisible(m: Message): boolean {
 }
 
 onMounted(async () => {
-  try {
-    const snapshot = (await healthApi.ai()) as unknown as AiHealthSnapshot
-    aiNotice.value = aiAvailabilityNotice(snapshot)
-  } catch {
-    // 探针不可用时不打扰问答: 真正的不可用会由 /ai/chat/stream 的错误事件体现
+  const [healthRes, capRes] = await Promise.allSettled([
+    healthApi.ai(),
+    aiApi.superAgentCapabilities(),
+  ])
+  if (healthRes.status === 'fulfilled') {
+    aiNotice.value = aiAvailabilityNotice(healthRes.value as unknown as AiHealthSnapshot)
+  } else {
     aiNotice.value = null
+  }
+  if (capRes.status === 'fulfilled') {
+    capabilities.value = capRes.value?.data ?? null
   }
 })
 
@@ -266,10 +318,26 @@ const suggestions = [
 <template>
   <div class="page-card" style="height: calc(100vh - 120px); display: flex; flex-direction: column">
     <div class="page-header">
-      <h3 class="page-title">AI 知识问答</h3>
+      <div class="header-left">
+        <h3 class="page-title">{{ pageTitle }}</h3>
+        <div v-if="capabilities" class="arch-badges">
+          <el-tag size="small" effect="plain" type="primary">{{ capabilities.architecture.orchestration }}</el-tag>
+          <el-tag v-if="vectorModeTag" size="small" effect="light" :type="vectorModeTag.type">
+            {{ vectorModeTag.text }}
+          </el-tag>
+          <el-tooltip
+            :content="capabilities.tools.map((t) => t.name).join('、')"
+            placement="bottom"
+          >
+            <el-tag size="small" effect="plain" type="info">
+              已授权只读工具 {{ capabilities.tools.length }} 项
+            </el-tag>
+          </el-tooltip>
+        </div>
+      </div>
       <div class="header-right">
-        <span class="header-hint">基于 RAG: 检索您的论文与材料后回答, 拒绝幻觉</span>
-        <el-tooltip content="关闭后只做单轮检索作答, 不展示规划与工具调用过程" placement="top">
+        <span class="header-hint">{{ pageSubtitle }}</span>
+        <el-tooltip v-if="isStudent" content="关闭后只做单轮检索作答, 不展示规划与工具调用过程" placement="top">
           <span class="agent-switch">
             <el-switch v-model="agentEnabled" size="small" :disabled="sending" />
             <span class="agent-switch-label">多步检索</span>
@@ -288,9 +356,16 @@ const suggestions = [
     />
 
     <div ref="listRef" class="chat-list">
-      <el-empty v-if="!hasMessages" description="向 AI 提问您的毕业设计相关问题" :image-size="90">
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center">
-          <el-button v-for="s in suggestions" :key="s" size="small" @click="input = s">{{ s }}</el-button>
+      <el-empty v-if="!hasMessages" :description="pageSubtitle" :image-size="90">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 720px">
+          <el-button
+            v-for="item in quickPrompts"
+            :key="item.label"
+            size="small"
+            @click="input = item.query"
+          >
+            {{ item.label }}
+          </el-button>
         </div>
       </el-empty>
 
@@ -298,6 +373,9 @@ const suggestions = [
         <div class="bubble">
           <template v-if="m.role === 'user'">{{ m.content }}</template>
           <template v-else>
+            <div v-if="m.specialistLabel" class="specialist-bar">
+              <el-tag size="small" type="primary" effect="light">{{ m.specialistLabel }}</el-tag>
+            </div>
             <!-- 思考过程: 只有真的收到 step 事件才渲染, 单轮路径不出现空区块; 默认折叠 -->
             <el-collapse v-if="m.steps.length" v-model="m.openSteps" class="step-collapse">
               <el-collapse-item name="steps">
@@ -366,6 +444,7 @@ const suggestions = [
     <div class="input-bar">
       <el-input v-model="input" :disabled="sending" placeholder="输入问题, Enter 发送" size="large"
                 @keyup.enter="send" />
+      <el-button v-if="sending" type="danger" plain size="large" @click="stopStream">停止</el-button>
       <el-button type="primary" size="large" :loading="sending" @click="send">发送</el-button>
     </div>
   </div>
@@ -377,6 +456,24 @@ const suggestions = [
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.arch-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.specialist-bar {
+  margin-bottom: 6px;
 }
 
 .header-right {

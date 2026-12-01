@@ -1,6 +1,6 @@
 import type { AxiosRequestConfig } from 'axios'
 import request from './request'
-import { clampPageSize, type AiDocument, type AiDocumentType, type ApiEnvelope, type PageResult, type PracticeAdvance, type PracticeMaterialKind, type PracticeReport, type PracticeSessionDetail, type PracticeSpeechCapabilities, type PracticeStart, type UploadPolicy, type UploadResult } from '@/types/api'
+import { clampPageSize, type AiDocument, type AiDocumentType, type ApiEnvelope, type PageResult, type PracticeAdvance, type PracticeMaterialKind, type PracticeReport, type PracticeSessionDetail, type PracticeSpeechCapabilities, type PracticeStart, type SuperAgentCapabilities, type UploadPolicy, type UploadResult } from '@/types/api'
 
 // The live room handles failures through its own accessible audio/video controls.
 function oralRequest(signal?: AbortSignal, retryOralRateLimit = true): AxiosRequestConfig & { _silent: boolean; _retryOralRateLimit: boolean } {
@@ -17,6 +17,8 @@ export const aiApi = {
       params: { page: Math.max(1, Math.floor(page) || 1), size: clampPageSize(size) },
     }),
   ragConfig: () => request.get('/ai/rag/config'),
+  superAgentCapabilities: () =>
+    request.get<unknown, ApiEnvelope<SuperAgentCapabilities>>('/ai/super-agent/capabilities'),
   indexDocument: (id: number) => request.post(`/ai/documents/${id}/index`),
   documentStatus: (id: number) => request.get(`/ai/documents/${id}/status`),
   indexReports: () => request.post<unknown, ApiEnvelope<{ indexed: number; failed_document_ids: number[]; partial_document_ids?: number[]; queued_document_ids?: number[] }>>('/ai/documents/index-reports'),

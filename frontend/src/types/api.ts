@@ -298,13 +298,42 @@ export interface ArchiveSubmitPayload {
  */
 export interface AiChatStep {
   index: number
-  /** plan=规划 / tool=调用工具 / observe=观察结果 / answer=作答 / forced=强制收束 */
-  kind: 'plan' | 'tool' | 'observe' | 'answer' | 'forced' | string
+  /** route=专家路由 / plan=规划 / tool=调用工具 / observe=观察结果 / answer=作答 / forced=强制收束 */
+  kind: 'route' | 'plan' | 'tool' | 'observe' | 'answer' | 'forced' | string
   thought: string
   tool: string | null
   args: Record<string, unknown> | null
   observation: string | null
   elapsed_ms: number
+  specialist?: string | null
+  specialist_label?: string | null
+}
+
+/** GET /ai/super-agent/capabilities 响应载荷 */
+export interface SuperAgentSpecialist {
+  id: string
+  label: string
+  description: string
+}
+
+export interface SuperAgentCapabilities {
+  role: string
+  architecture: {
+    storage: string
+    orchestration: string
+    retrieval: string
+  }
+  specialists: SuperAgentSpecialist[]
+  tools: { name: string; description: string }[]
+  vector_engine: {
+    mode: string
+    index_name?: string
+    ready: boolean
+    num_docs: number
+    indexing?: boolean
+  }
+  quick_prompts: { label: string; query: string }[]
+  max_steps: number
 }
 
 /** citations 事件的单条来源 */

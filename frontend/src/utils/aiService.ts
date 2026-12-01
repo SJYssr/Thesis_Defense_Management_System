@@ -41,6 +41,7 @@ export type TagType = 'success' | 'warning' | 'info' | 'danger' | 'primary'
 
 /** step.kind 徽标: 文案与配色集中在这里, 页面只负责渲染 */
 export const STEP_KIND_META: Record<string, { label: string; type: TagType }> = {
+  route: { label: '路由', type: 'primary' },
   plan: { label: '规划', type: 'info' },
   tool: { label: '查询', type: 'primary' },
   observe: { label: '观察', type: 'info' },
