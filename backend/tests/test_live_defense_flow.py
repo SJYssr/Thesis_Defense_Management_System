@@ -209,6 +209,8 @@ class LiveDefenseApiTest(unittest.TestCase):
         return response.json()["data"]
 
     def test_end_to_end_scoring_is_deferred_with_retry_isolation(self):
+        self.enterContext(patch("app.tasks.practice_reports.CELERY_ENABLED", True))
+        notify = self.enterContext(patch("app.tasks.practice_reports.process_due_task.apply_async"))
         with patch("app.ai.defense.service.LLMFactory.get", return_value=MockLLM()):
             key = uuid4()
             start = self._start(key)
@@ -239,6 +241,7 @@ class LiveDefenseApiTest(unittest.TestCase):
             self.assertFalse(fourth["is_follow_up"])
             self.assertTrue(advance(4, "按进度分配不同角色")["finished"])
             self.assertTrue(advance(4, "按进度分配不同角色")["finished"])
+        notify.assert_called_once_with(args=(session,), retry=False, ignore_result=True)
         report = self.client.get(path + "/report")
         self.assertEqual(report.json()["data"]["report_status"], "pending")
         with self.factory() as db:
@@ -254,9 +257,12 @@ class LiveDefenseApiTest(unittest.TestCase):
 
         with patch.object(RAGService, "retrieve_practice", side_effect=AssertionError("must grade pinned facts")) as retrieval, \
                 patch("app.ai.defense.service.LLMFactory.get", return_value=MockLLM()):
-            for _ in range(5):
-                self.assertTrue(process_one(self.factory))
-            self.assertFalse(process_one(self.factory))
+            for step in range(5):
+                self.assertEqual(step + 1, notify.call_count)
+                session_id, = notify.call_args_list[step].kwargs["args"]
+                self.assertTrue(process_one(self.factory, session_id=session_id))
+            self.assertEqual(5, notify.call_count)  # Four scores and one summary, no trailing message.
+            self.assertFalse(process_one(self.factory, session_id=session))
         retrieval.assert_not_called()
         final = self.client.get(path + "/report").json()["data"]
         self.assertEqual(final["report_status"], "ready")
@@ -265,6 +271,20 @@ class LiveDefenseApiTest(unittest.TestCase):
         self.assertTrue(all(t["assessment"] and t["total_score"] is not None for t in final["turns"]))
         main = [t["total_score"] for t in final["turns"] if not t["is_follow_up"]]
         self.assertEqual(final["overall_score"], round(sum(main) / len(main)))
+
+    def test_retry_notifies_only_after_failed_report_becomes_pending(self):
+        with self.factory.begin() as db:
+            db.add(AIDefenseSession(id=17, student_id=self.owner, status="FINISHED", live_request_id="retry",
+                                    report_status="failed", report_attempts=3))
+        with patch("app.tasks.practice_reports.CELERY_ENABLED", True), \
+                patch("app.tasks.practice_reports.process_due_task.apply_async", side_effect=ConnectionError) as publish:
+            for _ in range(2):
+                response = self.client.post("/ai/defense/sessions/17/report/retry")
+                self.assertEqual(response.json()["data"]["report_status"], "pending")
+            publish.assert_called_once()
+        with self.factory() as db:
+            row = db.get(AIDefenseSession, 17)
+            self.assertEqual(("pending", 0, None), (row.report_status, row.report_attempts, row.report_lease_until))
 
     def test_stale_report_token_cannot_publish(self):
         with patch("app.ai.defense.dialogue.LLMFactory.get", return_value=MockLLM()):

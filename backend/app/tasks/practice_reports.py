@@ -13,7 +13,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.ai import AIDefenseSession, AIDefenseTurn
-from app.tasks.celery_app import celery_app
+from app.tasks.celery_app import CELERY_ENABLED, celery_app
 
 logger = logging.getLogger("app.tasks.practice_reports")
 TASK_NAME = "app.tasks.practice_reports.process_one"
@@ -74,6 +74,16 @@ def _release(db: Session, session_id: int, token: str, now: datetime, *, failed:
     db.commit()
 
 
+def notify_pending_report(session_id: int) -> None:
+    """Wake a worker after commit. The pending row survives a failed publication."""
+    if not CELERY_ENABLED or process_due_task is None:
+        return
+    try:
+        process_due_task.apply_async(args=(session_id,), retry=False, ignore_result=True)
+    except Exception as exc:
+        logger.warning("答辩报告通知未投递，等待定时补发 session_id=%s error=%s", session_id, type(exc).__name__)
+
+
 def process_one(session_factory: Callable[[], Session], clock: Callable[[], datetime] = datetime.now,
                 *, session_id: int | None = None) -> bool:
     from app.ai.defense.service import DefenseService
@@ -91,15 +101,18 @@ def process_one(session_factory: Callable[[], Session], clock: Callable[[], date
             db.rollback()
             service = DefenseService(db)
             if turn_id is not None:
-                service.score_live_turn(session_id, token, turn_id)
+                scored = service.score_live_turn(session_id, token, turn_id)
+                if scored:
+                    # The score and release of this exact claim committed atomically.
+                    notify_pending_report(session_id)
+                else:
+                    _release(db, session_id, token, clock(), failed=False)
             else:
                 service.build_live_report(session_id, token)
         except Exception as exc:  # Failed or uncommitted work is retried, without disclosing student content.
             logger.warning("模拟答辩后台报告失败 session_id=%s turn_id=%s error=%s",
                            session_id, turn_id, type(exc).__name__)
             _release(db, session_id, token, clock(), failed=True)
-        else:
-            _release(db, session_id, token, clock(), failed=False)
         return True
 
 
