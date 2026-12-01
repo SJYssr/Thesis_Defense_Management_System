@@ -96,7 +96,7 @@ class PracticeReportJobsTest(unittest.TestCase):
         with self.session() as db:
             _, new = claim_one(db, self.now)
             self.assertNotEqual(old, new)
-            _release(db, 1, old, self.now, failed=True)
+            _release(db, 1, old, self.now, failed=False)
         self.assertEqual(new, self._field("report_claim"))
         self.assertEqual(2, self._field("report_attempts"))
 
@@ -116,7 +116,8 @@ class PracticeReportJobsTest(unittest.TestCase):
         def now():
             return self.now
 
-        with patch("app.ai.defense.service.DefenseService") as factory:
+        with patch("app.ai.defense.service.DefenseService") as factory, \
+                patch("app.tasks.practice_reports.notify_pending_report") as notify:
             factory.return_value.build_live_report.side_effect = RuntimeError("provider down")
             for delay in (15, 30, None):
                 self.assertTrue(process_one(self.session, now))
@@ -125,6 +126,7 @@ class PracticeReportJobsTest(unittest.TestCase):
                     self.assertEqual(self.now + timedelta(seconds=delay), self._field("report_lease_until"))
                     self.now += timedelta(seconds=delay)
             self.assertEqual(3, factory.return_value.build_live_report.call_count)
+            notify.assert_not_called()
         self.assertEqual("failed", self._field("report_status"))
         self.assertIsNone(self._field("report_lease_until"))
 

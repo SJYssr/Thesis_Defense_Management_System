@@ -5,6 +5,7 @@
 import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated
 
@@ -429,7 +430,8 @@ class DefenseService:
             raise BusinessException("该轮已结束，请继续当前问题", 40900)
         return turn
 
-    def advance_live(self, student_id: int, session_id: int, turn_no: int, answer: str) -> dict:
+    def advance_live(self, student_id: int, session_id: int, turn_no: int, answer: str, *,
+                     on_report_pending: Callable[[int], None] | None = None) -> dict:
         session = self._own_session(student_id, session_id)
         turn = self._live_answer(session, turn_no, answer)
         if turn is None:
@@ -470,6 +472,8 @@ class DefenseService:
             self.db.flush()
         result = self._live_current(session)
         self.db.commit()
+        if turn is not None and result["finished"] and on_report_pending:
+            on_report_pending(session_id)
         return result
 
     def start_session(self, student_id: int, session_id: int) -> dict:
@@ -628,20 +632,22 @@ class DefenseService:
             raise BusinessException("当前评分任务的租约已失效", 40900)
         return session
 
-    def score_live_turn(self, session_id: int, claim: str, turn_id: int) -> None:
+    def score_live_turn(self, session_id: int, claim: str, turn_id: int) -> bool:
+        """Return true after the new score and lease release have committed together."""
         session = self._claimed(session_id, claim)
         turn = self.db.scalar(select(AIDefenseTurn).where(AIDefenseTurn.id == turn_id,
             AIDefenseTurn.session_id == session_id, AIDefenseTurn.student_answer.is_not(None)))
         if turn is None:
             raise ResourceNotFoundException("评分轮次不存在")
         if turn.total_score is not None:
-            return
+            return False
         user_id = self.db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == session.student_id))
-        self._grade(session, turn, turn.student_answer, user_id, claim=claim)
+        scored = self._grade(session, turn, turn.student_answer, user_id, claim=claim)
         self.db.commit()
+        return scored
 
     def _grade(self, session: AIDefenseSession, turn: AIDefenseTurn, answer: str, user_id: int | None,
-               *, claim: str | None = None) -> None:
+               *, claim: str | None = None) -> bool:
         student_id, session_id, turn_id = session.student_id, session.id, turn.id
         deferred = claim is not None
         pinned = _stored_sources(turn.reference_chunks)
@@ -735,7 +741,7 @@ class DefenseService:
             claimed_session = self._claimed(session_id, claim, lock=True)
             turn = self.db.get(AIDefenseTurn, turn_id, populate_existing=True)
             if turn.total_score is not None:
-                return
+                return False
             claimed_session.report_attempts = 0
             claimed_session.report_claim = claimed_session.report_lease_until = None
         turn.student_answer = answer
@@ -753,6 +759,7 @@ class DefenseService:
         self.db.add(AIUsageLog(user_id=user_id, scene="DEFENSE_QA", model=llm.name,
                                input_tokens=len(prompt), output_tokens=len(raw),
                                latency_ms=int((datetime.now() - started).total_seconds() * 1000)))
+        return True
 
     def next_question(self, student_id: int, session_id: int) -> dict:
         session = self._own_session(student_id, session_id, lock=True)
@@ -859,16 +866,21 @@ class DefenseService:
             data["dimension_scores"] = fallback["dimension_scores"]
         return data
 
-    def retry_live_report(self, student_id: int, session_id: int) -> dict:
+    def retry_live_report(self, student_id: int, session_id: int, *,
+                          on_report_pending: Callable[[int], None] | None = None) -> dict:
         session = self._own_session(student_id, session_id, lock=True)
         if session.status != "FINISHED" or session.report_status is None:
             raise BusinessException("没有可以重试的实时答辩报告", 40900)
-        if session.report_status == "failed":
+        retry = session.report_status == "failed"
+        if retry:
             session.report_status = "pending"
             session.report_attempts = 0
             session.report_claim = session.report_lease_until = None
+        result = {"session_id": session_id, "report_status": session.report_status}
         self.db.commit()
-        return {"session_id": session_id, "report_status": session.report_status}
+        if retry and on_report_pending:
+            on_report_pending(session_id)
+        return result
 
     def get_report(self, student_id: int, session_id: int) -> dict:
         session = self._own_session(student_id, session_id)

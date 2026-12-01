@@ -2,9 +2,10 @@
 import asyncio
 import json
 import logging
+from functools import partial
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -41,6 +42,7 @@ from app.shared.upload_policy import (
     ensure_daily_quota,
     max_upload_size_mb,
 )
+from app.tasks.practice_reports import notify_pending_report
 
 logger = logging.getLogger("app.ai.router")
 
@@ -349,10 +351,12 @@ def start_live(body: LiveStart, user: CurrentUser = Depends(require_student), db
 
 
 @defense.post("/sessions/{session_id}/live/advance")
-def advance_live(session_id: int, body: LiveAnswer, user: CurrentUser = Depends(require_student),
+def advance_live(session_id: int, body: LiveAnswer, background: BackgroundTasks, user: CurrentUser = Depends(require_student),
                  db: Session = Depends(get_db)):
     _check_ai_rate(user, db, bucket="live-advance")
-    return ResponseUtil.success(DefenseService(db).advance_live(user.profile_id, session_id, body.turn_no, body.answer))
+    result = DefenseService(db).advance_live(user.profile_id, session_id, body.turn_no, body.answer,
+                                             on_report_pending=partial(background.add_task, notify_pending_report))
+    return ResponseUtil.success(result)
 
 
 class PracticeObservations(BaseModel):
@@ -482,9 +486,12 @@ def get_report(session_id: int, user: CurrentUser = Depends(require_student), db
 
 
 @defense.post("/sessions/{session_id}/report/retry")
-def retry_live_report(session_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+def retry_live_report(session_id: int, background: BackgroundTasks, user: CurrentUser = Depends(require_student),
+                      db: Session = Depends(get_db)):
     _check_ai_rate(user, db, bucket="live-report")
-    return ResponseUtil.success(DefenseService(db).retry_live_report(user.profile_id, session_id))
+    result = DefenseService(db).retry_live_report(user.profile_id, session_id,
+                                                  on_report_pending=partial(background.add_task, notify_pending_report))
+    return ResponseUtil.success(result)
 
 
 # ---------- PPT 大纲 ----------
