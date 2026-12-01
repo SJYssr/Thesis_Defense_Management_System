@@ -27,7 +27,7 @@ services:
     container_name: gs-redis
     restart: unless-stopped
     volumes:
-      - gs-redis-data:/data
+      - gs-pg-redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -100,5 +100,5 @@ services:
 
 volumes:
   gs-postgres-data:
-  gs-redis-data:
+  gs-pg-redis-data:
   gs-uploads:

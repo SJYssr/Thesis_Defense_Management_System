@@ -30,7 +30,7 @@ services:
     ports:
       - "6380:6379"
     volumes:
-      - graduation-redis-data:/data
+      - graduation-pg-redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -39,4 +39,4 @@ services:
 
 volumes:
   graduation-postgres-data:
-  graduation-redis-data:
+  graduation-pg-redis-data:
