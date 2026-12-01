@@ -77,6 +77,9 @@ def migrate(old_url, new_url):
         dst_engine = create_engine(new_url, hide_parameters=True)
         stack.callback(dst_engine.dispose)
         src = stack.enter_context(src_engine.connect())
+        if not src.dialect.is_mariadb and src.dialect.server_version_info >= (8, 0):
+            # MySQL 8 caches INFORMATION_SCHEMA.TABLES counters for up to a day.
+            src.exec_driver_sql("SET SESSION information_schema_stats_expiry = 0")
         src.exec_driver_sql("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
         dst = stack.enter_context(dst_engine.begin())
         src_rev, source_meta = schema_tables(src)
