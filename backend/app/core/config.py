@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     # BM25(真倒排打分, 替代原"拉 3000 行到 Python 算二元组重叠")
     bm25_enabled: bool = True
     bm25_top_k: int = 20
-    bm25_cache_size: int = 8
+    bm25_cache_size: int = 64
 
     # Agent RAG(多步规划/自检/引用核验), 上限必须硬约束避免失控轮次
     agent_enabled: bool = True

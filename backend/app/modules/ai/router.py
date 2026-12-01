@@ -215,7 +215,7 @@ def rag_query(body: RAGQueryRequest, user: CurrentUser = Depends(require_student
 
 class ChatRequest(BaseModel):
     query: str = Field(min_length=2, max_length=2000)
-    history: list[dict] | None = Field(default=None, description='[{"role":"user","content":"..."}]')
+    history: list[dict] | None = Field(default=None, max_length=20, description='[{"role":"user","content":"..."}]')
     # None = 跟随系统配置 agent_enabled; True/False 显式覆盖(灰度/排障用)
     agent: bool | None = Field(default=None, description="是否使用多步 Agent 问答")
 

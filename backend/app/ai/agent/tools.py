@@ -151,13 +151,13 @@ def _get_my_progress(db: Session, ctx: AgentContext) -> dict:
 
 def _get_my_topic(db: Session, ctx: AgentContext) -> dict:
     from app.models.business import GraduationTopic, TopicSelection
+    from app.shared.cycle import get_active_cycle
 
-    selection = db.execute(
-        select(TopicSelection)
-        .where(TopicSelection.student_id == ctx.student_id, TopicSelection.active_flag == 1)
-        .order_by(TopicSelection.id.desc())
-        .limit(1)
-    ).scalars().first()
+    cycle = get_active_cycle(db, ctx.student_id)
+    stmt = select(TopicSelection).where(TopicSelection.student_id == ctx.student_id, TopicSelection.active_flag == 1)
+    if cycle is not None:
+        stmt = stmt.where(TopicSelection.cycle_id == cycle.id)
+    selection = db.execute(stmt.order_by(TopicSelection.id.desc()).limit(1)).scalars().first()
     if selection is None:
         return {"topic": None, "note": "该学生当前没有有效选题记录"}
     topic = db.get(GraduationTopic, selection.topic_id)
@@ -195,11 +195,10 @@ def _get_my_stage_status(db: Session, ctx: AgentContext) -> list[dict]:
         row = db.execute(stmt.order_by(model.id.desc()).limit(1)).scalars().first()
         return row.status if row else None
 
-    selection = db.execute(
-        select(TopicSelection)
-        .where(TopicSelection.student_id == ctx.student_id, TopicSelection.active_flag == 1)
-        .order_by(TopicSelection.id.desc()).limit(1)
-    ).scalars().first()
+    sel_stmt = select(TopicSelection).where(TopicSelection.student_id == ctx.student_id, TopicSelection.active_flag == 1)
+    if cycle_id is not None:
+        sel_stmt = sel_stmt.where(TopicSelection.cycle_id == cycle_id)
+    selection = db.execute(sel_stmt.order_by(TopicSelection.id.desc()).limit(1)).scalars().first()
 
     stages = [("SELECTION", selection.status if selection else None)]
     stages.append(("OPENING", _latest(OpeningReport)))
@@ -210,12 +209,33 @@ def _get_my_stage_status(db: Session, ctx: AgentContext) -> list[dict]:
 
 
 def _get_rubric(db: Session, ctx: AgentContext) -> dict:
-    """评分维度与权重快照(只读). 无启用配置时返回空数组 + 说明, 不编造维度."""
+    """评分维度与权重快照(只读). 优先匹配学生当前学年与学院, 无启用配置时返回空数组."""
     from app.models.defense import ReviewRubric
+    from app.models.user import StudentProfile
+    from app.shared.cycle import academic_year_for, get_active_cycle
 
-    rubric = db.execute(
-        select(ReviewRubric).where(ReviewRubric.enabled == 1).order_by(ReviewRubric.id.desc()).limit(1)
-    ).scalars().first()
+    cycle = get_active_cycle(db, ctx.student_id)
+    year = cycle.academic_year if cycle is not None else academic_year_for(db)
+    student = db.get(StudentProfile, ctx.student_id)
+    college_id = student.college_id if student is not None else None
+
+    rubric = None
+    if college_id is not None:
+        rubric = db.execute(
+            select(ReviewRubric).where(
+                ReviewRubric.enabled == 1, ReviewRubric.academic_year == year, ReviewRubric.college_id == college_id
+            ).order_by(ReviewRubric.id.desc()).limit(1)
+        ).scalars().first()
+    if rubric is None:
+        rubric = db.execute(
+            select(ReviewRubric).where(
+                ReviewRubric.enabled == 1, ReviewRubric.academic_year == year, ReviewRubric.college_id.is_(None)
+            ).order_by(ReviewRubric.id.desc()).limit(1)
+        ).scalars().first()
+    if rubric is None:
+        rubric = db.execute(
+            select(ReviewRubric).where(ReviewRubric.enabled == 1).order_by(ReviewRubric.id.desc()).limit(1)
+        ).scalars().first()
     if rubric is None:
         return {"items": [], "note": "系统当前没有启用中的评分细则(review_rubric), 无法给出权重"}
     try:

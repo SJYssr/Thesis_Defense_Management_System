@@ -265,7 +265,6 @@ def _review_selection(db: Session, selection_id: int, user: CurrentUser,
         s.reviewer_id = user.id
         s.review_time = now()
         GraduationWorkflowService.on_selection_approved(db, s)
-        ProgressService.recompute(db, s.student_id, cycle_id=s.cycle_id)
         # 名额占满后关闭题目: 走 TOPIC 转移表(close: PUBLISHED→CLOSED, _REVIEWER), 以真实操作人身份提交;
         # sm.can 预判, 避免题目已是 CLOSED/DRAFT 时抛 40003 打断本次审核(§4: 禁直写 status)
         if topic.max_students <= approved + 1 and sm.can(sm.TOPIC, "close", topic, user):

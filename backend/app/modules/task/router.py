@@ -230,31 +230,100 @@ class TaskReminder(BaseModel):
 def remind_task(task_id: int, body: TaskReminder,
                 user: CurrentUser = Depends(require_teacher_or_admin), db: Session = Depends(get_db)):
     """向适用且仍需学生操作的任务接收人发送站内提醒，教师仅限本人指导学生。"""
+    from app.models.business import TopicSelection
     from app.models.system import Reminder
+    from app.models.user import TeacherProfile
     from app.shared import audit
+    from app.shared.cycle import academic_year_for
 
     task = _load_task(db, task_id, user)
     if task.status != "PUBLISHED":
         raise BusinessException("仅已发布任务可提醒学生", 40003)
+
     candidates = select(StudentProfile, SysUser).join(SysUser, SysUser.id == StudentProfile.user_id).where(
         SysUser.role == "STUDENT", SysUser.status == 1, SysUser.deleted_at.is_(None),
         StudentProfile.deleted_at.is_(None),
     )
+    if task.college_id is not None:
+        candidates = candidates.where(StudentProfile.college_id == task.college_id)
+    if task.major_id is not None:
+        candidates = candidates.where(StudentProfile.major_id == task.major_id)
+    if task.class_id is not None:
+        candidates = candidates.where(StudentProfile.class_id == task.class_id)
+
+    # 与 task_policy.tasks_for_student 同口径: 教师创建的任务只作用于该教师同学年指导学生
+    creator_teacher_id: int | None = None
+    if task.created_by is not None:
+        creator = db.get(SysUser, task.created_by)
+        if creator is not None and creator.role != "ADMIN":
+            creator_teacher_id = db.execute(
+                select(TeacherProfile.id).where(TeacherProfile.user_id == creator.id)
+            ).scalar_one_or_none()
+            if creator_teacher_id is None:
+                audit.record(db, user, "TASK", "REMIND_TASK", commit=False,
+                             detail={"task_id": task.id, "sent": 0})
+                db.commit()
+                return ResponseUtil.success({"sent": 0}, message="已向 0 名学生发送提醒")
+            candidates = candidates.where(StudentProfile.id.in_(
+                select(GraduationCycle.student_id).where(
+                    GraduationCycle.teacher_id == creator_teacher_id,
+                    GraduationCycle.status == "ACTIVE",
+                    GraduationCycle.academic_year == task.academic_year,
+                )
+            ))
     if user.role == "TEACHER":
         own_students = select(GraduationCycle.student_id).where(
             GraduationCycle.teacher_id == user.profile_id, GraduationCycle.status == "ACTIVE",
             GraduationCycle.academic_year == task.academic_year)
         candidates = candidates.where(StudentProfile.id.in_(own_students))
+
+    student_rows = db.execute(candidates).all()
+    if not student_rows:
+        audit.record(db, user, "TASK", "REMIND_TASK", commit=False,
+                     detail={"task_id": task.id, "sent": 0})
+        db.commit()
+        return ResponseUtil.success({"sent": 0}, message="已向 0 名学生发送提醒")
+
+    default_year = academic_year_for(db)
+    student_ids = [s.id for s, _ in student_rows]
+    # 每个学生取最新一条 ACTIVE 流程实例(与 get_active_cycle 同序)
+    cycle_by_student: dict[int, GraduationCycle] = {}
+    for cyc in db.execute(
+        select(GraduationCycle)
+        .where(GraduationCycle.student_id.in_(student_ids), GraduationCycle.status == "ACTIVE")
+        .order_by(GraduationCycle.id.desc())
+    ).scalars().all():
+        cycle_by_student.setdefault(cyc.student_id, cyc)
+
+    # 批量读取当前阶段状态, 替代逐生 get_stage_snapshot
+    cycle_ids = [c.id for c in cycle_by_student.values() if c.academic_year == task.academic_year]
+    done_cycle_ids: set[int] = set()
+    if cycle_ids:
+        if task.stage == "SELECTION":
+            done_cycle_ids = set(db.execute(
+                select(TopicSelection.cycle_id).where(
+                    TopicSelection.cycle_id.in_(cycle_ids),
+                    TopicSelection.active_flag == 1,
+                    TopicSelection.status.in_(("APPROVED", "SUBMITTED", "PENDING")),
+                )
+            ).scalars().all())
+        else:
+            model = _STAGE_MODEL[task.stage]
+            done_cycle_ids = set(db.execute(
+                select(model.cycle_id).where(
+                    model.cycle_id.in_(cycle_ids),
+                    model.status.in_(("APPROVED", "SUBMITTED", "PENDING")),
+                )
+            ).scalars().all())
+
     sent = 0
-    stage_key = {"SELECTION": "selection", "OPENING": "opening", "MIDTERM": "midterm",
-                 "FINAL": "final", "MATERIAL": "material"}[task.stage]
     title = f"任务提醒：{task.title}"[:255]
-    for student, account in db.execute(candidates).all():
-        _, applicable = tasks_for_student(db, student.id)
-        if not any(t.id == task.id for t in applicable):
+    for student, account in student_rows:
+        cyc = cycle_by_student.get(student.id)
+        student_year = cyc.academic_year if cyc is not None else default_year
+        if student_year != task.academic_year:
             continue
-        material = GraduationWorkflowService.get_stage_snapshot(db, student.id)[stage_key]
-        if material is not None and material.status in ("APPROVED", "SUBMITTED", "PENDING"):
+        if cyc is not None and cyc.id in done_cycle_ids:
             continue
         db.add(Reminder(sender_id=user.id, receiver_id=account.id, student_id=student.id,
                         title=title, content=body.content,

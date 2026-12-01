@@ -70,10 +70,16 @@ class HybridRetriever:
     def rewrite_query(self, query: str, history: list[dict] | None) -> str:
         if not history:
             return query
-        recent = [{"role": h["role"], "content": h["content"][:300]} for h in history[-6:]]
-        system = resolve_system_prompt(self.db, "QUERY_REWRITE")
-        user = f"【历史对话】{recent}\n【最新问题】{query}\n请输出改写后的独立问题。"
         try:
+            recent = [
+                {"role": str(h.get("role", "user"))[:16], "content": str(h.get("content", ""))[:300]}
+                for h in history[-6:]
+                if isinstance(h, dict) and h.get("content")
+            ]
+            if not recent:
+                return query
+            system = resolve_system_prompt(self.db, "QUERY_REWRITE")
+            user = f"【历史对话】{recent}\n【最新问题】{query}\n请输出改写后的独立问题。"
             data = extract_json(LLMFactory.get().complete(system, user))
             return data.get("standalone_query") or query
         except Exception:
@@ -117,9 +123,13 @@ class HybridRetriever:
         search_query = self.rewrite_query(query, history) if rewrite else query
 
         recall = max(int(getattr(settings, "rerank_recall", 20) or 0), int(top_k))
-        embedding = EmbeddingFactory.get().embed_one(search_query)
-        vector_results = vector_store.search(embedding, student_id, document_types, top_k=recall, document_ids=self.document_ids)
-        keyword_results = self.keyword_search(search_query, student_id, document_types, top_k=recall)
+        vector_results: list[tuple[int, float]] = []
+        keyword_results: list[tuple[int, float]] = []
+        if strategy in ("hybrid", "vector"):
+            embedding = EmbeddingFactory.get().embed_one(search_query)
+            vector_results = vector_store.search(embedding, student_id, document_types, top_k=recall, document_ids=self.document_ids)
+        if strategy in ("hybrid", "keyword"):
+            keyword_results = self.keyword_search(search_query, student_id, document_types, top_k=recall)
 
         if strategy == "vector":
             ranked = [(cid, score) for cid, score in vector_results[:recall]]
@@ -137,7 +147,7 @@ class HybridRetriever:
                 sources[cid] = "vector"
             for rank, (cid, _) in enumerate(keyword_results):
                 rrf_scores[cid] = rrf_scores.get(cid, 0) + 1.0 / (k + rank + 1)
-                sources[cid] = sources.get(cid, "vector+keyword") if sources.get(cid) else "keyword"
+                sources[cid] = "vector+keyword" if cid in sources else "keyword"
             ranked = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)[:recall]
 
         if not ranked:

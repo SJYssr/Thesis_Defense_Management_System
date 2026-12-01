@@ -36,6 +36,8 @@ def apply_projection(db: Session, job_id: int, store: VectorStore = vector_store
             chunks = db.scalars(select(AIDocumentChunk).where(AIDocumentChunk.document_id == doc.id)
                                 .order_by(AIDocumentChunk.id).execution_options(yield_per=64))
             dimension = None
+            batch: list[tuple[int, dict, list[float]]] = []
+            batch_upsert = getattr(store, "upsert_chunks", None)
             for chunk in chunks:
                 embedding = b64_to_vec(chunk.embedding)
                 if dimension is None:
@@ -46,7 +48,15 @@ def apply_projection(db: Session, job_id: int, store: VectorStore = vector_store
                 metadata = {"document_id": doc.id, "student_id": chunk.student_id, "topic_id": chunk.topic_id,
                             "document_type": chunk.document_type, "scope": chunk.scope,
                             "section_title": chunk.section_title, "content": chunk.content}
-                store.upsert_chunk(chunk.id, metadata, embedding)
+                if callable(batch_upsert):
+                    batch.append((chunk.id, metadata, embedding))
+                    if len(batch) >= 64:
+                        batch_upsert(batch)
+                        batch.clear()
+                else:
+                    store.upsert_chunk(chunk.id, metadata, embedding)
+            if batch and callable(batch_upsert):
+                batch_upsert(batch)
     except Exception as exc:
         job.attempts += 1
         delay = min(300, 5 * (2 ** min(job.attempts - 1, 6)))

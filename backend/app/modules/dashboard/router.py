@@ -219,13 +219,15 @@ def admin_analytics(user: CurrentUser = Depends(get_current_user), db: Session =
         .join(StudentProfile, (StudentProfile.major_id == Major.id) & active_students, isouter=True)
         .group_by(Major.id, Major.name).order_by(Major.id)
     ).all()
+    chosen_by_major = dict(db.execute(
+        select(StudentProfile.major_id, func.count(func.distinct(TopicSelection.student_id)))
+        .join(StudentProfile, StudentProfile.id == TopicSelection.student_id)
+        .where(active_students, TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1)
+        .group_by(StudentProfile.major_id)
+    ).all())
     major_items = []
     for major_id, name, total in majors:
-        chosen = db.execute(select(func.count(func.distinct(TopicSelection.student_id)))
-                            .join(StudentProfile, StudentProfile.id == TopicSelection.student_id)
-                            .where(StudentProfile.major_id == major_id, active_students,
-                                   TopicSelection.status == "APPROVED",
-                                   TopicSelection.active_flag == 1)).scalar_one()
+        chosen = int(chosen_by_major.get(major_id, 0) or 0)
         major_items.append({"name": name, "total": total, "chosen": chosen,
                             "rate": round(chosen / total * 100, 1) if total else 0,
                             "unchosen": max(total - chosen, 0)})
@@ -249,18 +251,28 @@ def admin_analytics(user: CurrentUser = Depends(get_current_user), db: Session =
                              .group_by(GraduationTopic.topic_type)).all()
 
     now = datetime.now()
-    months = []
-    monthly = {name: [] for name, _ in stage_models[1:]}
+    month_keys: list[tuple[int, int]] = []
+    months: list[str] = []
     for offset in range(7, -1, -1):
         index = now.year * 12 + now.month - 1 - offset
         year, month_zero = divmod(index, 12)
-        start = datetime(year, month_zero + 1, 1)
-        end = datetime(year + (month_zero == 11), month_zero + 2 if month_zero < 11 else 1, 1)
+        month_keys.append((year, month_zero + 1))
         months.append(f"{year}-{month_zero + 1:02d}")
-        for name, model in stage_models[1:]:
-            monthly[name].append(db.execute(select(func.count(model.id)).where(
-                model.submitted_at >= start, model.submitted_at < end,
-                model.cycle_id.in_(year_cycles))).scalar_one())
+    first_start = datetime(month_keys[0][0], month_keys[0][1], 1)
+    last_y, last_m = month_keys[-1]
+    last_end = datetime(last_y + (last_m == 12), (last_m % 12) + 1, 1)
+    monthly = {}
+    for name, model in stage_models[1:]:
+        buckets = {k: 0 for k in month_keys}
+        ts_rows = db.execute(select(model.submitted_at).where(
+            model.submitted_at >= first_start, model.submitted_at < last_end,
+            model.cycle_id.in_(year_cycles))).scalars().all()
+        for ts in ts_rows:
+            if ts is not None:
+                key = (ts.year, ts.month)
+                if key in buckets:
+                    buckets[key] += 1
+        monthly[name] = [buckets[k] for k in month_keys]
 
     result_rows = db.execute(select(DefenseResult.score, DefenseResult.decision).where(
         DefenseResult.stage == "FINAL", DefenseResult.status == ResultStatus.PUBLISHED.value,
@@ -357,8 +369,6 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
         "MIDTERM_REPORT": "中期材料", "FINAL_DEFENSE": "终期材料",
         "GRADUATION_MATERIAL": "毕业材料",
     }
-    recent = db.execute(select(ReviewRecord).where(ReviewRecord.action.in_(["SUBMIT", "RESUBMIT"]))
-                        .order_by(ReviewRecord.created_at.desc(), ReviewRecord.id.desc()).limit(5)).scalars().all()
     submissions = []
     for record in recent:
         submissions.append({"name": name_by_student.get(record.student_id) or "学生",
@@ -635,15 +645,16 @@ def defense_stats(user: CurrentUser = Depends(get_current_user), db: Session = D
         )
     ).scalar()
 
-    # 待评审: 有效场次中尚无有效 SUBMITTED 评分的席位
-    attended_assignments = db.execute(
-        select(DefenseAssignment.id).join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
-        .where(DefenseSession.status.in_([SS.PUBLISHED.value, SS.IN_PROGRESS.value]))
-    ).scalars().all()
-    scored_assignments = db.execute(
-        select(ExaminerScore.assignment_id).where(ExaminerScore.status == ScoreStatus.SUBMITTED.value)
-    ).scalars().all()
-    pending_review = len([a for a in attended_assignments if a not in set(scored_assignments)])
+    # 待评审: 有效场次中尚无有效 SUBMITTED 评分的席位(单条 SQL 避免全表拉取与 O(N*M))
+    scored_exists = select(ExaminerScore.id).where(
+        ExaminerScore.assignment_id == DefenseAssignment.id,
+        ExaminerScore.status == ScoreStatus.SUBMITTED.value,
+    ).exists()
+    pending_review = db.execute(
+        select(func.count(DefenseAssignment.id))
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .where(DefenseSession.status.in_([SS.PUBLISHED.value, SS.IN_PROGRESS.value]), ~scored_exists)
+    ).scalar() or 0
 
     postponed = db.execute(
         select(func.count(DefenseAssignment.id)).where(DefenseAssignment.seat_status == SeatStatus.POSTPONED.value)
