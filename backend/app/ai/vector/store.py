@@ -111,16 +111,15 @@ class VectorStore:
         return mode
 
     def _probe_redis(self) -> bool:
-        return self._try_create_index()
+        return self._index_info() is not None
 
-    def _try_create_index(self) -> bool:
+    def _index_info(self, expected_dimension: int | None = None):
         try:
-            redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
-            return True
+            return redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
         except Exception:
             pass
         try:
-            dim = EmbeddingFactory.get().dim
+            dim = EmbeddingFactory.get().dim if expected_dimension is None else expected_dimension
             redis_client.execute_command(
                 "FT.CREATE", RedisKeys.RAG_INDEX, "ON", "HASH", "PREFIX", "1", "rag:chunk:",
                 "SCHEMA",
@@ -133,26 +132,27 @@ class VectorStore:
                 "content", "TEXT",
                 "embedding", "VECTOR", "HNSW", "6", "TYPE", "FLOAT32", "DIM", dim, "DISTANCE_METRIC", "COSINE",
             )
-            return True
         except Exception as exc:
             # Redis serializes FT.CREATE. Another cold-starting worker may have
             # won the race between our FT.INFO and FT.CREATE.
-            if "index already exists" in str(exc).lower():
-                try:
-                    redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
-                    return True
-                except Exception:
-                    pass
-            logger.warning("RediSearch 不可用, 降级 PostgreSQL 向量检索: %s", exc)
-            return False
+            if "index already exists" not in str(exc).lower():
+                logger.warning("RediSearch 不可用: %s", exc)
+                return None
+        try:
+            return redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
+        except Exception as exc:
+            logger.warning("无法读取 Redis 向量索引结构: %s", exc)
+            return None
 
     # ---------- 写入 ----------
 
     def check_dimension(self, expected: int) -> None:
-        if self.mode != "redis":
+        if expected <= 0:
+            raise ValueError("数据库中保存的向量为空")
+        info = self._index_info(expected)
+        if info is None:
             raise RuntimeError("Redis 向量索引尚未就绪")
         # HSET itself succeeds even when RediSearch rejects an incompatible vector.
-        info = redis_client.execute_command("FT.INFO", RedisKeys.RAG_INDEX)
         attributes = info[info.index(b"attributes") + 1]
         for field in attributes:
             if b"VECTOR" in field and b"embedding" in field and b"dim" in field:

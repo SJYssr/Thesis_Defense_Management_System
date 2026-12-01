@@ -1,10 +1,10 @@
 """Recovery of a half-written or retired vector index from committed SQL data."""
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.ai.rag.vector_projection import apply_projection, record_projection
 from app.ai.vector.store import VectorStore, vec_to_b64
@@ -67,8 +67,7 @@ class ProjectionTest(unittest.TestCase):
 
     def test_schema_mismatch_is_not_acknowledged(self):
         cache = VectorStore()
-        with patch.object(cache, "_probe_redis", return_value=True), \
-                patch("app.ai.vector.store.redis_client") as redis:
+        with patch("app.ai.vector.store.redis_client") as redis:
             redis.execute_command.return_value = [b"attributes", [[b"identifier", b"embedding", b"type",
                                                                     b"VECTOR", b"dim", 4]]]
             self.assertFalse(apply_projection(self.db, self.job_id, cache))
@@ -86,23 +85,66 @@ class ProjectionTest(unittest.TestCase):
         self.assertIsNotNone(self.db.get(AIDocument, 31))
         self.assertIsNone(self.db.get(VectorProjectionJob, next_job))
 
-    def test_concurrent_index_creator_reopens_schema(self):
+    def test_cold_restore_uses_saved_dimension_and_checks_schema_even_when_creation_races(self):
         from redis.exceptions import ResponseError
 
         store = VectorStore()
         info = [b"attributes", [[b"identifier", b"embedding", b"type", b"VECTOR", b"dim", 2]]]
-        with patch("app.ai.vector.store.EmbeddingFactory.get") as embed, \
-                patch("app.ai.vector.store.redis_client") as redis:
-            embed.return_value.dim = 2
-            redis.execute_command.side_effect = [ResponseError("Unknown Index name"), ResponseError("Index already exists"),
-                                                  info, info]
-            store.check_dimension(2)
-        self.assertEqual(["FT.INFO", "FT.CREATE", "FT.INFO", "FT.INFO"],
-                         [call.args[0] for call in redis.execute_command.call_args_list])
+        for created in (b"OK", ResponseError("Index already exists")):
+            with self.subTest(created=created), patch("app.ai.vector.store.EmbeddingFactory.get") as embed, \
+                    patch("app.ai.vector.store.redis_client") as redis:
+                embed.side_effect = AssertionError("恢复不应读取模型供应商")
+                redis.execute_command.side_effect = [ResponseError("Unknown Index name"), created, info]
+                store.check_dimension(2)
+                calls = redis.execute_command.call_args_list
+                self.assertEqual(["FT.INFO", "FT.CREATE", "FT.INFO"], [c.args[0] for c in calls])
+                create = calls[1].args
+                self.assertEqual(2, create[create.index("DIM") + 1])
+                embed.assert_not_called()
+
+    def _repair_dependencies(self):
+        cache = MagicMock()
+        self.enterContext(patch("app.tasks.vector_repair.SessionLocal", sessionmaker(self.engine)))
+        self.enterContext(patch("app.tasks.vector_repair.BATCH_SIZE", 2))
+        self.enterContext(patch("app.tasks.vector_repair.apply_projection",
+                                side_effect=lambda db, job: apply_projection(db, job, cache)))
+        publish = self.enterContext(patch("app.tasks.vector_repair.repair_task"))
+        return cache, publish
+
+    def test_full_successful_batch_notifies_once_only_while_more_work_is_due(self):
+        from app.tasks.vector_repair import repair_due_projections
+
+        record_projection(self.db, 201, [88])
+        record_projection(self.db, 202, [89])
+        self.db.commit()
+        _, publish = self._repair_dependencies()
+        self.assertEqual(2, repair_due_projections())
+        publish.apply_async.assert_called_once_with(retry=False, ignore_result=True)
+        self.assertEqual(1, repair_due_projections())
+        self.assertEqual(0, repair_due_projections())
+        publish.apply_async.assert_called_once()
+
+    def test_all_failed_batch_and_full_batch_with_only_delayed_work_do_not_notify(self):
+        from app.tasks.vector_repair import repair_due_projections
+
+        for i in (1, 2):
+            record_projection(self.db, 200 + i, [88 + i])
+        self.db.commit()
+        cache, publish = self._repair_dependencies()
+        cache.delete_chunks.side_effect = ConnectionError
+        self.assertEqual(0, repair_due_projections())
+        publish.apply_async.assert_not_called()
+        self.db.expire_all()
+        jobs = self.db.scalars(select(VectorProjectionJob).order_by(VectorProjectionJob.id)).all()
+        self.assertEqual([1, 1, 0], [job.attempts for job in jobs])
+        jobs[0].due_at = datetime.now() - timedelta(seconds=1)
+        jobs[1].due_at = datetime.now() + timedelta(hours=1)
+        self.db.commit()
+        cache.reset_mock(side_effect=True)
+        self.assertEqual(2, repair_due_projections())
+        publish.apply_async.assert_not_called()
 
     def test_retry_worker_skips_permanent_failures_and_recovers_stale_claims(self):
-        from datetime import timedelta
-
         from app.ai.llm.factory import AIServiceUnavailable
         from app.ai.rag.rag_service import RAGService
         from app.core.exceptions import FileException
@@ -129,8 +171,6 @@ class ProjectionTest(unittest.TestCase):
         self.assertIsNone(self.db.scalar(select(AIDocument.id).where(index_due(now))))
 
     def test_lost_initial_message_is_dispatched_but_backed_up_queue_is_not_flooded(self):
-        from sqlalchemy.orm import sessionmaker
-
         from app.tasks.dispatcher import dispatch_due_indexes
 
         self.doc.index_status = "WAITING"
@@ -143,8 +183,6 @@ class ProjectionTest(unittest.TestCase):
             task.apply_async.assert_called_once_with(args=(31,), expires=15)
 
     def test_full_rebuild_reuses_pending_jobs(self):
-        from sqlalchemy.orm import sessionmaker
-
         from app.tasks.vector_repair import schedule_full_rebuild
 
         self.db.delete(self.db.get(VectorProjectionJob, self.job_id))

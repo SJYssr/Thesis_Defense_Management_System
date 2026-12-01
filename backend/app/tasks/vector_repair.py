@@ -1,4 +1,5 @@
 """Redis can be rebuilt from committed SQL chunks without calling the embedding provider."""
+import logging
 from datetime import datetime
 
 from sqlalchemy import select
@@ -8,19 +9,31 @@ from app.db.session import SessionLocal
 from app.models.ai import VectorProjectionJob
 from app.tasks.celery_app import celery_app
 
+logger = logging.getLogger("app.tasks.vector_repair")
+BATCH_SIZE = 16
+
 
 def repair_due_projections() -> int:
     # Skip jobs already being processed. Each job commits its own attempt before
     # the next one is claimed, so a worker crash cannot acknowledge later work.
     completed = 0
+    more_due = False
+    candidate = select(VectorProjectionJob.id).where(VectorProjectionJob.due_at <= datetime.now()).order_by(
+        VectorProjectionJob.due_at, VectorProjectionJob.id).limit(1).with_for_update(skip_locked=True)
     with SessionLocal() as db:
-        for _ in range(16):
-            job_id = db.scalar(select(VectorProjectionJob.id).where(VectorProjectionJob.due_at <= datetime.now())
-                               .order_by(VectorProjectionJob.due_at, VectorProjectionJob.id)
-                               .limit(1).with_for_update(skip_locked=True))
+        for _ in range(BATCH_SIZE):
+            job_id = db.scalar(candidate)
             if job_id is None:
                 break
             completed += int(apply_projection(db, job_id))
+        else:
+            # All attempts failed means the dependency may be down: leave retries to Beat.
+            more_due = completed > 0 and db.scalar(candidate) is not None
+    if more_due and repair_task is not None:
+        try:
+            repair_task.apply_async(retry=False, ignore_result=True)
+        except Exception as exc:
+            logger.warning("向量补建续投失败，等待定时重试 error=%s", type(exc).__name__)
     return completed
 
 
