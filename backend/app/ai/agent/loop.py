@@ -48,12 +48,13 @@ class AgentRunner:
     """一次 agent 问答的执行器. 逐事件 yield, 事件格式与 SSE 契约同名. """
 
     def __init__(self, db, ctx: AgentContext, *, toolbox: AgentToolbox | None = None,
-                 llm=None, stream_deltas: bool = True) -> None:
+                 llm=None, stream_deltas: bool = True, specialist_note: str = "") -> None:
         self.db = db
         self.ctx = ctx
         self.toolbox = toolbox if toolbox is not None else AgentToolbox()
         self._llm = llm
         self.stream_deltas = stream_deltas
+        self.specialist_note = (specialist_note or "").strip()
         # 供上层(rag_service/trace)读取的执行结果
         self.sources: list[dict] = []
         self.tool_calls: list[str] = []
@@ -156,8 +157,13 @@ class AgentRunner:
                 if self._should_self_check():
                     self._sufficiency_done = True
                     verdict = self._sufficiency_check()
-                    if not verdict["enough"] and verdict["next_query"]:
-                        name = "search_knowledge"
+                    follow_tool = (
+                        "search_knowledge"
+                        if "search_knowledge" in self.toolbox.names()
+                        else ("search_regulations" if "search_regulations" in self.toolbox.names() else "")
+                    )
+                    if follow_tool and not verdict["enough"] and verdict["next_query"]:
+                        name = follow_tool
                         args = {"query": verdict["next_query"]}
                         self.tool_calls.append(name)
                         yield self._step(
@@ -226,9 +232,13 @@ class AgentRunner:
         system = resolve_system_prompt(self.db, "AGENT_PLAN")
         rendered = tools_prompt(self.toolbox)
         if AGENT_TOOLS_PLACEHOLDER in system:
-            return system.replace(AGENT_TOOLS_PLACEHOLDER, rendered)
-        # 管理端覆盖版本可能删掉占位符 —— 补在末尾, 否则模型面前没有任何工具清单
-        return f"{system}\n\n{rendered}"
+            base = system.replace(AGENT_TOOLS_PLACEHOLDER, rendered)
+        else:
+            # 管理端覆盖版本可能删掉占位符 —— 补在末尾, 否则模型面前没有任何工具清单
+            base = f"{system}\n\n{rendered}"
+        if self.specialist_note:
+            base = f"{base}\n\n【Super-Agent 专家编排指引】\n{self.specialist_note}"
+        return base
 
     def _plan_user(self) -> str:
         max_steps = int(getattr(settings, "agent_max_steps", 4) or 1)
@@ -351,6 +361,8 @@ class AgentRunner:
 
     def _answer_stream(self) -> Generator[dict, None, None]:
         system = resolve_system_prompt(self.db, "RAG_ANSWER")
+        if self.specialist_note:
+            system = f"{system}\n\n【当前角色与专家定位】\n{self.specialist_note}"
         user = self._answer_user()
         pieces: list[str] = []
         for piece in self.llm.stream(system, user, self._history):

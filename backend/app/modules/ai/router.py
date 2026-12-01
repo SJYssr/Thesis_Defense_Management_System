@@ -254,6 +254,42 @@ def chat_stream(body: ChatRequest, user: CurrentUser = Depends(require_student),
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+class SuperAgentRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=2000)
+    history: list[dict] | None = Field(default=None, max_length=20, description='[{"role":"user","content":"..."}]')
+
+
+@router.get("/super-agent/capabilities")
+def super_agent_capabilities(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    """返回当前登录角色可用的 Super-Agent 专家、隔离工具集与 RediSearch 索引状态."""
+    from app.ai.agent.super_agent import SuperAgentOrchestrator
+
+    return ResponseUtil.success(SuperAgentOrchestrator(db).capabilities(user.role))
+
+
+@router.post("/super-agent/stream")
+def super_agent_stream(body: SuperAgentRequest, user: CurrentUser = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """三角色 Super-Agent + Agent-RAG 统一流式问答入口(严格按角色隔离工具与数据)."""
+    from app.ai.agent.super_agent import SuperAgentOrchestrator
+
+    _check_ai_rate(user, db)
+
+    def event_stream():
+        from app.db.session import SessionLocal
+
+        local_db = SessionLocal()
+        try:
+            orchestrator = SuperAgentOrchestrator(local_db)
+            for event in orchestrator.stream(body.query, user=user, history=body.history):
+                yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
+        finally:
+            local_db.close()
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @router.get("/agent/trace")
 def agent_trace_recent(limit: int = Query(default=20, ge=1, le=200),
                        user: CurrentUser = Depends(get_current_user),
