@@ -115,8 +115,8 @@ def _user_conditions(role: str, keyword: str | None, status: int | None,
 @router.get("/{role}")
 def list_users(role: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                keyword: str | None = None, status: int | None = None,
-               college_id: int | None = None, major_id: int | None = None, class_id: int | None = None,
-               _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+               _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db),
+               college_id: int | None = None, major_id: int | None = None, class_id: int | None = None):
     if role not in ("ADMIN", "TEACHER", "STUDENT"):
         raise BusinessException("角色类型错误")
     conds = _user_conditions(role, keyword, status, college_id=college_id, major_id=major_id, class_id=class_id)
