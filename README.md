@@ -90,6 +90,8 @@ npm run dev                 # http://localhost:5174 (已配置 /api 代理到 80
 cd backend && .venv/bin/python -m alembic upgrade head
 ```
 
+旧 MySQL 实例的停写切换、逐行校验、资料复制与备份恢复步骤见[数据库迁移说明](docs/postgresql-migration.md)。
+
 正常初始化和升级都通过 Alembic 执行。`backfill_cycles.py` 只用于旧版流程数据的专项回填，不代替迁移命令；旧 `final_defense.score` 不会被转换为正式答辩结论。
 
 ### 7. 自测
