@@ -22,6 +22,7 @@ import logging
 import re
 import threading
 from collections import OrderedDict
+from concurrent.futures import Future
 from dataclasses import dataclass
 
 import jieba
@@ -86,35 +87,22 @@ class _IndexEntry:
     document_count: int
 
 
-# 进程内 LRU: 8 个学生的 8 种文档类型组合已覆盖真实用量, 超出按最久未用淘汰
+# 完成的索引按容量淘汰，进行中的构建只在请求结束前占用登记项。
 _CACHE: OrderedDict[tuple, _IndexEntry] = OrderedDict()
-_CACHE_LOCK = threading.RLock()
+_BUILDS: dict[tuple, Future[_IndexEntry]] = {}
+_CACHE_LOCK = threading.Lock()
 
 
 def clear_cache() -> None:
     """清空进程内索引缓存(单测/索引重建后手工失效用)."""
     with _CACHE_LOCK:
         _CACHE.clear()
+        _BUILDS.clear()  # 失效前开始的构建仍可完成，但不得写回缓存。
 
 
 def cache_size() -> int:
     with _CACHE_LOCK:
         return len(_CACHE)
-
-
-def _bind_key(db: Session) -> tuple:
-    """把会话绑定折算成缓存维度.
-
-    id(bind) 用于隔离不同库(测试里每个用例一个内存库, url 都是 sqlite://);
-    _IndexEntry 里同时持有 bind 的强引用, 避免对象被回收后 id 复用撞到别的库。
-    """
-    bind = db.get_bind()
-    url = getattr(bind, "url", None)
-    try:
-        url_text = url.render_as_string(hide_password=False) if url is not None else repr(bind)
-    except Exception:  # noqa: BLE001 — 任何 URL 序列化异常都不该挡住检索
-        url_text = repr(bind)
-    return (url_text, id(bind))
 
 
 class BM25Index:
@@ -127,17 +115,17 @@ class BM25Index:
                  document_types: list[str] | None = None, *, document_ids: list[int] | None = None):
         self.db = db
         self.student_id = student_id
-        self.document_types = None if document_types is None else tuple(sorted(safe_document_types(document_types)))
+        self.document_types = None if document_types is None else tuple(sorted(set(safe_document_types(document_types))))
         # 可观测性: 建索引(全量取数)的次数, 单测据此断言缓存是否真的命中
         self.build_count = 0
-        self.document_ids = None if document_ids is None else tuple(sorted(document_ids))
+        self.document_ids = None if document_ids is None else tuple(sorted(set(document_ids)))
 
     # ---------- 维度与过滤 ----------
 
     @property
     def key(self) -> tuple:
         sid = int(self.student_id) if self.student_id is not None else None
-        return (_bind_key(self.db), sid, self.document_types, self.document_ids)
+        return (self.db.get_bind(), sid, self.document_types, self.document_ids)
 
     def _conds(self) -> list:
         conds = [student_scope_filter(self.student_id)]
@@ -165,7 +153,7 @@ class BM25Index:
 
     # ---------- 构建与缓存 ----------
 
-    def _build(self, conds: list, fingerprint: tuple[int, int]) -> _IndexEntry:
+    def _build(self, conds: list) -> _IndexEntry:
         rows = self._load_rows(conds)
         self.build_count += 1
         chunk_ids: list[int] = []
@@ -180,6 +168,8 @@ class BM25Index:
         bm25 = _with_positive_idf(BM25Okapi(corpus)) if corpus and total_tokens > 0 else None
         logger.info("BM25 索引重建: scope=%s types=%s chunks=%d tokens=%d",
                     self.student_id, self.document_types or "*", len(chunk_ids), total_tokens)
+        # 探测与读取之间可能有新提交，缓存指纹应取自实际建索引的行。
+        fingerprint = (len(chunk_ids), chunk_ids[-1] if chunk_ids else 0)
         return _IndexEntry(chunk_ids=chunk_ids, bm25=bm25, fingerprint=fingerprint,
                            document_count=len(chunk_ids))
 
@@ -187,22 +177,42 @@ class BM25Index:
         from app.core.config import settings
 
         conds = self._conds()
-        fingerprint = self._probe(conds)
         key = self.key
         limit = max(1, int(getattr(settings, "bm25_cache_size", 8) or 1))
-        # 整段加锁: 构建含数据库 IO, 但只在指纹变化时发生; 用锁换取"同一时刻只有一次
-        # 重建 + 缓存读写无竞态", 比双检锁更简单且不会出现两份索引互相覆盖。
-        with _CACHE_LOCK:
-            cached = _CACHE.get(key)
-            if cached is not None and cached.fingerprint == fingerprint:
-                _CACHE.move_to_end(key)
-                return cached
-            entry = self._build(conds, fingerprint)
-            _CACHE[key] = entry
-            _CACHE.move_to_end(key)
-            while len(_CACHE) > limit:
-                _CACHE.popitem(last=False)
+        while True:
+            fingerprint = self._probe(conds)
+            with _CACHE_LOCK:
+                cached = _CACHE.get(key)
+                if cached is not None and cached.fingerprint == fingerprint:
+                    _CACHE.move_to_end(key)
+                    return cached
+                pending = _BUILDS.get(key)
+                if pending is None:
+                    pending = Future()
+                    _BUILDS[key] = pending
+                    break
+            # 即使并发请求使成品被 LRU 淘汰，等待同一构建的调用仍可直接取回结果。
+            entry = pending.result()
+            if entry.fingerprint == fingerprint:
+                return entry
+
+        try:
+            entry = self._build(conds)
+            with _CACHE_LOCK:
+                if _BUILDS.get(key) is pending:
+                    _CACHE[key] = entry
+                    _CACHE.move_to_end(key)
+                    while len(_CACHE) > limit:
+                        _CACHE.popitem(last=False)
+            pending.set_result(entry)
             return entry
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        finally:
+            with _CACHE_LOCK:
+                if _BUILDS.get(key) is pending:
+                    del _BUILDS[key]
 
     # ---------- 检索 ----------
 
