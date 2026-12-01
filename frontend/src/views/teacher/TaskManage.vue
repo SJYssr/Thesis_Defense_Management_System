@@ -33,9 +33,34 @@ function changeCollege() {
   form.class_id = null
 }
 
+const STAGE_OPTIONS = [
+  { value: 'SELECTION', label: '选题' },
+  { value: 'OPENING', label: '开题报告' },
+  { value: 'MIDTERM', label: '中期材料' },
+  { value: 'FINAL', label: '终期材料' },
+  { value: 'MATERIAL', label: '毕业材料' },
+]
+const STAGE_LABEL_MAP: Record<string, string> = Object.fromEntries(STAGE_OPTIONS.map((s) => [s.value, s.label]))
+const loading = ref(false)
+const saving = ref(false)
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+
 async function load() {
-  const res = await taskApi.list({ ...query, page: 1, page_size: 50 })
-  tasks.value = res.data.items || []
+  loading.value = true
+  try {
+    const res = await taskApi.list({ ...query, page: page.value, page_size: pageSize.value })
+    tasks.value = res.data.items || []
+    total.value = res.data.total ?? tasks.value.length
+  } finally {
+    loading.value = false
+  }
+}
+
+function searchTasks() {
+  page.value = 1
+  load()
 }
 
 function openCreate() {
@@ -58,24 +83,34 @@ function openEdit(t: any) {
 }
 
 async function save() {
-  const base = {
-    academic_year: form.academic_year, stage: form.stage, title: form.title, description: form.description,
-    requirements: form.requirements.split(/[、,，]/).map((s: string) => s.trim()).filter(Boolean),
-    opens_at: form.opens_at || null, due_at: form.due_at || null,
-    late_policy: form.late_policy,
-    college_id: form.college_id, major_id: form.major_id, class_id: form.class_id,
+  if (saving.value) return
+  if (!String(form.academic_year || '').trim()) { ElMessage.warning('请填写学年'); return }
+  if (String(form.title || '').trim().length < 2) { ElMessage.warning('任务名称至少 2 个字'); return }
+  saving.value = true
+  try {
+    const base = {
+      academic_year: form.academic_year.trim(), stage: form.stage, title: form.title.trim(), description: form.description,
+      requirements: form.requirements.split(/[、,，]/).map((s: string) => s.trim()).filter(Boolean),
+      opens_at: form.opens_at || null, due_at: form.due_at || null,
+      late_policy: form.late_policy,
+      college_id: form.college_id, major_id: form.major_id, class_id: form.class_id,
+    }
+    if (editing.value) {
+      // P7-A(D59): PUT /stage-tasks/{id} 不再接受 status, 状态流转一律走 publish/close
+      await taskApi.update(editing.value.id, base)
+      ElMessage.success('任务已更新并留痕')
+    } else {
+      // P7-A: POST 的 status 缺省已由 PUBLISHED 改为 DRAFT, 必须显式传, 否则「直接发布」会静默变草稿
+      await taskApi.create({ ...base, status: form.status })
+      ElMessage.success(form.status === 'PUBLISHED' ? '任务已创建并发布' : '任务已保存为草稿')
+    }
+    dialogVisible.value = false
+    await load()
+  } catch {
+    /* 已提示 */
+  } finally {
+    saving.value = false
   }
-  if (editing.value) {
-    // P7-A(D59): PUT /stage-tasks/{id} 不再接受 status, 状态流转一律走 publish/close
-    await taskApi.update(editing.value.id, base)
-    ElMessage.success('任务已更新并留痕')
-  } else {
-    // P7-A: POST 的 status 缺省已由 PUBLISHED 改为 DRAFT, 必须显式传, 否则「直接发布」会静默变草稿
-    await taskApi.create({ ...base, status: form.status })
-    ElMessage.success(form.status === 'PUBLISHED' ? '任务已创建并发布' : '任务已保存为草稿')
-  }
-  dialogVisible.value = false
-  load()
 }
 
 /** 按钮渲染唯一依据: 后端 allowed_actions(DRAFT→publish, PUBLISHED→close, CLOSED→[]) */
@@ -148,18 +183,21 @@ onMounted(async () => {
           <el-option v-for="year in years" :key="year" :label="year" :value="year" />
         </el-select>
         <el-select v-model="query.stage" placeholder="全部阶段" clearable style="width: 140px">
-          <el-option v-for="s in ['SELECTION', 'OPENING', 'MIDTERM', 'FINAL', 'MATERIAL']" :key="s" :label="s" :value="s" />
+          <el-option v-for="s in STAGE_OPTIONS" :key="s.value" :label="s.label" :value="s.value" />
         </el-select>
         <el-select v-model="query.status" placeholder="全部状态" clearable style="width: 140px">
           <el-option label="已发布" value="PUBLISHED" /><el-option label="草稿" value="DRAFT" /><el-option label="已关闭" value="CLOSED" />
         </el-select>
-        <el-button type="primary" @click="load">查询</el-button>
+        <el-button type="primary" @click="searchTasks">查询</el-button>
       </div>
 
-      <el-empty v-if="!tasks.length" description="当前学年暂无任务，点击右上角新建" />
-      <el-table v-else :data="tasks" class="mat-table">
-        <el-table-column prop="title" label="任务名称" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="stage" label="阶段" width="100" />
+      <el-empty v-if="!loading && !tasks.length" description="当前学年暂无任务，点击右上角新建" />
+      <template v-else>
+        <el-table v-loading="loading" :data="tasks" class="mat-table">
+          <el-table-column prop="title" label="任务名称" min-width="200" show-overflow-tooltip />
+          <el-table-column label="阶段" width="100">
+            <template #default="{ row }">{{ row.stage_cn || STAGE_LABEL_MAP[row.stage] || row.stage }}</template>
+          </el-table-column>
         <el-table-column label="所需材料" min-width="180">
           <template #default="{ row }">
             <el-tag v-for="r in row.requirements" :key="r" size="small" effect="plain" style="margin-right:6px">{{ r }}</el-tag>
@@ -192,15 +230,27 @@ onMounted(async () => {
             <el-button v-if="row.can_remind" size="small" text type="warning" @click="remind(row)">提醒学生</el-button>
           </template>
         </el-table-column>
-      </el-table>
+        </el-table>
+        <div class="pagination-bar" style="display:flex;justify-content:flex-end;margin-top:12px">
+          <el-pagination
+            v-model:current-page="page"
+            v-model:page-size="pageSize"
+            :page-sizes="[10, 20, 50]"
+            :total="total"
+            layout="total, sizes, prev, pager, next"
+            @current-change="load"
+            @size-change="searchTasks"
+          />
+        </div>
+      </template>
     </div>
 
     <el-dialog v-model="dialogVisible" :title="editing ? '编辑任务(版本化留痕)' : '新建阶段任务'" width="560px">
       <el-form label-width="90px">
-        <el-form-item label="学年"><el-input v-model="form.academic_year" style="width:200px" /></el-form-item>
-        <el-form-item label="阶段">
+        <el-form-item label="学年" required><el-input v-model="form.academic_year" style="width:200px" /></el-form-item>
+        <el-form-item label="阶段" required>
           <el-select v-model="form.stage" style="width:200px">
-            <el-option v-for="s in ['SELECTION', 'OPENING', 'MIDTERM', 'FINAL', 'MATERIAL']" :key="s" :label="s" :value="s" />
+            <el-option v-for="s in STAGE_OPTIONS" :key="s.value" :label="s.label" :value="s.value" />
           </el-select>
         </el-form-item>
         <el-form-item label="适用学生">
@@ -235,7 +285,7 @@ onMounted(async () => {
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="save">保存</el-button>
+        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
 

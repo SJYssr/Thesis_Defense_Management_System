@@ -61,7 +61,7 @@
               <div class="ai-risk-row">
                 <span>风险评估:</span>
                 <span class="status-tag" :class="riskClass(analysis.risk_level)">{{ riskCn(analysis.risk_level) }}</span>
-                <small class="muted-note">规则引擎: {{ analysis.rule_snapshot?.rule_risk }} · 进度 {{ analysis.rule_snapshot?.progress_percent }}%</small>
+                <small class="muted-note">规则引擎: {{ riskCn(analysis.rule_snapshot?.rule_risk) }} · 进度 {{ analysis.rule_snapshot?.progress_percent }}%</small>
               </div>
               <p class="ai-text">{{ analysis.summary }}</p>
             </div>
@@ -218,8 +218,7 @@ const stageDistribution = computed(() => {
     const name = STAGE_CN[s.current_stage] || s.current_stage_cn || '未知'
     groups.set(name, (groups.get(name) || 0) + 1)
   })
-  const names = [...new Set(students.value.map(s => STAGE_CN[s.current_stage]).filter(Boolean))]
-  return names.map((name, i) => ({ name, value: groups.get(name) || 0, color: STAGE_COLORS[i % STAGE_COLORS.length] }))
+  return [...groups.entries()].map(([name, value], i) => ({ name, value, color: STAGE_COLORS[i % STAGE_COLORS.length] }))
 })
 
 const riskDistribution = computed(() => [

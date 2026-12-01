@@ -109,7 +109,7 @@ async function handleLogin() {
 </script>
 
 <template>
-  <div class="login-page" :style="{ backgroundImage: `url(${loginBg})` }">
+  <div class="login-page" :style="{ '--login-bg': `url(${loginBg})`, backgroundImage: `url(${loginBg})` }">
     <!-- ===== 顶部栏 ===== -->
     <header class="topbar">
       <div class="brand">
@@ -455,7 +455,7 @@ async function handleLogin() {
 
 /* The supplied campus artwork is the left illustration; all login controls remain live. */
 .login-page { min-height: 100dvh; background-color: #cce5ff; background-size: auto 100%; background-position: left bottom; }
-.login-page::before { content: ''; position: absolute; right: 0; bottom: 0; width: 44%; height: 38%; background: url('/media/login-bg.png') right bottom / 100% auto no-repeat; pointer-events: none; }
+.login-page::before { content: ''; position: absolute; right: 0; bottom: 0; width: 44%; height: 38%; background: var(--login-bg) right bottom / 100% auto no-repeat; pointer-events: none; }
 .topbar { position: relative; z-index: 1; height: 92px; padding: 0 7%; }
 .brand { visibility: hidden; }
 .top-links { gap: 22px; font-size: 16px; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
 import { SESSION_EXPIRED_MESSAGE, authorizedFetch } from '@/api/sse'
@@ -75,6 +75,13 @@ function observationOf(step: AiChatStep): string {
   return truncate(step.observation, 200)
 }
 
+let activeAbort: AbortController | null = null
+
+function stopStream() {
+  activeAbort?.abort()
+  activeAbort = null
+}
+
 async function send() {
   const q = input.value.trim()
   if (!q || sending.value) return
@@ -90,16 +97,23 @@ async function send() {
   sending.value = true
   scrollToBottom()
 
+  activeAbort?.abort()
+  const controller = new AbortController()
+  activeAbort = controller
+
   try {
     // 流式接口走不了 axios 拦截器，用 authorizedFetch 复用同一套 token 过期/401 恢复策略
     const resp = await authorizedFetch('/api/v1/ai/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       // agent 为可选字段: true 让后端走多步(规划-查询-观察-作答), false 走原单轮
       body: JSON.stringify({ query: q, history, agent: agentEnabled.value }),
     })
     if (!resp.ok || !resp.body) {
-      throw new Error(`HTTP ${resp.status}`)
+      const errBody = await resp.json().catch(() => null)
+      const msg = (errBody && typeof errBody.message === 'string' && errBody.message) || `HTTP ${resp.status}`
+      throw new Error(msg)
     }
     const reader = resp.body.getReader()
     const decoder = new TextDecoder()
@@ -132,6 +146,11 @@ async function send() {
     }
     assistantMsg.streaming = false
   } catch (e: any) {
+    if (e?.name === 'AbortError') {
+      if (!assistantMsg.content) assistantMsg.content = '（已停止生成）'
+      assistantMsg.streaming = false
+      return
+    }
     // 会话失效时 session 侧已弹提示并跳转 /login，这里只把状态体现在气泡里
     assistantMsg.content +=
       e?.message === SESSION_EXPIRED_MESSAGE
@@ -139,6 +158,7 @@ async function send() {
         : `\n\n> ⚠️ 请求失败: ${e.message}`
     assistantMsg.streaming = false
   } finally {
+    if (activeAbort === controller) activeAbort = null
     sending.value = false
     scrollToBottom()
   }
@@ -230,6 +250,10 @@ onMounted(async () => {
     // 探针不可用时不打扰问答: 真正的不可用会由 /ai/chat/stream 的错误事件体现
     aiNotice.value = null
   }
+})
+
+onBeforeUnmount(() => {
+  stopStream()
 })
 
 const suggestions = [

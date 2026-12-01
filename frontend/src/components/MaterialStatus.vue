@@ -10,7 +10,9 @@ defineProps<{ view: any; versions?: any[]; history?: any[] }>()
 
     <h4>前置条件</h4>
     <span class="prereq" :class="view?.can_edit === false ? 'locked' : 'ok'">
-      {{ view?.can_edit === false ? '材料已提交，不可编辑' : '前置审核已通过，可编辑提交' }}
+      {{ view?.can_edit === false
+        ? (view?.status === 'APPROVED' ? '该阶段已审核通过，不可编辑' : '材料已提交，等待审核')
+        : '前置审核已通过，可编辑提交' }}
     </span>
 
     <h4>版本记录</h4>

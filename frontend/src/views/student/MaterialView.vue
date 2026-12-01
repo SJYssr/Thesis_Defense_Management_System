@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import FileDownload from '@/components/FileDownload.vue'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialApi } from '@/api/business'
-import { aiApi, uploadApi } from '@/api/common'
+import { uploadApi } from '@/api/common'
+import { aiEnabled } from '@/stores/app'
 import type { UploadKind, UploadPolicy } from '@/types/api'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 
 const view = ref<any>(null)
 const uploading = ref(false)
 const submitting = ref(false)
-const polling = ref<number | undefined>()
 
 const policy = ref<UploadPolicy | null>(null)
 
@@ -76,12 +76,7 @@ async function loadPolicy() {
 async function load() {
   const res = await materialApi.mine()
   view.value = res.data
-  // 论文索引完成后刷新文档状态
-  const docs = await aiApi.listDocuments(1, 100)
-  aiDocs.value = docs.data.items
 }
-
-const aiDocs = ref<any[]>([])
 
 async function handleUpload(file: File, materialType: string) {
   const blocked = precheck(file)
@@ -98,7 +93,6 @@ async function handleUpload(file: File, materialType: string) {
     })
     ElMessage.success('上传成功')
     await load()
-    startPolling()
   } catch {
     /* 已提示 */
   } finally {
@@ -107,26 +101,30 @@ async function handleUpload(file: File, materialType: string) {
   return false
 }
 
-function startPolling() {
-  if (polling.value) return
-  polling.value = window.setInterval(async () => {
-    await load()
-    const hasProcessing = aiDocs.value.some((d) => d.index_status === 'WAITING' || d.index_status === 'PROCESSING')
-    if (!hasProcessing && polling.value) {
-      window.clearInterval(polling.value)
-      polling.value = undefined
-    }
-  }, 3000)
-}
-
+const deletingId = ref<number | null>(null)
 async function removeFile(row: any) {
-  await ElMessageBox.confirm(`确定删除「${row.original_name}」吗?`, '提示', { type: 'warning' })
-  await materialApi.removeFile(row.id)
-  await load()
+  try {
+    await ElMessageBox.confirm(`确定删除「${row.original_name}」吗?`, '提示', { type: 'warning' })
+  } catch {
+    return
+  }
+  deletingId.value = row.id
+  try {
+    await materialApi.removeFile(row.id)
+    await load()
+  } catch {
+    /* 已提示 */
+  } finally {
+    deletingId.value = null
+  }
 }
 
 async function submit() {
-  await ElMessageBox.confirm('提交后将进入教师审核流程, 确定提交?', '提示', { type: 'warning' })
+  try {
+    await ElMessageBox.confirm('提交后将进入教师审核流程, 确定提交?', '提示', { type: 'warning' })
+  } catch {
+    return
+  }
   submitting.value = true
   try {
     await materialApi.submit()
@@ -139,12 +137,9 @@ async function submit() {
   }
 }
 
-onUnmounted(() => { if (polling.value) window.clearInterval(polling.value) })
-
 onMounted(() => {
   loadPolicy()
   load()
-  startPolling()
 })
 </script>
 
@@ -162,10 +157,10 @@ onMounted(() => {
         <div v-for="f in (view?.files || []).filter((x: any) => x.material_type === t.value)" :key="f.id" class="file-row">
           <el-icon><Document /></el-icon><FileDownload :file-id="f.file_id" :filename="f.original_name" class="file-name">{{ f.original_name }}</FileDownload>
           <small>{{ (f.size / 1024 / 1024).toFixed(2) }}MB</small>
-          <el-button v-if="view?.can_edit" link type="danger" @click="removeFile(f)">删除</el-button>
+          <el-button v-if="view?.can_edit" link type="danger" :loading="deletingId === f.id" @click="removeFile(f)">删除</el-button>
         </div>
       </div>
-      <div class="form-actions"><el-button @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button><el-button type="primary" :disabled="!view?.can_edit" :loading="submitting" @click="submit">提交</el-button></div>
+      <div class="form-actions"><el-button v-if="aiEnabled" @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button><el-button type="primary" :disabled="!view?.can_edit" :loading="submitting" @click="submit">提交</el-button></div>
     </section>
     <MaterialStatus :view="view" :history="view?.review_history || []" />
   </div>

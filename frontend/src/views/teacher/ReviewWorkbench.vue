@@ -50,10 +50,32 @@ function validateScores() {
   return true
 }
 
+const STAGE_STATUS_CN: Record<string, string> = {
+  NOT_SUBMITTED: '未提交', DRAFT: '草稿', SUBMITTED: '待审核',
+  APPROVED: '已通过', REJECTED: '已驳回', RESUBMIT_REQUIRED: '需修改重交',
+}
+const FIELD_CN: Record<string, string> = {
+  title: '标题', research_background: '研究背景', research_significance: '研究意义',
+  research_content: '研究内容', research_method: '研究方法', technical_route: '技术路线',
+  schedule_plan: '进度安排', references: '参考文献', progress_description: '进展说明',
+  completed_content: '已完成内容', remaining_content: '未完成内容', existing_problems: '存在问题',
+  next_plan: '下一步计划', thesis_summary: '论文摘要', innovation_points: '创新点',
+  self_evaluation: '自我评价', defense_ppt_outline: '答辩大纲',
+}
+
+const savingDraft = ref(false)
 async function saveDraft() {
-  await reviewApi.saveDraft(detail.value.assignment.id, { scores, comment: comment.value })
-  ElMessage.success('草稿已暂存')
-  load()
+  if (savingDraft.value) return
+  savingDraft.value = true
+  try {
+    await reviewApi.saveDraft(detail.value.assignment.id, { scores, comment: comment.value })
+    ElMessage.success('草稿已暂存')
+    load()
+  } catch {
+    /* 已提示 */
+  } finally {
+    savingDraft.value = false
+  }
 }
 
 async function submit() {
@@ -107,7 +129,7 @@ onMounted(load)
       </el-table>
     </div>
 
-    <el-drawer v-model="detailVisible" size="720px" :title="`评阅工作台 - ${detail?.assignment?.student_name || ''}`">
+    <el-drawer v-model="detailVisible" size="min(720px, 100vw)" :title="`评阅工作台 - ${detail?.assignment?.student_name || ''}`">
       <template v-if="detail">
         <div class="meta-line">
           <el-tag size="small">{{ detail.session.stage_cn }}</el-tag>
@@ -121,9 +143,9 @@ onMounted(load)
           <p><b>课题：</b>{{ detail.materials.topic_title || '—' }}</p>
           <template v-for="(m, key) in detail.materials" :key="key">
             <div v-if="m && typeof m === 'object' && 'status' in m" class="stage-material">
-              <b>{{ key === 'opening' ? '开题报告' : key === 'midterm' ? '中期报告' : '终期材料' }}（{{ m.status }}）</b>
+              <b>{{ key === 'opening' ? '开题报告' : key === 'midterm' ? '中期报告' : '终期材料' }}（{{ STAGE_STATUS_CN[m.status] || m.status }}）</b>
               <div v-for="(v, k) in m.content" :key="k" class="field-row">
-                <span class="k">{{ k }}：</span>{{ v || '—' }}
+                <span class="k">{{ FIELD_CN[String(k)] || k }}：</span>{{ v || '—' }}
               </div>
             </div>
           </template>
@@ -145,7 +167,7 @@ onMounted(load)
           <el-input v-model="comment" type="textarea" :rows="3" placeholder="结构化评语：说明评分理由与改进建议"
                     :disabled="detail.my_score?.status === 'SUBMITTED'" style="margin-top: 10px" />
           <div class="foot-actions" v-if="detail.my_score?.status !== 'SUBMITTED'">
-            <el-button @click="saveDraft">暂存草稿</el-button>
+            <el-button :loading="savingDraft" @click="saveDraft">暂存草稿</el-button>
             <el-button type="primary" :loading="submitting"
                        :disabled="!['IN_PROGRESS', 'FINISHED'].includes(detail.session.status)" @click="submit">正式提交(锁定)</el-button>
           </div>

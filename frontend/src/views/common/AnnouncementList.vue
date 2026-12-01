@@ -45,7 +45,7 @@ onMounted(load)
                      layout="total, prev, pager, next" @current-change="load" />
     </div>
 
-    <el-drawer v-model="detailVisible" :title="current?.title" size="40%">
+    <el-drawer v-model="detailVisible" :title="current?.title" size="min(560px, 100vw)">
       <div style="padding: 0 8px">
         <div style="color: #909399; font-size: 13px; margin-bottom: 12px">
           发布于 {{ (current?.publish_time || '').replace('T', ' ').slice(0, 16) }}

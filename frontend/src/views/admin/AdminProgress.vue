@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { progressApi } from '@/api/business'
 import { materialApi } from '@/api/business'
 import { STAT_ICONS } from '@/components/statIcons'
+import { downloadBlob } from '@/utils/download'
 import type { OverdueScanResult } from '@/types/api'
 
 interface Option { id: number; name: string; college_id?: number }
@@ -92,13 +93,25 @@ async function loadSummary() {
   summary.value = res.data
   await nextTick(); drawCharts()
 }
-async function search() { applied.value = { ...query }; page.value = 1; await Promise.all([load(), loadSummary()]) }
+async function search() {
+  applied.value = { ...query }
+  if (page.value !== 1) {
+    page.value = 1
+    await loadSummary()
+    return
+  }
+  await Promise.all([load(), loadSummary()])
+}
 
 /** P7-B: 逾期扫描; celery 入队路径 scanned=0, 不能对用户说「扫描 0 条」 */
 const scanning = ref(false)
 async function runOverdueScan() {
-  await ElMessageBox.confirm('将扫描当前学年的全部毕业流程，把逾期节点标记为滞后并生成提醒任务。', '逾期扫描',
-    { confirmButtonText: '开始扫描', cancelButtonText: '取消', type: 'warning' })
+  try {
+    await ElMessageBox.confirm('将扫描当前学年的全部毕业流程，把逾期节点标记为滞后并生成提醒任务。', '逾期扫描',
+      { confirmButtonText: '开始扫描', cancelButtonText: '取消', type: 'warning' })
+  } catch {
+    return
+  }
   scanning.value = true
   try {
     const res = await progressApi.overdueScan()
@@ -114,7 +127,11 @@ async function runOverdueScan() {
 async function reset() { Object.assign(query, { year: filters.value.years[0] || '', collegeId: undefined, majorId: undefined,
   teacherId: undefined, student: '', status: '' }); await search() }
 async function chooseTab(value: string) { query.status = value; await search() }
-watch([page, pageSize], () => { load() })
+watch(pageSize, () => {
+  if (page.value !== 1) page.value = 1
+  else load()
+})
+watch(page, () => { load() })
 watch(() => query.collegeId, () => { query.majorId = undefined })
 function statusLabel(row: ProgressRow) { return row.current_stage === 'COMPLETED' ? '已完成' :
   row.risk_level === 'HIGH' ? '严重滞后' : row.risk_level === 'WARNING' ? '进度滞后' : '正常推进' }
@@ -129,7 +146,11 @@ function openRemind(ids: number[]) {
 }
 async function sendRemind() {
   if (!remindForm.content.trim()) { ElMessage.warning('请填写提醒内容'); return }
-  await ElMessageBox.confirm(`确认向 ${remindIds.value.length} 名学生发送提醒？`, '发送进度提醒', { type: 'warning' })
+  try {
+    await ElMessageBox.confirm(`确认向 ${remindIds.value.length} 名学生发送提醒？`, '发送进度提醒', { type: 'warning' })
+  } catch {
+    return
+  }
   sending.value = true
   try { await progressApi.adminRemind({ student_ids: remindIds.value, title: remindForm.title, content: remindForm.content })
     ElMessage.success('提醒已发送'); remindVisible.value = false; selected.value = [] }
@@ -146,14 +167,14 @@ async function exportCsv() {
   for (const row of all) lines.push([row.academic_year, row.student_name, row.student_no, row.college_name,
     row.major_name, row.topic_title, row.teacher_name, row.current_stage_cn, `${row.progress_percent}%`,
     statusLabel(row), row.updated_at].map(csvCell).join(','))
-  const url = URL.createObjectURL(new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }))
-  const a = document.createElement('a'); a.href = url; a.download = '毕业设计进度.csv'; a.click(); URL.revokeObjectURL(url)
+  downloadBlob(new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), '毕业设计进度.csv')
 }
+function resizeCharts() { charts.forEach(chart => chart.resize()) }
 onMounted(async () => { try { const res = await materialApi.adminFilters(); filters.value = res.data
   query.year = filters.value.years[0] || ''; applied.value = { ...query }
   await Promise.all([load(), loadSummary()]) } catch { /* 请求层展示错误 */ }
-  window.addEventListener('resize', drawCharts) })
-onBeforeUnmount(() => { window.removeEventListener('resize', drawCharts); charts.forEach(chart => chart.dispose()); charts = [] })
+  window.addEventListener('resize', resizeCharts) })
+onBeforeUnmount(() => { window.removeEventListener('resize', resizeCharts); charts.forEach(chart => chart.dispose()); charts = [] })
 </script>
 
 <template>
@@ -169,7 +190,7 @@ onBeforeUnmount(() => { window.removeEventListener('resize', drawCharts); charts
       <label>学院<el-select v-model="query.collegeId" clearable placeholder="全部学院"><el-option v-for="c in filters.colleges" :key="c.id" :label="c.name" :value="c.id" /></el-select></label>
       <label>专业<el-select v-model="query.majorId" clearable placeholder="全部专业"><el-option v-for="m in majorOptions" :key="m.id" :label="m.name" :value="m.id" /></el-select></label>
       <label>进度状态<el-select v-model="query.status" clearable placeholder="全部状态"><el-option v-for="tab in tabs.slice(1)" :key="tab.value" :label="tab.label" :value="tab.value" /></el-select></label>
-      <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" /></label>
+      <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" @keyup.enter="search" /></label>
       <label>指导教师<el-select v-model="query.teacherId" clearable placeholder="全部教师"><el-option v-for="t in filters.teachers" :key="t.id" :label="t.name" :value="t.id" /></el-select></label>
     </div><div class="filter-actions"><el-button type="primary" @click="search">查询</el-button><el-button @click="reset">重置</el-button></div></div>
     <div class="table-card"><div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button :loading="scanning" @click="runOverdueScan">逾期扫描</el-button><el-button @click="exportCsv">导出数据</el-button><el-button @click="openRemind(selected.map(row => row.student_id))">批量提醒</el-button></div></div>

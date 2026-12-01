@@ -291,7 +291,7 @@ onBeforeUnmount(() => {
     <div class="lobby-actions">
       <el-button v-if="requestedSession?.status === 'FINISHED'" type="primary" @click="openReport(requestedSession.id)">查看练习报告</el-button>
       <el-button v-else-if="requestedSession" type="primary" :loading="loading" @click="enter(requestedSession.id)">继续视频答辩</el-button>
-      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="materialCount === 0" @click="enter()">开始视频答辩</el-button>
+      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="loading || materialCount === 0" @click="enter()">开始视频答辩</el-button>
       <el-button v-else-if="unavailable" type="primary" @click="router.replace({ query: {} })">返回练习列表</el-button>
       <el-button @click="router.push('/student/ai-knowledge')">管理练习材料</el-button>
       <el-button v-if="!materialCount || lobbyError" link @click="lobbyError = ''; loadLobby()">刷新</el-button>
