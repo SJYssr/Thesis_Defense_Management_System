@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     postgres_db: str = "graduation_system"
     postgres_user: str = "graduation"
     postgres_password: str = "graduation123"
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
 
     # Redis
     redis_host: str = "127.0.0.1"

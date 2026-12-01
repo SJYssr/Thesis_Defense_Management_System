@@ -2,12 +2,14 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.middleware import attach_request_context
+from app.core.permissions import CurrentUser, get_current_user
 from app.db.session import SessionLocal, engine
 from app.models import all as _all_models  # noqa: F401 — 保证建表前模型已注册
 
@@ -168,32 +170,47 @@ def _health_status(llm_status: str, embedding_status: str) -> str:
 
 @app.get(f"{API_PREFIX}/health")
 def health():
-    """探活: 保留 app/redis/llm_provider 兼容字段, status 由真实 AI 探测决定.
+    """容器与网关快速探活: 仅做 PostgreSQL 连通、Redis 探活与只读 AI 配置概览.
 
-    以前无论模型是否存在都返回 ok, 前端因此看不到"模型没起来"; 现在只有 llm 与
-    embedding 真实可用才是 ok, 完全没配置时返回 not_configured, 其余为 degraded。
-    HTTP 始终 200 —— 探活本身不因 AI 降级返回 5xx。
+    绝不在 /health 内发起云端 LLM/Embedding 推理调用, 避免 5s 容器健康检查超时、
+    无意义扣费或被外部匿名流量刷爆额度; 实时模型连通探测请走 /health/ai 或管理端概览。
     """
-    from app.ai.health import probe_all
+    from sqlalchemy import text
+
+    from app.ai.health import probe_passive
     from app.db.redis import redis_available
 
-    ai = probe_all()
+    db_ok = True
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception:  # noqa: BLE001
+        db_ok = False
+
+    ai = probe_passive()
     llm, embedding = ai["llm"], ai["embedding"]
-    return {
-        "status": _health_status(llm["status"], embedding["status"]),
+    payload = {
+        "status": _health_status(llm["status"], embedding["status"]) if db_ok else "down",
         "app": settings.app_name,
+        "db": db_ok,
         "redis": redis_available(),
         "llm_provider": llm["provider"] or "unavailable",
         "ai": ai,
     }
+    if not db_ok:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 @app.get(f"{API_PREFIX}/health/ai")
-def health_ai():
-    """AI 链路明细: LLM / Embedding / Rerank / 向量库 / ollama 的完整探测结构."""
-    from app.ai.health import probe_all
+def health_ai(user: CurrentUser = Depends(get_current_user)):
+    """AI 链路明细: 需登录, 复用 60s 探测缓存; 非管理员裁剪内部地址与目录."""
+    from app.ai.health import probe_all, redact_probe_for_user
 
-    return probe_all()
+    snapshot = probe_all(use_cache=True)
+    if user.role != "ADMIN":
+        return redact_probe_for_user(snapshot)
+    return snapshot
 
 
 if __name__ == "__main__":

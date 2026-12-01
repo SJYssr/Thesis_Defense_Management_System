@@ -193,6 +193,35 @@ class LogoutRevocationTest(_DbCase):
             logout(make_request(), self.db)
         self.assertIn("缺少访问令牌", ctx.exception.message)
 
+    def test_logout_rejects_stale_token_version(self):
+        fake = FakeRedis()
+        stale_token = create_access_token(self.user.id, self.user.role, 0)
+        self.user.token_version = 1
+        self.db.commit()
+        original_patch = auth_router.redis_client
+        auth_router.redis_client = fake
+        try:
+            with self.assertRaises(AuthenticationException):
+                logout(make_request(token=stale_token), self.db)
+        finally:
+            auth_router.redis_client = original_patch
+        self.db.expire_all()
+        self.assertEqual(self.db.get(SysUser, self.user.id).token_version, 1)
+
+    def test_login_rate_degrades_gracefully_on_redis_error(self):
+        import redis as redis_lib
+
+        class _BrokenRedis:
+            def pipeline(self, transaction=True):
+                raise redis_lib.ConnectionError("redis down")
+
+        original_patch = auth_router.redis_client
+        auth_router.redis_client = _BrokenRedis()
+        try:
+            auth_router._check_login_rate("198.51.100.1")
+        finally:
+            auth_router.redis_client = original_patch
+
 
 class ChangePasswordRevocationTest(_DbCase):
     """D14: 改密后 token_version + 1 + 清 must_change_password + 删 refresh."""

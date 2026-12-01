@@ -101,25 +101,35 @@ def _cloud_llm_probe(base_url, api_key, model):
     """对云端 OpenAI 兼容接口做一次真实最小补全(1 token), 用于 ok / degraded 判定."""
     from openai import OpenAI
 
-    from app.ai.net import provider_errors
+    from app.ai.net import openai_http_client, provider_errors
 
-    client = OpenAI(base_url=base_url, api_key=api_key,
-                    timeout=CLOUD_PROBE_TIMEOUT_SECONDS, max_retries=0)
-    with provider_errors("对话模型"):
-        client.chat.completions.create(model=model, messages=[{"role": "user", "content": "ping"}],
-                                       max_tokens=1, temperature=0)
+    http_client = openai_http_client(base_url)
+    try:
+        client = OpenAI(base_url=base_url, api_key=api_key, http_client=http_client,
+                        timeout=CLOUD_PROBE_TIMEOUT_SECONDS, max_retries=0)
+        with provider_errors("对话模型"):
+            client.chat.completions.create(model=model, messages=[{"role": "user", "content": "ping"}],
+                                           max_tokens=1, temperature=0)
+    finally:
+        if http_client is not None:
+            http_client.close()
     return True, "%s 真实补全成功(模型 %s)" % (base_url, model)
 
 
 def _cloud_embedding_probe(base_url, api_key, model):
     from openai import OpenAI
 
-    from app.ai.net import provider_errors
+    from app.ai.net import openai_http_client, provider_errors
 
-    client = OpenAI(base_url=base_url, api_key=api_key,
-                    timeout=CLOUD_PROBE_TIMEOUT_SECONDS, max_retries=0)
-    with provider_errors("向量模型"):
-        resp = client.embeddings.create(model=model, input=["ping"])
+    http_client = openai_http_client(base_url)
+    try:
+        client = OpenAI(base_url=base_url, api_key=api_key, http_client=http_client,
+                        timeout=CLOUD_PROBE_TIMEOUT_SECONDS, max_retries=0)
+        with provider_errors("向量模型"):
+            resp = client.embeddings.create(model=model, input=["ping"])
+    finally:
+        if http_client is not None:
+            http_client.close()
     dim = len(resp.data[0].embedding) if resp.data else 0
     return True, dim, "%s 真实向量化成功(模型 %s)" % (base_url, model)
 
@@ -319,9 +329,65 @@ def _probe_vector_store():
     return {"mode": mode, "detail": detail}
 
 
-def probe_all(db=None):
-    """统一探测 LLM / Embedding / Rerank / 向量库 / ollama; 结构见模块 docstring."""
+_PROBE_CACHE_LOCK = threading.Lock()
+_PROBE_CACHE_SNAPSHOT: dict | None = None
+_PROBE_CACHE_AT: float = 0.0
+HEALTH_PROBE_TTL_SECONDS = 60.0
+
+
+def invalidate_health_cache() -> None:
+    """配置变更后立刻清空 /health/ai 探测缓存."""
+    global _PROBE_CACHE_SNAPSHOT, _PROBE_CACHE_AT
+    with _PROBE_CACHE_LOCK:
+        _PROBE_CACHE_SNAPSHOT = None
+        _PROBE_CACHE_AT = 0.0
+
+
+def probe_passive(db=None) -> dict:
+    """快速只读 AI 绑定概览(绝不发起云端推理调用), 供 /health 容器就绪探针使用."""
+    from app.ai.runtime_config import resolve_ai_config
+
+    cfg = resolve_ai_config(db)
+
+    def _slot_status(enabled: bool, provider: str, configured: bool) -> str:
+        if not enabled or provider in ("mock", "local-hash", "hash"):
+            return "disabled"
+        return "ok" if configured else "not_configured"
+
+    llm_status = _slot_status(cfg.llm_enabled, cfg.llm_provider, cfg.llm_configured)
+    emb_status = _slot_status(cfg.embedding_enabled, cfg.embedding_provider, cfg.embedding_configured)
     return {
+        "llm": _llm_block(llm_status, provider=cfg.llm_provider, configured=cfg.llm_configured,
+                          model=cfg.llm_model, detail="只读配置检查(未做推理探测)"),
+        "embedding": _embedding_block(emb_status, provider=cfg.embedding_provider,
+                                      configured=cfg.embedding_configured,
+                                      model=cfg.embedding_model, dim=cfg.embedding_dim,
+                                      detail="只读配置检查(未做推理探测)"),
+    }
+
+
+def redact_probe_for_user(snapshot: dict) -> dict:
+    """对非管理员裁剪内部地址与服务器目录路径, 仅保留可用性状态与提示."""
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in snapshot.items()}
+    if isinstance(out.get("rerank"), dict):
+        out["rerank"]["model_dir"] = ""
+    if isinstance(out.get("ollama"), dict):
+        out["ollama"]["base_url"] = ""
+        out["ollama"]["models"] = []
+    return out
+
+
+def probe_all(db=None, *, use_cache: bool = False):
+    """统一探测 LLM / Embedding / Rerank / 向量库 / ollama; 结构见模块 docstring."""
+    global _PROBE_CACHE_SNAPSHOT, _PROBE_CACHE_AT
+
+    if use_cache and db is None:
+        now = time.monotonic()
+        with _PROBE_CACHE_LOCK:
+            if _PROBE_CACHE_SNAPSHOT is not None and (now - _PROBE_CACHE_AT) < HEALTH_PROBE_TTL_SECONDS:
+                return _PROBE_CACHE_SNAPSHOT
+
+    snapshot = {
         "llm": _guard(lambda: _probe_llm(db), _llm_empty("down", ""), "llm"),
         "embedding": _guard(lambda: _probe_embedding(db), _embedding_empty("down", ""),
                             "embedding"),
@@ -335,6 +401,11 @@ def probe_all(db=None):
                          {"reachable": False, "base_url": "", "models": [],
                           "latency_ms": None, "detail": ""}, "ollama"),
     }
+    if db is None:
+        with _PROBE_CACHE_LOCK:
+            _PROBE_CACHE_SNAPSHOT = snapshot
+            _PROBE_CACHE_AT = time.monotonic()
+    return snapshot
 
 
 def current_embedding_fingerprint(db=None):

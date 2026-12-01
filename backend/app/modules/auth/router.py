@@ -110,16 +110,23 @@ def _revoke_user_tokens(db: Session, user_id: int, access_payload: dict | None =
 
 def _check_login_rate(ip: str) -> None:
     key = RedisKeys.RATE_LOGIN.format(ip=ip)
-    current = redis_client.incr(key)
-    if current == 1:
-        redis_client.expire(key, 60)
-    if current > 10:
+    try:
+        pipe = redis_client.pipeline(transaction=True)
+        pipe.set(key, 0, nx=True, ex=60)
+        pipe.incr(key)
+        _, current = pipe.execute()
+    except redis.RedisError as exc:
+        logger.warning("Redis 不可用, 跳过登录限流检查(ip=%s): %s", ip, exc)
+        return
+    if int(current) > 10:
         raise BusinessException("登录尝试过于频繁,请1分钟后再试", 42901)
 
 
 @router.post("/login")
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    ip = request.client.host if request.client else "unknown"
+    from app.shared.audit import _client_ip
+
+    ip = _client_ip(request) or "unknown"
     _check_login_rate(ip)
 
     user = db.execute(select(SysUser).where(SysUser.matches_username(body.username))).scalar_one_or_none()
@@ -174,8 +181,14 @@ def logout(request: Request, db: Session = Depends(get_db)):
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
         raise AuthenticationException("缺少访问令牌")
-    payload = decode_token(auth[7:].strip(), expected_type="access")
-    _revoke_user_tokens(db, int(payload["sub"]), access_payload=payload)
+    token = auth[7:].strip()
+    payload = decode_token(token, expected_type="access")
+    user_id = int(payload["sub"])
+    user = db.get(SysUser, user_id)
+    if user is None or user.status != 1 or user.deleted_at is not None:
+        raise AuthenticationException("用户不可用")
+    decode_token(token, expected_type="access", expected_token_version=int(user.token_version or 0))
+    _revoke_user_tokens(db, user_id, access_payload=payload)
     return ResponseUtil.success(message="已退出登录")
 
 
@@ -186,10 +199,10 @@ def get_profile(user: CurrentUser = Depends(get_current_user), db: Session = Dep
 
 
 class UpdateProfileRequest(BaseModel):
-    real_name: str | None = None
-    phone: str | None = None
-    email: str | None = None
-    avatar: str | None = None
+    real_name: str | None = Field(default=None, min_length=1, max_length=64)
+    phone: str | None = Field(default=None, max_length=20)
+    email: str | None = Field(default=None, max_length=128)
+    avatar: str | None = Field(default=None, max_length=255)
 
 
 @router.put("/profile")

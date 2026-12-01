@@ -489,7 +489,7 @@ def migrate_legacy_config(db: Session) -> bool:
     密钥加密需要 settings.secret_key, 迁移脚本(alembic)不该依赖应用配置,
     所以搬移放在应用层启动时做一次。
     """
-    rows = db.execute(select(SystemConfig).where(SystemConfig.key.in_(LEGACY_KEYS))).scalars().all()
+    rows = db.execute(select(SystemConfig).where(SystemConfig.key.in_(LEGACY_KEYS)).with_for_update()).scalars().all()
     legacy = {row.key: str(row.value or "").strip() for row in rows}
     if not any(legacy.values()):
         for row in rows:
