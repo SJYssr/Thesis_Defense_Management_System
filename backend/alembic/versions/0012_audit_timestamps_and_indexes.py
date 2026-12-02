@@ -1,6 +1,6 @@
 """Add created_at server defaults on audit/history tables and missing hot-path indexes.
 
-Revision ID: 0012_audit_timestamps_and_indexes
+Revision ID: 0012_audit_timestamps_indexes
 Revises: 0011_identity_case
 Create Date: 2026-12-02 02:42:00.000000
 """
@@ -9,7 +9,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0012_audit_timestamps_and_indexes"
+revision: str = "0012_audit_timestamps_indexes"
 down_revision: str | Sequence[str] | None = "0011_identity_case"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
