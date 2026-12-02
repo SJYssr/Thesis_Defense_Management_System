@@ -21,6 +21,8 @@ export const aiApi = {
     request.get<unknown, ApiEnvelope<SuperAgentCapabilities>>('/ai/super-agent/capabilities'),
   indexDocument: (id: number) => request.post(`/ai/documents/${id}/index`),
   documentStatus: (id: number) => request.get(`/ai/documents/${id}/status`),
+  deleteDocument: (id: number) =>
+    request.delete<unknown, ApiEnvelope<{ document_id: number; deleted_chunks: number }>>(`/ai/documents/${id}`),
   indexReports: () => request.post<unknown, ApiEnvelope<{ indexed: number; failed_document_ids: number[]; partial_document_ids?: number[]; queued_document_ids?: number[] }>>('/ai/documents/index-reports'),
   /**
    * document_types 在后端是枚举强校验(list[AIDocumentType])，传非法值直接 42200，

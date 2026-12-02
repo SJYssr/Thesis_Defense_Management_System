@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { aiApi, listKnowledgeMaterials, uploadApi } from '@/api/common'
 import type { PracticeMaterialKind, UploadPolicy } from '@/types/api'
 import StatusTag from '@/components/StatusTag.vue'
@@ -44,6 +44,7 @@ async function upload(kind: PracticeMaterialKind, file: File) {
 const docs = ref<any[]>([])
 const config = ref<any>(null)
 const busy = ref(false)
+const deletingId = ref<number | null>(null)
 let timer: ReturnType<typeof setInterval> | undefined
 
 const indexedCount = computed(() => docs.value.filter(d => d.index_status === 'SUCCESS').length)
@@ -78,6 +79,29 @@ async function index(id?: number) {
     try { await load() } finally { busy.value = false }
   }
 }
+
+async function removeDoc(row: any) {
+  if (deletingId.value !== null || busy.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确定删除「${row.document_name}」吗？将同步移除该文档的检索片段与向量索引（不影响已提交的正式毕业材料）。`,
+      '删除知识库文档',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  deletingId.value = row.id
+  try {
+    await aiApi.deleteDocument(row.id)
+    ElMessage.success('已删除知识库文档')
+  } catch {
+    /* 请求层已显示错误原因 */
+  } finally {
+    deletingId.value = null
+    await load()
+  }
+}
 onMounted(() => {
   void loadPolicy()
   load()
@@ -109,7 +133,20 @@ onUnmounted(() => clearInterval(timer))
       <el-table-column prop="chunk_count" label="片段数" width="85" />
       <el-table-column label="索引状态" width="110"><template #default="{ row }"><StatusTag :status="row.index_retry_at ? 'RETRY_WAIT' : row.index_status" /></template></el-table-column>
       <el-table-column label="最近更新" width="165"><template #default="{ row }">{{ (row.indexed_at || row.created_at || '—').replace('T', ' ').slice(0, 16) }}</template></el-table-column>
-      <el-table-column label="操作" width="100"><template #default="{ row }"><el-button link type="primary" :loading="busy" @click="index(row.id)">重建索引</el-button></template></el-table-column>
+      <el-table-column label="操作" width="150">
+        <template #default="{ row }">
+          <el-button link type="primary" :loading="busy" :disabled="deletingId === row.id" @click="index(row.id)">重建索引</el-button>
+          <el-button
+            link
+            type="danger"
+            :loading="deletingId === row.id"
+            :disabled="busy || row.index_status === 'PROCESSING'"
+            @click="removeDoc(row)"
+          >
+            删除
+          </el-button>
+        </template>
+      </el-table-column>
     </el-table>
     <el-alert v-for="d in docs.filter(d => d.error_message)" :key="d.id" type="error" :title="`${d.document_name}：${d.error_message}`" :closable="false" style="margin-top:12px" />
     <div class="knowledge-info">
