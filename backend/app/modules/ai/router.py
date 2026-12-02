@@ -538,6 +538,25 @@ def generate_ppt_outline(user: CurrentUser = Depends(require_student), db: Sessi
     return ResponseUtil.success(DefenseService(db).generate_ppt_outline(user.profile_id, user.id))
 
 
+@router.post("/ppt-outline/stream")
+def generate_ppt_outline_stream(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+    """流式生成答辩 PPT 大纲(SSE): stage -> delta* -> result -> done."""
+    _check_ai_rate(user, db)
+
+    def event_stream():
+        from app.db.session import SessionLocal
+
+        local_db = SessionLocal()
+        try:
+            for event in DefenseService(local_db).generate_ppt_outline_stream(user.profile_id, user.id):
+                yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
+        finally:
+            local_db.close()
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 class PptOutlinePage(BaseModel):
     page: int | str | None = None
     title: str = ""
@@ -579,6 +598,27 @@ def analyse_progress(student_id: int, user: CurrentUser = Depends(require_teache
     PermissionService.ensure_teacher_can_access_student(db, user, student_id)
     _check_ai_rate(user, db)
     return ResponseUtil.success(ProgressAnalysisService(db).analyse(student_id, user.id))
+
+
+@router.post("/progress/student/{student_id}/analyse/stream")
+def analyse_progress_stream(student_id: int, user: CurrentUser = Depends(require_teacher_or_admin),
+                            db: Session = Depends(get_db)):
+    """流式生成教师 AI 进度分析(SSE): stage -> snapshot -> delta* -> result -> done."""
+    PermissionService.ensure_teacher_can_access_student(db, user, student_id)
+    _check_ai_rate(user, db)
+
+    def event_stream():
+        from app.db.session import SessionLocal
+
+        local_db = SessionLocal()
+        try:
+            for event in ProgressAnalysisService(local_db).analyse_stream(student_id, user.id):
+                yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
+        finally:
+            local_db.close()
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 # ---------- RAG 检索质量评测(roadmap 九十一/九十二章, 管理员) ----------
