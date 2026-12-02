@@ -1,13 +1,32 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Loading } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
+import { useAiTasksStore, type BackgroundTaskItem } from '@/stores/aiTasks'
 import { aiEnabled, loadPublicConfig, schoolName, systemName } from '@/stores/app'
 import { notificationApi } from '@/api/common'
 
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
+const aiTasks = useAiTasksStore()
+
+watch(() => userStore.user?.id, (id) => aiTasks.syncOwner(id), { immediate: true })
+watch(() => route.path, (path) => aiTasks.setCurrentRoute(path), { immediate: true })
+
+function openBackgroundTask(task: BackgroundTaskItem) {
+  if (task.kind === 'progress' && task.studentId) {
+    aiTasks.selectedProgressStudentId = task.studentId
+  }
+  router.push(task.path)
+}
+
+function stopBackgroundTask(task: BackgroundTaskItem) {
+  if (task.kind === 'chat') aiTasks.stopChatStream()
+  else if (task.kind === 'ppt') aiTasks.stopPptStream()
+  else if (task.kind === 'progress' && task.studentId) aiTasks.stopProgressStream(task.studentId)
+}
 
 const isStudent = computed(() => userStore.role === 'STUDENT')
 const sidebarWidth = computed(() => isStudent.value ? '220px' : '264px')
@@ -433,6 +452,42 @@ onUnmounted(() => {
 
         <div class="topbar-right">
           <el-popover
+            v-if="aiTasks.backgroundTasks.length"
+            placement="bottom-end"
+            trigger="click"
+            :width="340"
+            popper-style="max-width: calc(100vw - 24px)"
+          >
+            <template #reference>
+              <button type="button" class="ai-bg-pill" :class="{ running: aiTasks.runningCount > 0 }">
+                <el-icon v-if="aiTasks.runningCount > 0" class="is-loading"><Loading /></el-icon>
+                <span>{{ aiTasks.runningCount > 0 ? `AI 后台生成中 (${aiTasks.runningCount})` : 'AI 任务已完成' }}</span>
+              </button>
+            </template>
+            <div class="notif-header">
+              <span>后台 AI 流式任务</span>
+              <small style="color: #909399">切换页面不会中断</small>
+            </div>
+            <div class="bg-task-list">
+              <div v-for="t in aiTasks.backgroundTasks" :key="t.id" class="bg-task-item">
+                <div class="bg-task-main" @click="openBackgroundTask(t)">
+                  <div class="bg-task-head">
+                    <el-tag size="small" :type="t.status === 'running' ? 'primary' : t.status === 'error' ? 'danger' : 'success'">
+                      {{ t.status === 'running' ? '生成中' : t.status === 'error' ? '异常' : '已完成' }}
+                    </el-tag>
+                    <span class="bg-task-title">{{ t.title }}</span>
+                  </div>
+                  <div class="bg-task-detail">{{ t.detail }}</div>
+                </div>
+                <div class="bg-task-actions">
+                  <el-button link type="primary" size="small" @click="openBackgroundTask(t)">查看</el-button>
+                  <el-button v-if="t.status === 'running'" link type="danger" size="small" @click="stopBackgroundTask(t)">停止</el-button>
+                </div>
+              </div>
+            </div>
+          </el-popover>
+
+          <el-popover
             placement="bottom-end"
             trigger="click"
             :width="360"
@@ -820,6 +875,45 @@ onUnmounted(() => {
   color: #c0c4cc;
   margin-top: 2px;
 }
+
+.ai-bg-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s;
+}
+.ai-bg-pill:hover { background: #dbeafe; }
+.ai-bg-pill:not(.running) {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #15803d;
+}
+.bg-task-list { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.bg-task-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+}
+.bg-task-main { flex: 1; min-width: 0; cursor: pointer; }
+.bg-task-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.bg-task-title { font-size: 13px; font-weight: 500; color: #1f2937; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-task-detail { font-size: 12px; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-task-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
 .student-shell .sidebar { background: #112b50; }
 .student-shell .logo { padding: 0 18px; height: 60px; gap: 8px; }

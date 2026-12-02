@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
-import { SESSION_EXPIRED_MESSAGE, authorizedFetch } from '@/api/sse'
+import { authorizedFetch } from '@/api/sse'
 import { aiApi, healthApi } from '@/api/common'
 import { useUserStore } from '@/stores/user'
+import { useAiTasksStore, type ChatMessage } from '@/stores/aiTasks'
 import {
   aiAvailabilityNotice,
   citationLine,
@@ -16,31 +18,15 @@ import {
 import type {
   AiChatStep,
   AiCitationSource,
-  AiCitationsPayload,
   AiChatDonePayload,
   AiHealthSnapshot,
-  SuperAgentCapabilities,
 } from '@/types/api'
 
-interface Message {
-  role: 'user' | 'assistant'
-  content: string
-  /** 旧单轮路径: meta 事件里的 chunk 引用(保持原样显示, 不与 citations 重复) */
-  sources?: AiCitationSource[]
-  streaming?: boolean
-  /** Super-Agent 路由出的主专家标签 */
-  specialistLabel?: string
-  /** Agent 多步路径: step 事件按到达顺序累积; 为空表示后端走了单轮, 不渲染思考区块 */
-  steps: AiChatStep[]
-  /** citations 事件; checked=false 表示核验没跑, 此时不显示重写/移除提示 */
-  citations: AiCitationsPayload | null
-  /** done.degraded === true: 降级作答(未经过多步检索) */
-  degraded: boolean
-  /** el-collapse 的展开项: 默认空数组 = 默认折叠 */
-  openSteps: string[]
-}
+type Message = ChatMessage
 
+const route = useRoute()
 const userStore = useUserStore()
+const aiTasks = useAiTasksStore()
 const isStudent = computed(() => userStore.role === 'STUDENT')
 const pageTitle = computed(() => {
   if (userStore.role === 'ADMIN') return '教务 Super-Agent 运维助手'
@@ -50,17 +36,19 @@ const pageTitle = computed(() => {
 const pageSubtitle = computed(() => {
   if (userStore.role === 'ADMIN') return 'PostgreSQL 实时态势 + RediSearch 向量检索 + 教务只读工具'
   if (userStore.role === 'TEACHER') return '严格隔离至本人指导学生与评委场次，辅助审核与风险排查'
-  return 'Super-Agent 专家路由 + Agent-RAG 混合检索，溯源引用拒绝幻觉'
+  return 'Super-Agent 专家路由 + Agent-RAG 混合检索，切换页面保持后台异步生成'
 })
 
-const messages = ref<Message[]>([])
+const messages = computed(() => aiTasks.chat.messages)
 const input = ref('')
-const sending = ref(false)
+const sending = computed(() => aiTasks.chat.sending)
 const listRef = ref<HTMLElement>()
 /** 多步检索开关: 默认开启, 关闭时请求体 agent=false 走单轮老路径 */
 const agentEnabled = ref(true)
+agentEnabled.value = aiTasks.chat.agentEnabled
+watch(agentEnabled, (v) => { aiTasks.chat.agentEnabled = v })
 const aiNotice = ref<AiNotice | null>(null)
-const capabilities = ref<SuperAgentCapabilities | null>(null)
+const capabilities = computed(() => aiTasks.chat.capabilities)
 
 const hasMessages = computed(() => messages.value.length > 0)
 const vectorModeTag = computed(() => {
@@ -112,100 +100,55 @@ function observationOf(step: AiChatStep): string {
   return truncate(step.observation, 200)
 }
 
-let activeAbort: AbortController | null = null
-
 function stopStream() {
-  activeAbort?.abort()
-  activeAbort = null
+  aiTasks.stopChatStream()
+}
+
+function clearMessages() {
+  if (sending.value) return
+  aiTasks.chat.messages = []
 }
 
 async function send() {
   const q = input.value.trim()
   if (!q || sending.value) return
   input.value = ''
-  const history = messages.value
+  const history = aiTasks.chat.messages
     .filter((m) => !m.streaming && m.role)
     .slice(-8)
     .map((m) => ({ role: m.role, content: m.content }))
 
-  messages.value.push({ role: 'user', content: q, steps: [], citations: null, degraded: false, openSteps: [] })
+  aiTasks.chat.messages.push({ role: 'user', content: q, steps: [], citations: null, degraded: false, openSteps: [] })
   const assistantMsg = emptyAssistant()
-  messages.value.push(assistantMsg)
-  sending.value = true
+  aiTasks.chat.messages.push(assistantMsg)
+  const reactiveAssistant = aiTasks.chat.messages[aiTasks.chat.messages.length - 1]
   scrollToBottom()
 
-  activeAbort?.abort()
-  const controller = new AbortController()
-  activeAbort = controller
+  const useStudentRoute = isStudent.value
+  const studentBody = JSON.stringify({ query: q, history, agent: agentEnabled.value })
+  const superAgentBody = JSON.stringify({ query: q, history })
 
-  try {
-    // 流式接口走不了 axios 拦截器，用 authorizedFetch 复用同一套 token 过期/401 恢复策略
-    const resp = isStudent.value
-      ? await authorizedFetch('/api/v1/ai/chat/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          // agent 为可选字段: true 让后端走多步(规划-查询-观察-作答), false 走原单轮
-          body: JSON.stringify({ query: q, history, agent: agentEnabled.value }),
-        })
-      : await authorizedFetch('/api/v1/ai/super-agent/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({ query: q, history }),
-        })
-    if (!resp.ok || !resp.body) {
-      const errBody = await resp.json().catch(() => null)
-      const msg = (errBody && typeof errBody.message === 'string' && errBody.message) || `HTTP ${resp.status}`
-      throw new Error(msg)
-    }
-    const reader = resp.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const events = buffer.split('\n\n')
-      buffer = events.pop() || ''
-      for (const evt of events) {
-        const lines = evt.split('\n')
-        let eventType = ''
-        let dataStr = ''
-        for (const line of lines) {
-          if (line.startsWith('event:')) eventType = line.slice(6).trim()
-          else if (line.startsWith('data:')) dataStr += line.slice(5).trim()
-        }
-        if (!eventType) continue
-        let data: any
-        try {
-          data = JSON.parse(dataStr)
-        } catch {
-          continue // 忽略不完整分片
-        }
-        handleEvent(assistantMsg, eventType, data)
-      }
-      scrollToBottom()
-    }
-    assistantMsg.streaming = false
-  } catch (e: any) {
-    if (e?.name === 'AbortError') {
-      if (!assistantMsg.content) assistantMsg.content = '（已停止生成）'
-      assistantMsg.streaming = false
-      return
-    }
-    // 会话失效时 session 侧已弹提示并跳转 /login，这里只把状态体现在气泡里
-    assistantMsg.content +=
-      e?.message === SESSION_EXPIRED_MESSAGE
-        ? `\n\n> ⚠️ ${SESSION_EXPIRED_MESSAGE}`
-        : `\n\n> ⚠️ 请求失败: ${e.message}`
-    assistantMsg.streaming = false
-  } finally {
-    if (activeAbort === controller) activeAbort = null
-    sending.value = false
-    scrollToBottom()
-  }
+  // 交由全局 Pinia Store 托管 SSE 读取与 AbortController，切换路由时不自动取消
+  aiTasks.beginChatStream({
+    question: q,
+    routePath: route.path,
+    assistantMsg: reactiveAssistant,
+    fetchResponse: (signal) =>
+      useStudentRoute
+        ? authorizedFetch('/api/v1/ai/chat/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal,
+            body: studentBody,
+          })
+        : authorizedFetch('/api/v1/ai/super-agent/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal,
+            body: superAgentBody,
+          }),
+    onEvent: handleEvent,
+  })
 }
 
 /**
@@ -290,6 +233,7 @@ function verificationVisible(m: Message): boolean {
 }
 
 onMounted(async () => {
+  scrollToBottom()
   const [healthRes, capRes] = await Promise.allSettled([
     healthApi.ai(),
     aiApi.superAgentCapabilities(),
@@ -300,13 +244,18 @@ onMounted(async () => {
     aiNotice.value = null
   }
   if (capRes.status === 'fulfilled') {
-    capabilities.value = capRes.value?.data ?? null
+    aiTasks.chat.capabilities = capRes.value?.data ?? null
   }
 })
 
-onBeforeUnmount(() => {
-  stopStream()
-})
+// 监听后台异步流更新，仅在当前页面挂载时自动滚到底部；卸载时不中止流
+watch(
+  () => {
+    const last = aiTasks.chat.messages[aiTasks.chat.messages.length - 1]
+    return `${aiTasks.chat.messages.length}:${last?.content.length ?? 0}:${last?.steps.length ?? 0}`
+  },
+  () => scrollToBottom(),
+)
 
 const suggestions = [
   '我的系统为什么选择 Redis 做向量存储?',
@@ -337,6 +286,7 @@ const suggestions = [
       </div>
       <div class="header-right">
         <span class="header-hint">{{ pageSubtitle }}</span>
+        <el-button v-if="hasMessages" link size="small" :disabled="sending" @click="clearMessages">清空对话</el-button>
         <el-tooltip v-if="isStudent" content="关闭后只做单轮检索作答, 不展示规划与工具调用过程" placement="top">
           <span class="agent-switch">
             <el-switch v-model="agentEnabled" size="small" :disabled="sending" />

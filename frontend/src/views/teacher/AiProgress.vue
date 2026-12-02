@@ -53,10 +53,29 @@
               <el-option v-for="s in students" :key="s.student_id" :label="`${s.student_name} · ${s.student_no}`" :value="s.student_id" />
             </el-select>
             <el-button type="primary" :loading="busy" :disabled="!selectedId" @click="analyse()">
-              <el-icon><MagicStick /></el-icon>&nbsp;生成分析
+              <el-icon><MagicStick /></el-icon>&nbsp;流式分析
             </el-button>
+            <el-button v-if="busy" type="danger" plain size="default" @click="stopAnalyse()">停止</el-button>
           </div>
-          <template v-if="analysis">
+          <div v-if="busy" class="ai-conclusion streaming-box">
+            <div class="ai-risk-row">
+              <el-icon class="is-loading" color="#2563eb"><Loading /></el-icon>
+              <span class="stream-stage">{{ currentTask?.stageText || '正在流式分析中…' }}</span>
+              <small v-if="currentTask?.snapshot" class="muted-note">
+                规则引擎: {{ riskCn(currentTask.snapshot.rule_risk) }} · 进度 {{ currentTask.snapshot.progress_percent }}%
+              </small>
+            </div>
+            <div class="stream-tip">切换页面或其他学生不会中断本次分析，完成后自动保留结果</div>
+            <pre v-if="currentTask?.streamPreview" class="stream-text">{{ currentTask.streamPreview }}▍</pre>
+          </div>
+          <el-alert
+            v-else-if="currentTask?.error"
+            type="error"
+            :title="currentTask.error"
+            :closable="false"
+            show-icon
+          />
+          <template v-else-if="analysis">
             <div class="ai-conclusion">
               <div class="ai-risk-row">
                 <span>风险评估:</span>
@@ -66,7 +85,7 @@
               <p class="ai-text">{{ analysis.summary }}</p>
             </div>
           </template>
-          <div v-else class="ai-conclusion empty">选择学生并点击「生成分析」，AI 将结合规则引擎进度、阶段材料与截止时间给出评估结论。</div>
+          <div v-else class="ai-conclusion empty">选择学生并点击「流式分析」，AI 将结合规则引擎进度、阶段材料与截止时间流式输出评估结论（切换页面不中断）。</div>
         </div>
       </el-col>
     </el-row>
@@ -180,12 +199,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import echarts, { type ECharts } from '@/utils/echarts'
 import { ElMessage } from 'element-plus'
-import { MagicStick, Promotion } from '@element-plus/icons-vue'
+import { Loading, MagicStick, Promotion } from '@element-plus/icons-vue'
 import { progressApi } from '@/api/business'
-import { aiApi } from '@/api/common'
+import { useAiTasksStore } from '@/stores/aiTasks'
 
 const USERS_ICON = '<path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm7 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20c0-3 3.2-5 7-5s7 2 7 5v1H2v-1zm15.5-3.6c2.1.5 4.5 1.9 4.5 3.6v1h-4.2c.1-.3.2-.7.2-1v-1c0-.9-.2-1.8-.5-2.6z"/>'
 const CHECK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L6.4 11.8l1.5-1.5 2.9 2.9 5.3-5.3 1.5 1.5-6.8 6.8z"/>'
@@ -307,58 +326,42 @@ async function load() {
   renderCharts()
 }
 
-/* ---------- AI 分析 ---------- */
-const selectedId = ref<number>()
-const analysisResult = ref<{ studentId: number; data: any; time: string }>()
-const displayedResult = computed(() =>
-  analysisResult.value?.studentId === selectedId.value ? analysisResult.value : undefined,
+/* ---------- AI 分析（跨页面/跨学生异步持久化，切页不取消） ---------- */
+const aiTasks = useAiTasksStore()
+const selectedId = computed<number | undefined>({
+  get: () => aiTasks.selectedProgressStudentId,
+  set: (val) => { aiTasks.selectedProgressStudentId = val },
+})
+const currentTask = computed(() =>
+  selectedId.value !== undefined ? aiTasks.progressTasks[selectedId.value] : undefined,
 )
-const analysis = computed(() => displayedResult.value?.data)
-const analysisTime = computed(() => displayedResult.value?.time)
+const analysis = computed(() => currentTask.value?.data)
+const analysisTime = computed(() => currentTask.value?.time || '')
+const busy = computed(() => currentTask.value?.streaming === true)
 const suggestedReminder = computed(() => {
   const text = analysis.value?.recommended_reminder
   return typeof text === 'string' ? text.trim() : ''
 })
-let requestVersion = 0
-const activeRequest = ref<number>()
-const busy = computed(() => activeRequest.value !== undefined)
 
-function discardAnalysis() {
-  ++requestVersion
-  activeRequest.value = undefined
-  analysisResult.value = undefined
-}
-
-// Invalidate immediately, including an A → B → A switch before the next render.
-watch(selectedId, discardAnalysis, { flush: 'sync' })
-
-async function analyse(id?: number) {
+function analyse(id?: number) {
   if (id !== undefined) selectedId.value = id
   const studentId = selectedId.value
-  if (studentId === undefined || busy.value) return
-  const version = ++requestVersion
-  activeRequest.value = version
-  analysisResult.value = undefined
-  try {
-    const { data } = await aiApi.analyseProgress(studentId)
-    if (version !== requestVersion || selectedId.value !== studentId) return
-    analysisResult.value = {
-      studentId,
-      data,
-      time: new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
-    }
-  } catch {
-    /* 已提示 */
-  } finally {
-    if (activeRequest.value === version) activeRequest.value = undefined
+  if (studentId === undefined) return
+  const target = students.value.find(s => s.student_id === studentId)
+  aiTasks.startProgressStream(studentId, target?.student_name)
+}
+
+function stopAnalyse() {
+  if (selectedId.value !== undefined) {
+    aiTasks.stopProgressStream(selectedId.value)
   }
 }
 
 function useSuggestion() {
-  const result = displayedResult.value
   const preset = suggestedReminder.value
-  if (!result || !preset) return
-  const target = students.value.find(s => s.student_id === result.studentId)
+  const studentId = selectedId.value
+  if (studentId === undefined || !preset) return
+  const target = students.value.find(s => s.student_id === studentId)
   if (target) remind(target, preset)
 }
 
@@ -393,7 +396,7 @@ async function sendReminder() {
 
 onMounted(load)
 onBeforeUnmount(() => {
-  discardAnalysis()
+  // 切换页面不取消后台流式分析，仅清理当前页图表实例
   if (resizeHandler) window.removeEventListener('resize', resizeHandler)
   charts.forEach(c => c.dispose())
 })
@@ -593,6 +596,29 @@ onBeforeUnmount(() => {
 .s-passed { color: #27ae60; background: #e4f7ec; }
 .s-warn { color: #d97706; background: #fef3c7; }
 .s-high { color: #e74c3c; background: #fdeaea; }
+
+.streaming-box {
+  background: #f8fbff;
+  border: 1px solid #dbeafe;
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.stream-stage { font-size: 12px; font-weight: 600; color: #1d4ed8; }
+.stream-tip { font-size: 11px; color: #64748b; margin-top: 4px; }
+.stream-text {
+  margin: 8px 0 0;
+  padding: 8px;
+  max-height: 110px;
+  overflow-y: auto;
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 4px;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 @media (max-width: 900px) {
   .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
