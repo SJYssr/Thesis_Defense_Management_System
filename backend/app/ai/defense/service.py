@@ -1035,3 +1035,79 @@ class DefenseService:
                                latency_ms=int((datetime.now() - started).total_seconds() * 1000)))
         self.db.commit()
         return data
+
+    def generate_ppt_outline_stream(self, student_id: int, user_id: int):
+        """流式生成答辩 PPT 大纲: stage -> delta* -> result -> done."""
+        started = datetime.now()
+        model_name = "unknown"
+        context = ""
+        pieces: list[str] = []
+        status = "FAILED"
+        try:
+            yield {"event": "stage", "data": {"step": "retrieve", "message": "正在检索论文、阶段材料与模拟答辩薄弱点…"}}
+            topic = self._get_topic(student_id)
+            chunks = self.rag.retrieve("系统架构 设计 实现 测试 创新", student_id, top_k=8)
+            context = self.rag.build_context(chunks)
+            last_session = self.db.execute(
+                select(AIDefenseSession).where(AIDefenseSession.student_id == student_id,
+                                               AIDefenseSession.status == "FINISHED",
+                                               AIDefenseSession.summary.is_not(None))
+                .order_by(AIDefenseSession.id.desc())
+            ).scalars().first()
+            defense_summary = ""
+            if last_session and last_session.summary:
+                try:
+                    report = json.loads(last_session.summary)
+                    defense_summary = f"综合得分{report.get('overall_score')}; 薄弱点: {'; '.join(report.get('weaknesses', [])[:3])}"
+                except json.JSONDecodeError:
+                    pass
+
+            yield {
+                "event": "stage",
+                "data": {
+                    "step": "generate",
+                    "message": f"已召回 {len(chunks)} 条知识片段，正在流式编排《{topic.title}》PPT 大纲…",
+                    "chunks": len(chunks),
+                    "topic": topic.title,
+                },
+            }
+            llm = LLMFactory.get()
+            model_name = llm.name
+            system_prompt = resolve_system_prompt(self.db, "PPT_OUTLINE")
+            user_prompt = ppt_outline_prompt(topic.title, context, defense_summary)
+            for piece in llm.stream(system_prompt, user_prompt):
+                if piece:
+                    pieces.append(piece)
+                    yield {"event": "delta", "data": piece}
+
+            raw = "".join(pieces)
+            try:
+                data = extract_json(raw)
+            except ValueError:
+                logger.warning("流式 PPT 大纲返回非 JSON, 已回落固定模板: %s", raw[:200])
+                data = self._fallback_ppt_outline(topic.title)
+            status = "SUCCESS"
+            yield {"event": "result", "data": data}
+            yield {"event": "done", "data": {"status": "SUCCESS", "pages": len(data.get("pages") or [])}}
+        except GeneratorExit:
+            status = "CANCELLED"
+            raise
+        except Exception as exc:  # noqa: BLE001 — 流式异常转为 SSE error, 不中断契约
+            logger.exception("流式 PPT 大纲生成失败")
+            yield {"event": "error", "data": {"message": str(exc) or "PPT 大纲生成失败，请稍后重试"}}
+            yield {"event": "done", "data": {"status": "FAILED"}}
+        finally:
+            raw = "".join(pieces)
+            try:
+                self.db.add(AIUsageLog(
+                    user_id=user_id,
+                    scene="PPT_OUTLINE",
+                    model=model_name,
+                    input_tokens=len(context),
+                    output_tokens=len(raw),
+                    latency_ms=int((datetime.now() - started).total_seconds() * 1000),
+                ))
+                self.db.commit()
+            except Exception:  # noqa: BLE001
+                self.db.rollback()
+                logger.exception("PPT 大纲流式用量记录写入失败(status=%s)", status)
