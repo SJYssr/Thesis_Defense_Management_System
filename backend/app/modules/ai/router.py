@@ -173,6 +173,52 @@ def document_status(document_id: int, user: CurrentUser = Depends(require_studen
                                  "chunk_count": doc.chunk_count, "error_message": public_index_error(doc.error_message)})
 
 
+@router.delete("/documents/{document_id}")
+def delete_document(document_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+    """删除学生本人知识库文档, 同步清理 PostgreSQL 分块与 RediSearch 向量索引(不影响正式毕业材料)."""
+    from sqlalchemy import delete as sql_delete
+
+    from app.ai.rag.vector_projection import apply_projection, record_projection
+    from app.models.ai import AIDocumentChunk
+    from app.models.system import SysFile
+
+    doc = db.execute(
+        select(AIDocument).where(AIDocument.id == document_id).with_for_update()
+    ).scalar_one_or_none()
+    if doc is None or doc.scope != "STUDENT" or doc.student_id != user.profile_id:
+        raise BusinessException("文档不存在")
+    if doc.index_status == "PROCESSING":
+        raise BusinessException("该文档正在建立索引中，请稍后再删除", 40900)
+
+    chunk_ids = list(db.scalars(select(AIDocumentChunk.id).where(AIDocumentChunk.document_id == doc.id)))
+    job_id = None
+    if chunk_ids:
+        db.execute(sql_delete(AIDocumentChunk).where(AIDocumentChunk.document_id == doc.id))
+        job_id = record_projection(db, doc.id, chunk_ids)
+
+    file_id = doc.file_id
+    db.delete(doc)
+    db.flush()
+
+    # 仅解除纯练习上传文件的业务归属以便后续 GC 回收, 绝不触碰正式提交的毕业材料文件
+    if file_id is not None:
+        sf = db.get(SysFile, file_id)
+        if sf is not None and sf.business_type == "AI_PRACTICE":
+            still_used = db.scalar(select(AIDocument.id).where(AIDocument.file_id == file_id).limit(1))
+            if still_used is None:
+                sf.business_type = None
+                sf.business_id = None
+
+    db.commit()
+    if job_id is not None:
+        try:
+            apply_projection(db, job_id)
+        except Exception as exc:  # noqa: BLE001 — Redis 不可用时保留持久投影任务待后台重试
+            logger.warning("删除文档 %d 后立即清理 RediSearch 向量失败(已留后台重试): %s", document_id, exc)
+    return ResponseUtil.success({"document_id": document_id, "deleted_chunks": len(chunk_ids)},
+                                message="已删除知识库文档")
+
+
 @router.post("/documents/index-reports")
 def index_stage_reports(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     """将已通过的开题/中期/终期报告文本纳入知识库."""
