@@ -107,7 +107,10 @@ export const announcementApi = {
 }
 
 export const notificationApi = {
-  list: (params: Record<string, unknown>) => request.get('/notifications', { params }),
+  list: (params: Record<string, unknown>, signal?: AbortSignal) => {
+    const options = { params, signal, _silent: true }
+    return request.get('/notifications', options)
+  },
   markRead: (id: number) => request.post(`/notifications/${id}/read`),
   markAllRead: () => request.post('/notifications/read-all'),
 }
