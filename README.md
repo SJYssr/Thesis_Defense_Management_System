@@ -116,7 +116,7 @@ npm run build && npm run check:contract && npm run verify:401
 
 RAG 检索实验：在 backend 目录执行 `.venv/bin/python rag_experiment.py`；真实回答实验需先配置供应商。
 
-生产环境备份-恢复验收记录见 `docs/prod-restore-drill.md`（五容器部署 + nginx 端到端 + 行级校验闭环）。
+三角色流程、浏览器页面、后台队列和 PostgreSQL 恢复的最近一次本地验收见[全项目审查记录](docs/project-audit-2026-12-03.md)。当前备份与恢复步骤见[数据库迁移说明](docs/postgresql-migration.md#postgresql-备份恢复)。
 
 ## 三、核心设计
 
