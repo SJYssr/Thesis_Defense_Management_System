@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.ai.vector.store import vector_store
-from app.core.exceptions import BusinessException, register_exception_handlers
+from app.core.exceptions import BusinessException, ResourceNotFoundException, register_exception_handlers
 from app.core.permissions import CurrentUser, require_teacher
 from app.db.base import Base
 from app.db.session import get_db
@@ -250,6 +250,23 @@ class MaterialReviewCycleTest(unittest.TestCase):
 
     def _processes(self):
         return self.db.execute(select(GraduationProcess)).scalars().all()
+
+    def test_teacher_detail_uses_the_requested_material_topic_and_history(self):
+        self.db.add(GraduationTopic(id=2, title="新学年题目", teacher_id=1, max_students=1, status="PUBLISHED"))
+        self.db.get(GraduationCycle, 2).topic_id = 2
+        self.db.add(GraduationMaterial(id=2, student_id=1, cycle_id=2, topic_id=2, teacher_id=1,
+                                       status="DRAFT"))
+        self.db.commit()
+        _review_material(self.db, 1, TEACHER, "approve", "旧学年审核")
+        old = json.loads(material_router.teacher_material_detail(1, TEACHER, self.db).body)["data"]
+        new = json.loads(material_router.teacher_material_detail(2, TEACHER, self.db).body)["data"]
+        self.assertEqual((old["topic_title"], new["topic_title"]), ("毕业设计题目", "新学年题目"))
+        self.assertEqual([(r["reviewer_name"], r["comment"]) for r in old["review_history"]],
+                         [("导师甲", "旧学年审核")])
+        self.assertEqual(new["review_history"], [])
+        other = CurrentUser(id=99, username="other", real_name="其他老师", role="TEACHER", profile_id=99)
+        with self.assertRaises(ResourceNotFoundException):
+            material_router.teacher_material_detail(1, other, self.db)
 
     def test_approve_writes_process_for_own_cycle_not_active_one(self):
         _review_material(self.db, 1, TEACHER, "approve", "通过")

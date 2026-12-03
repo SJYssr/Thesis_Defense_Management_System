@@ -17,7 +17,7 @@ import unittest
 from datetime import datetime as dt
 from datetime import timedelta
 
-from sqlalchemy import BigInteger, Integer, create_engine
+from sqlalchemy import BigInteger, Integer, create_engine, event
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessException
@@ -247,6 +247,27 @@ class SelectionFilterTest(unittest.TestCase):
 
 class MaterialFilterTest(unittest.TestCase):
     """验收 1-6: 材料审核列表(教师端/管理员端)."""
+
+    def test_list_displays_matching_topic_without_queries_per_material(self):
+        with new_session() as db:
+            seed(db)
+            statements = []
+
+            def count_query(*args):
+                statements.append(1)
+
+            event.listen(db.get_bind(), "before_cursor_execute", count_query)
+            try:
+                first = mat_teacher(db, page_size=1)
+                single_count = len(statements)
+                statements.clear()
+                page = mat_teacher(db, page_size=20)
+                self.assertEqual(len(statements), single_count)
+            finally:
+                event.remove(db.get_bind(), "before_cursor_execute", count_query)
+            self.assertEqual(first["items"][0]["topic_title"], "重合题目30")
+            self.assertEqual(len(page["items"]), 20)
+            self.assertEqual(page["items"][-1]["topic_title"], "选题题目11")
 
     def test_keyword_hit_at_25th_row_returns_one_and_total_one_teacher(self):
         with new_session() as db:
