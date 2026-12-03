@@ -11,6 +11,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -84,6 +85,7 @@ class DefenseSession(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(16), default="DRAFT", index=True,
                                         comment="DRAFT/READY/PUBLISHED/IN_PROGRESS/FINISHED/CANCELLED")
     revision: Mapped[int] = mapped_column(Integer, default=0, comment="并发修改乐观锁")
+    cancelled_as_draft: Mapped[bool | None] = mapped_column(Boolean, comment="取消时仍是未发布草稿，历史来源未知时为空")
     created_by: Mapped[int | None] = mapped_column(BigInteger)
 
     __table_args__ = (

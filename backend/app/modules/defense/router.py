@@ -183,8 +183,8 @@ def my_sessions(user: CurrentUser = Depends(get_current_user), db: Session = Dep
             select(DefenseAssignment, DefenseSession, GraduationCycle)
             .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
             .join(GraduationCycle, GraduationCycle.id == DefenseAssignment.cycle_id)
-            .where(GraduationCycle.student_id == user.profile_id,
-                   DefenseSession.status != SessionStatus.DRAFT.value)
+            .where(GraduationCycle.student_id == user.profile_id, DefenseSession.status != SessionStatus.DRAFT.value,
+                   DefenseSession.cancelled_as_draft.is_not(True))
             .order_by(DefenseSession.starts_at.desc())
         ).all()
         items = []
@@ -224,7 +224,7 @@ def get_session(session_id: int, user: CurrentUser = Depends(get_current_user), 
         raise ResourceNotFoundException("场次不存在")
     if user.role == "ADMIN":
         return ResponseUtil.success(session_item(db, s))
-    if user.role == "STUDENT" and s.status == SessionStatus.DRAFT.value:
+    if user.role == "STUDENT" and (s.status == SessionStatus.DRAFT.value or s.cancelled_as_draft):
         raise ResourceNotFoundException("场次尚未发布")
     # 学生/教师仅可见与自己相关的场次
     if user.role == "TEACHER":
@@ -274,8 +274,9 @@ def cancel_session(session_id: int, body: SessionCancel, user: CurrentUser = Dep
     s = cancel_session_flow(db, session_id, user, reason)  # 任意活态 -> CANCELLED, 原因必填
     db.add(OperationLog(user_id=user.id, username=user.username, module="DEFENSE", action="CANCEL_SESSION",
                         detail=f"取消场次#{s.id}: {reason or '未说明'}"))
-    _notify_session_members(db, s, title=f"答辩场次取消: {STAGE_CN.get(s.stage, s.stage)}",
-                            content=f"场次「{s.title or s.id}」已取消。原因: {reason or '未说明'}")
+    if not s.cancelled_as_draft:
+        _notify_session_members(db, s, title=f"答辩场次取消: {STAGE_CN.get(s.stage, s.stage)}",
+                                content=f"场次「{s.title or s.id}」已取消。原因: {reason}")
     db.commit()
     return ResponseUtil.success(session_item(db, s), message="场次已取消")
 
