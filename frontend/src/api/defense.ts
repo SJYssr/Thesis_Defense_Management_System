@@ -52,7 +52,7 @@ export const defenseApi = {
   removeExaminer: (sessionId: number, examinerId: number) =>
     request.delete(`/defense-sessions/${sessionId}/examiners/${examinerId}`),
   mine: () => request.get('/defense-sessions/mine'),
-  acknowledge: (assignmentId: number) => request.post(`/defense-assignments/${assignmentId}/acknowledge`),
+  acknowledge: (assignmentId: number, revision: number) => request.post(`/defense-assignments/${assignmentId}/acknowledge`, { revision }),
 }
 
 // ---------- 评阅与评分(P2) ----------

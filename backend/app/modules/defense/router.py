@@ -7,7 +7,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, ResourceNotFoundException
@@ -312,7 +312,7 @@ def patch_session(session_id: int, body: SessionPatch, user: CurrentUser = Depen
     if s.status in (SessionStatus.CANCELLED.value, SessionStatus.FINISHED.value):
         raise BusinessException("该场次已结束或取消, 不能修改")
 
-    before = (s.starts_at, s.ends_at, s.location)
+    before = (s.starts_at, s.ends_at, s.location, s.online_link or "")
     if body.starts_at is not None:
         s.starts_at = body.starts_at
     if body.ends_at is not None:
@@ -333,14 +333,18 @@ def patch_session(session_id: int, body: SessionPatch, user: CurrentUser = Depen
         s.title = body.title
 
     published = s.status == SessionStatus.PUBLISHED.value
-    if s.status == SessionStatus.IN_PROGRESS.value and before != (s.starts_at, s.ends_at, s.location):
+    arrangement_changed = before != (s.starts_at, s.ends_at, s.location, s.online_link or "")
+    if s.status == SessionStatus.IN_PROGRESS.value and arrangement_changed:
         raise BusinessException("答辩已经开始，不能改期")
-    if published and (before[0] != s.starts_at or before[1] != s.ends_at or before[2] != s.location):
+    if published and arrangement_changed:
         if not (body.change_reason or "").strip():
             raise BusinessException("已发布场次改期必须填写变更原因")
         conflicts = validate_session(db, s)
         if conflicts:
             raise ConflictException("改期存在排期冲突：" + "；".join(c["detail"] for c in conflicts))
+        db.execute(update(DefenseAssignment).where(
+            DefenseAssignment.session_id == s.id, DefenseAssignment.seat_status == SeatStatus.SCHEDULED.value
+        ).values(acknowledged_at=None))
         db.add(DefenseScheduleChange(
             session_id=s.id, revision_before=body.revision,
             before_starts_at=before[0], before_ends_at=before[1], before_location=before[2],
@@ -398,11 +402,12 @@ def add_assignments(session_id: int, body: AssignmentAdd, user: CurrentUser = De
         db.add(a)
         db.flush()
         added.append(a.id)
-        sp_user = db.execute(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id)).scalar()
-        if sp_user:
-            push_notification(db, user_id=sp_user, type="SYSTEM",
-                              title=f"答辩排期通知: {STAGE_CN.get(s.stage, s.stage)}",
-                              content=f"您已安排参加 {s.starts_at:%Y-%m-%d %H:%M} 的答辩, 地点: {s.location or '线上'}")
+        if s.status in (SessionStatus.PUBLISHED.value, SessionStatus.IN_PROGRESS.value):
+            sp_user = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id))
+            if sp_user:
+                push_notification(db, user_id=sp_user, type="SYSTEM", business_type="DEFENSE_SESSION", business_id=s.id,
+                                  title=f"答辩排期通知: {STAGE_CN.get(s.stage, s.stage)}",
+                                  content=f"您已安排参加 {s.starts_at:%Y-%m-%d %H:%M} 的答辩, 地点: {s.location or '线上'}")
     db.commit()
     return ResponseUtil.success({"added": added}, message=f"已排入 {len(added)} 名学生")
 
@@ -910,11 +915,26 @@ def reopen_score(score_id: int, body: ReopenRequest, user: CurrentUser = Depends
 
 # ---------- 学生: 我的答辩 ----------
 
+class ScheduleAcknowledgment(BaseModel):
+    revision: int = Field(ge=0)
+
+
 @router.post("/defense-assignments/{assignment_id}/acknowledge")
-def acknowledge(assignment_id: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def acknowledge(assignment_id: int, body: ScheduleAcknowledgment | None = None,
+                user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     a = _get_assignment_or_404(db, assignment_id)
     _ensure_student_own_assignment(db, a, user)
-    a.acknowledged_at = datetime.now()
+    # 与改期、移出名单共用场次行锁；拿锁后重读席位，不能把旧安排的确认写到新安排上。
+    session = load_session(db, a.session_id)
+    a = db.get(DefenseAssignment, assignment_id, with_for_update=True, populate_existing=True)
+    if a is None:
+        raise ResourceNotFoundException("该答辩席位已移除")
+    if session.status not in (SessionStatus.PUBLISHED.value, SessionStatus.IN_PROGRESS.value) or a.seat_status != SeatStatus.SCHEDULED.value:
+        raise BusinessException("当前席位无需确认，请查看最新答辩安排")
+    if body is not None and session.revision != body.revision:
+        raise ConflictException("答辩安排已更新，请核对最新安排后再次确认")
+    if a.acknowledged_at is None:
+        a.acknowledged_at = datetime.now()
     db.commit()
     return ResponseUtil.success(message="已确认")
 

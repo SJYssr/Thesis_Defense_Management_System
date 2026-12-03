@@ -13,7 +13,7 @@ const effectiveTotal = ref(0)
 let listSequence = 0
 const rescheduleVisible = ref(false)
 const rescheduling = ref(false)
-const changeForm = reactive({ startsAt: '', endsAt: '', reason: '' })
+const changeForm = reactive({ startsAt: '', endsAt: '', location: '', onlineLink: '', reason: '' })
 const stats = ref<any>({})
 const query = reactive({ academic_year: '', stage: '', status: '' })
 const years = ref<string[]>([])
@@ -213,6 +213,8 @@ async function markSeat(a: any, status: string) {
 function openReschedule() {
   changeForm.startsAt = detail.value.starts_at
   changeForm.endsAt = detail.value.ends_at
+  changeForm.location = detail.value.location || ''
+  changeForm.onlineLink = detail.value.online_link || ''
   changeForm.reason = ''
   rescheduleVisible.value = true
 }
@@ -222,15 +224,21 @@ async function reschedule() {
     ElMessage.warning('请填写开始和结束时间，结束时间须晚于开始时间')
     return
   }
+  const s = detail.value
+  if (s.starts_at === changeForm.startsAt && s.ends_at === changeForm.endsAt &&
+      (s.location || '') === changeForm.location.trim() && (s.online_link || '') === changeForm.onlineLink.trim()) {
+    ElMessage.info('请先修改时间、地点或线上链接')
+    return
+  }
   if (!changeForm.reason.trim()) {
     ElMessage.warning('请填写改期原因')
     return
   }
-  const s = detail.value
   rescheduling.value = true
   try {
     await defenseApi.patch(s.id, {
       starts_at: changeForm.startsAt, ends_at: changeForm.endsAt,
+      location: changeForm.location.trim(), online_link: changeForm.onlineLink.trim(),
       revision: s.revision, change_reason: changeForm.reason.trim(),
     })
     rescheduleVisible.value = false
@@ -427,6 +435,8 @@ onMounted(async () => {
         <el-form-item label="结束时间">
           <el-date-picker v-model="changeForm.endsAt" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss" />
         </el-form-item>
+        <el-form-item label="地点"><el-input v-model="changeForm.location" maxlength="255" /></el-form-item>
+        <el-form-item label="线上链接"><el-input v-model="changeForm.onlineLink" maxlength="512" /></el-form-item>
         <el-form-item label="改期原因"><el-input v-model="changeForm.reason" type="textarea" maxlength="500" /></el-form-item>
       </el-form>
       <template #footer>

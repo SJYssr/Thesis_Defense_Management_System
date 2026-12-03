@@ -13,6 +13,7 @@ import threading
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
@@ -153,6 +154,54 @@ class SessionStateMachineTest(unittest.TestCase):
         self.assertEqual(s.status, SessionStatus.IN_PROGRESS.value)
         finish_session(self.db, s.id, ADMIN)
         self.assertEqual(s.status, SessionStatus.FINISHED.value)
+
+    def test_draft_roster_only_notifies_students_on_publication(self):
+        from app.modules.defense import router
+
+        session = _session(self.db)
+        _examiners(self.db)
+        with patch.object(router, "push_notification") as added, patch.object(service, "push_notification") as published:
+            router.add_assignments(session.id, router.AssignmentAdd(cycle_ids=[1]), ADMIN, self.db)
+            added.assert_not_called()
+            router.publish_session(session.id, ADMIN, self.db)
+            recipients = [call.kwargs["user_id"] for call in published.call_args_list]
+            self.assertEqual(recipients.count(21), 1)
+            router.add_assignments(session.id, router.AssignmentAdd(cycle_ids=[2]), ADMIN, self.db)
+            self.assertEqual([call.kwargs["user_id"] for call in added.call_args_list], [22])
+
+    def test_acknowledgment_tracks_the_schedule_seen_by_the_student(self):
+        from app.modules.defense import router
+
+        student = SimpleNamespace(id=21, role="STUDENT", profile_id=1)
+        session = _session(self.db)
+        assignment = _assignment(self.db)
+        _examiners(self.db)
+        with self.assertRaises(BusinessException):
+            router.acknowledge(assignment.id, user=student, db=self.db)
+        publish_session(self.db, session.id, ADMIN)
+        seen = router.ScheduleAcknowledgment(revision=session.revision)
+        router.acknowledge(assignment.id, seen, student, self.db)
+        first = assignment.acknowledged_at
+        router.acknowledge(assignment.id, seen, student, self.db)
+        self.assertEqual(assignment.acknowledged_at, first)
+        with patch.object(router, "_notify_session_members") as notified:
+            router.patch_session(session.id, router.SessionPatch(revision=session.revision, location="B202",
+                                                                 change_reason="更换场地"), ADMIN, self.db)
+            notified.assert_called_once()
+        self.assertIsNone(assignment.acknowledged_at)
+        with self.assertRaises(ConflictException):
+            router.acknowledge(assignment.id, seen, student, self.db)
+        self.assertIsNone(assignment.acknowledged_at)
+        router.acknowledge(assignment.id, router.ScheduleAcknowledgment(revision=session.revision), student, self.db)
+        self.assertIsNotNone(assignment.acknowledged_at)
+        with self.assertRaisesRegex(BusinessException, "原因"):
+            router.patch_session(session.id, router.SessionPatch(revision=session.revision,
+                                                                 online_link="https://meeting.example/new"), ADMIN, self.db)
+        self.db.rollback()
+        self.assertIsNotNone(assignment.acknowledged_at)
+        cancel_session(self.db, session.id, ADMIN, "取消场次")
+        with self.assertRaises(BusinessException):
+            router.acknowledge(assignment.id, user=student, db=self.db)
 
     def test_start_before_publish_rejected(self):
         """未发布就 start -> 40003(核心验收)."""
