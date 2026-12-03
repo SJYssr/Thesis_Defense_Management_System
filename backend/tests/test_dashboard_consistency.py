@@ -8,22 +8,24 @@ import unittest
 from datetime import datetime
 from unittest.mock import patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, null
 from sqlalchemy.orm import Session
 
 from app.core.permissions import CurrentUser
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
 from app.models.business import (
+    FinalDefense,
     GraduationCycle,
     GraduationMaterial,
     GraduationProcess,
     GraduationSchedule,
+    MidtermReport,
     OpeningReport,
     TopicSelection,
 )
 from app.models.defense import ArchivePackage, DefenseResult
-from app.models.user import StudentProfile, SysUser
+from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.dashboard.router import admin_analytics, admin_stats, defense_stats, home
 from app.modules.progress.router import admin_progress_summary, teacher_students_progress
 
@@ -153,6 +155,47 @@ class D65ArchiveRateTest(unittest.TestCase):
             self.assertEqual(data["archive_archived"], 1)
             self.assertEqual(data["archive_rate"], 100.0)
         engine.dispose()
+
+
+class AdminReviewIndicatorsTest(unittest.TestCase):
+    def test_teacher_cards_exclude_soft_deletions_but_include_disabled_accounts(self):
+        engine = _engine()
+        self.addCleanup(engine.dispose)
+        with Session(engine) as db:
+            for i in range(1, 4):
+                db.add(SysUser(id=i, username=f"t{i}", real_name="教师", role="TEACHER", password_hash="x",
+                               status=0 if i == 2 else 1, deleted_at=datetime.now() if i == 3 else None))
+                db.add(TeacherProfile(id=i, user_id=i, teacher_no=f"T{i}"))
+            db.commit()
+            for endpoint in (home, admin_analytics):
+                with self.subTest(endpoint=endpoint.__name__):
+                    self.assertEqual(_data(endpoint(user=ADMIN, db=db))["cards"]["teacher_count"], 2)
+
+    def test_both_reports_count_review_decisions_only_in_current_year(self):
+        engine = _engine()
+        self.addCleanup(engine.dispose)
+        with Session(engine) as db:
+            db.add(GraduationSchedule(id=1, academic_year="2025-2026", is_active=1))
+            stages = [(OpeningReport, "开题", "开题"), (MidtermReport, "中期", "中期"),
+                      (FinalDefense, "终期材料", "终期"), (GraduationMaterial, "毕业材料", None)]
+            for i, status in enumerate(("APPROVED", "REJECTED", "RESUBMIT_REQUIRED", "SUBMITTED", "DRAFT", "APPROVED"), 1):
+                db.add(GraduationCycle(id=i, student_id=i, academic_year="2024-2025" if i == 6 else "2025-2026"))
+                for model, _, _ in stages:
+                    extra = {"title": "开题报告"} if model is OpeningReport else {}
+                    db.add(model(id=i, cycle_id=i, student_id=i, teacher_id=1, topic_id=1, status=status, **extra))
+            for i, status in [(1, "APPROVED"), (2, "REJECTED"), (3, "PENDING"), (4, "CANCELLED"), (6, "APPROVED")]:
+                db.add(TopicSelection(id=i, student_id=i, cycle_id=i, topic_id=1, teacher_id=1, status=status,
+                                      active_flag=null() if status in ("REJECTED", "CANCELLED") else 1))
+            db.commit()
+            analytics = {row["name"]: row["value"] for row in _data(admin_analytics(user=ADMIN, db=db))["pass_rates"]}
+            counts = {row["name"]: (row["value"], row["total"]) for row in _data(admin_stats(user=ADMIN, db=db))["pass_counts"]}
+            for _, analytics_name, stats_name in stages:
+                with self.subTest(stage=analytics_name):
+                    self.assertEqual(analytics[analytics_name], 33.3)
+                    if stats_name is not None:
+                        self.assertEqual(counts[stats_name], (1, 3))
+            self.assertEqual(analytics["选题"], 50.0)
+            self.assertEqual(counts["选题"], (1, 2))
 
 
 class D66StatsContractTest(unittest.TestCase):

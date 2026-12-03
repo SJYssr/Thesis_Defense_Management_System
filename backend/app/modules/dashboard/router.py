@@ -37,6 +37,25 @@ def _current_year_cycles(db: Session):
     return select(GraduationCycle.id).where(GraduationCycle.academic_year == academic_year_for(db))
 
 
+def _teacher_count(db: Session) -> int:
+    return db.scalar(select(func.count(TeacherProfile.id))
+                     .join(SysUser, SysUser.id == TeacherProfile.user_id)
+                     .where(SysUser.deleted_at.is_(None)))
+
+
+def _stage_review_counts(db: Session, model, year_cycles) -> tuple[int, int]:
+    """同学年已有审核结论的记录，返回通过数及已审核数。"""
+    conditions = [model.cycle_id.in_(year_cycles),
+                  model.status.in_(("APPROVED", "REJECTED", "RESUBMIT_REQUIRED"))]
+    if model is TopicSelection:
+        # 驳回会释放 active_flag 以允许再申请，原记录仍有审核结论。
+        conditions.append((model.active_flag == 1) | (model.status == "REJECTED"))
+    approved, reviewed = db.execute(select(
+        func.count(model.id).filter(model.status == "APPROVED"), func.count(model.id)
+    ).where(*conditions)).one()
+    return approved, reviewed
+
+
 def _completed_count(db: Session) -> int:
     """D63/D64: "已完成/已毕业"唯一口径.
 
@@ -204,7 +223,7 @@ def admin_analytics(user: CurrentUser = Depends(get_current_user), db: Session =
     year_cycles = _current_year_cycles(db)  # 进度类统计的唯一范围
     active_students = StudentProfile.deleted_at.is_(None)
     student_total = db.execute(select(func.count(StudentProfile.id)).where(active_students)).scalar_one()
-    teacher_total = db.execute(select(func.count(TeacherProfile.id))).scalar_one()
+    teacher_total = _teacher_count(db)
     topic_total = db.execute(select(func.count(GraduationTopic.id)).where(GraduationTopic.deleted_at.is_(None))).scalar_one()
     selected_total = db.execute(select(func.count(func.distinct(TopicSelection.student_id))).where(
         TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1,
@@ -245,12 +264,7 @@ def admin_analytics(user: CurrentUser = Depends(get_current_user), db: Session =
     ]
     pass_rates = []
     for name, model in stage_models:
-        base = [model.cycle_id.in_(year_cycles)]
-        if model is TopicSelection:
-            base.append(model.active_flag == 1)
-        approved = db.execute(select(func.count(model.id)).where(*base, model.status == "APPROVED")).scalar_one()
-        reviewed = db.execute(select(func.count(model.id)).where(*base, model.status.in_(
-            ["APPROVED", "REJECTED", "RESUBMIT_REQUIRED", "SUBMITTED"]))).scalar_one()
+        approved, reviewed = _stage_review_counts(db, model, year_cycles)
         pass_rates.append({"name": name, "value": round(approved / reviewed * 100, 1) if reviewed else 0})
 
     topic_types = db.execute(select(GraduationTopic.topic_type, func.count(GraduationTopic.id))
@@ -401,7 +415,7 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
             "role": "ADMIN",
             "cards": {
                 "student_count": db.execute(select(func.count(StudentProfile.id)).where(StudentProfile.deleted_at.is_(None))).scalar(),
-                "teacher_count": db.execute(select(func.count(TeacherProfile.id))).scalar(),
+                "teacher_count": _teacher_count(db),
                 "topic_count": db.execute(select(func.count(GraduationTopic.id)).where(GraduationTopic.deleted_at.is_(None))).scalar(),
                 "selected_count": db.execute(select(func.count(TopicSelection.id)).where(
                     TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1,
@@ -526,23 +540,12 @@ def admin_stats(user: CurrentUser = Depends(get_current_user), db: Session = Dep
         TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1,
         TopicSelection.cycle_id.in_(year_cycles))).scalar_one()
 
-    def _stage_counts(model) -> tuple[int, int]:
-        """(已通过数, 已评审数) —— 原 _rate 的死代码在此真正启用, 且带 cycle 过滤."""
-        conditions = [model.cycle_id.in_(year_cycles)]
-        if model is TopicSelection:
-            conditions.append(model.active_flag == 1)
-        approved = db.execute(select(func.count(model.id)).where(
-            *conditions, model.status == "APPROVED")).scalar_one()
-        reviewed = db.execute(select(func.count(model.id)).where(
-            *conditions, model.status.in_(["APPROVED", "REJECTED", "RESUBMIT_REQUIRED", "SUBMITTED"]))).scalar_one()
-        return approved, reviewed
-
     year_process_total = db.execute(select(func.count(GraduationProcess.id)).where(
         GraduationProcess.cycle_id.in_(year_cycles))).scalar_one()
     pass_counts = []
     for _name, _model in (("选题", TopicSelection), ("开题", OpeningReport),
                           ("中期", MidtermReport), ("终期", FinalDefense)):
-        _approved, _reviewed = _stage_counts(_model)
+        _approved, _reviewed = _stage_review_counts(db, _model, year_cycles)
         pass_counts.append({"name": _name, "value": _approved, "total": _reviewed})
     # D64: "已毕业"柱与后台"已完成"同源(completed_at 投影 + 当前学年), 不再数材料审核通过
     pass_counts.append({"name": "已毕业", "value": _completed_count(db), "total": year_process_total})
