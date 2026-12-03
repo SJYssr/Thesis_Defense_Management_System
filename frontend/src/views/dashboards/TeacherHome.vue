@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import SectionContent from '@/components/SectionContent.vue'
+import { usePageSection } from '@/utils/usePageSection'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { useUserStore } from '@/stores/user'
 import { dashboardApi } from '@/api/common'
@@ -20,21 +22,18 @@ const greeting = computed(() => {
 const teacherName = computed(() => `${userStore.user?.real_name || ''}老师`)
 
 /* ===== 统计卡（5 张，按设计稿） ===== */
-const home = ref<any>({ cards: {}, announcements: [], unread: 0 })
-const activity = ref<any>({ published_topics: 0, student_stages: {}, tasks: { pending: [], doing: [], done: [] },
-  task_counts: { pending: 0, doing: 0, done: 0 }, schedules: [] })
+const home = usePageSection(async () => (await dashboardApi.home()).data)
+const activity = usePageSection(async () => (await dashboardApi.teacherActivity()).data)
 const statCards = computed(() => [
-  { key: 'topics', label: '我的题目', value: home.value.cards.topic_count || 0, icon: 'doc', tileBg: '#d7e9fd', iconColor: '#1878fd', sub: `已发布 <b>${activity.value.published_topics || 0}</b>` },
-  { key: 'students', label: '指导学生', value: home.value.cards.student_count || 0, icon: 'users', tileBg: '#ddf6e7', iconColor: '#34c77b', sub: `进行中 <b class="g">${activity.value.task_counts.doing || 0}</b>` },
-  { key: 'pending', label: '待审核任务', value: activity.value.task_counts.pending || 0, icon: 'clipboard', tileBg: '#feefdc', iconColor: '#f59e0b', sub: '选题、材料待审核' },
-  { key: 'done', label: '已完成审核', value: activity.value.task_counts.done || 0, icon: 'check', tileBg: '#ece7fc', iconColor: '#8b5cf6', sub: '本人审核记录' },
-  { key: 'notice', label: '近期公告', value: home.value.announcements.length, icon: 'bell', tileBg: '#fde3e3', iconColor: '#e83a3a', sub: `未读通知 <b class="r">${home.value.unread || 0}</b>` },
+  { key: 'topics', label: '我的题目', value: home.data?.cards.topic_count, icon: 'doc', tileBg: '#d7e9fd', iconColor: '#1878fd', sub: '已发布', detail: activity.data?.published_topics ?? '—' },
+  { key: 'students', label: '指导学生', value: home.data?.cards.student_count, icon: 'users', tileBg: '#ddf6e7', iconColor: '#34c77b', sub: '进行中', detail: activity.data?.task_counts.doing ?? '—' },
+  { key: 'pending', label: '待审核任务', value: activity.data?.task_counts.pending, icon: 'clipboard', tileBg: '#feefdc', iconColor: '#f59e0b', sub: '选题、材料待审核' },
+  { key: 'done', label: '已完成审核', value: activity.data?.task_counts.done, icon: 'check', tileBg: '#ece7fc', iconColor: '#8b5cf6', sub: '本人审核记录' },
+  { key: 'notice', label: '近期公告', value: home.data?.announcements.length, icon: 'bell', tileBg: '#fde3e3', iconColor: '#e83a3a', sub: '未读通知', detail: home.data?.unread ?? '—' },
 ])
 const CARD_PATH: Record<string, string> = {
   topics: '/teacher/topics',
   students: '/teacher/students',
-  pending: '/teacher/selections',
-  done: '/teacher/home',
   notice: '/announcements',
 }
 
@@ -49,10 +48,22 @@ const ICON_PATHS: Record<string, string> = {
 
 /* ===== 我的任务 ===== */
 const taskTab = ref<'pending' | 'doing' | 'done'>('pending')
+const taskTabsElement = ref<HTMLElement>()
+async function openCard(key: string) {
+  if (key === 'pending' || key === 'done') {
+    taskTab.value = key
+    await nextTick()
+    const tab = taskTabsElement.value?.querySelector<HTMLButtonElement>('.active')
+    tab?.focus({ preventScroll: true })
+    tab?.scrollIntoView({ block: 'nearest' })
+  } else {
+    router.push(CARD_PATH[key])
+  }
+}
 const TASK_TABS = computed(() => [
-  { key: 'pending' as const, label: '待处理', count: activity.value.task_counts.pending || 0 },
-  { key: 'doing' as const, label: '进行中', count: activity.value.task_counts.doing || 0 },
-  { key: 'done' as const, label: '已完成', count: activity.value.task_counts.done || 0 },
+  { key: 'pending' as const, label: '待处理', count: activity.data?.task_counts.pending ?? '—' },
+  { key: 'doing' as const, label: '进行中', count: activity.data?.task_counts.doing ?? '—' },
+  { key: 'done' as const, label: '已完成', count: activity.data?.task_counts.done ?? '—' },
 ])
 
 interface TaskRow {
@@ -64,16 +75,16 @@ interface TaskRow {
   path: string
 }
 
-const taskRows = computed<TaskRow[]>(() => activity.value.tasks[taskTab.value] || [])
+const taskRows = computed<TaskRow[]>(() => activity.data?.tasks[taskTab.value] || [])
 
 /* ===== 我的学生情况（环形图） ===== */
 const donutRef = ref<HTMLDivElement>()
 const STAGE_DATA = computed(() => [
-  { name: '选题中', value: activity.value.student_stages.SELECTION || 0, color: '#4a9eff' },
-  { name: '开题阶段', value: activity.value.student_stages.OPENING || 0, color: '#34c77b' },
-  { name: '中期阶段', value: activity.value.student_stages.MIDTERM || 0, color: '#f5a623' },
-  { name: '终期及材料', value: (activity.value.student_stages.FINAL || 0) + (activity.value.student_stages.MATERIAL || 0), color: '#b18cf5' },
-  { name: '已完成', value: activity.value.student_stages.COMPLETED || 0, color: '#c3cad6' },
+  { name: '选题中', value: activity.data?.student_stages.SELECTION || 0, color: '#4a9eff' },
+  { name: '开题阶段', value: activity.data?.student_stages.OPENING || 0, color: '#34c77b' },
+  { name: '中期阶段', value: activity.data?.student_stages.MIDTERM || 0, color: '#f5a623' },
+  { name: '终期及材料', value: (activity.data?.student_stages.FINAL || 0) + (activity.data?.student_stages.MATERIAL || 0), color: '#b18cf5' },
+  { name: '已完成', value: activity.data?.student_stages.COMPLETED || 0, color: '#c3cad6' },
 ])
 
 const renderDonut = usePageCharts(chartOn => {
@@ -94,22 +105,21 @@ const renderDonut = usePageCharts(chartOn => {
 })
 
 /* ===== 系统公告 ===== */
-const ANNOUNCEMENTS = computed(() => (home.value.announcements || []).map((a: any) => ({
+const ANNOUNCEMENTS = computed(() => (home.data?.announcements || []).map((a: any) => ({
   title: a.title, tag: a.priority === 'URGENT' ? '紧急' : a.priority === 'IMPORTANT' ? '重要' : '通知',
   tagClass: a.priority === 'URGENT' || a.priority === 'IMPORTANT' ? 't-important' : 't-notice',
   date: (a.publish_time || '').slice(0, 10),
 })))
 
 /* ===== 近期日程 ===== */
-const SCHEDULES = computed(() => (activity.value.schedules || []).map((s: any) => ({
+const SCHEDULES = computed(() => (activity.data?.schedules || []).map((s: any) => ({
   id: s.id, date: s.starts_at.slice(5, 10), week: '答辩', title: s.title,
   time: `${s.starts_at.slice(11, 16)} - ${s.ends_at.slice(11, 16)}`, place: s.location,
 })))
 
-onMounted(() => Promise.allSettled([
-  dashboardApi.home().then(response => { home.value = response.data }),
-  dashboardApi.teacherActivity().then(response => { activity.value = response.data }).finally(renderDonut),
-]))
+watch(() => activity.status, status => {
+  if (status === 'ready') renderDonut()
+}, { flush: 'post' })
 </script>
 
 <template>
@@ -155,16 +165,16 @@ onMounted(() => Promise.allSettled([
 
     <!-- ===== 统计卡（5 张） ===== -->
     <div class="stat-cards">
-      <div v-for="c in statCards" :key="c.key" class="stat-card" @click="router.push(CARD_PATH[c.key])">
-        <div class="stat-icon" :style="{ background: c.tileBg, color: c.iconColor }">
-          <svg viewBox="0 0 24 24" fill="currentColor" v-html="ICON_PATHS[c.icon]" />
-        </div>
-        <div class="stat-info">
-          <div class="stat-label">{{ c.label }}</div>
-          <div class="stat-num">{{ c.value }}</div>
-          <div class="stat-sub" v-html="c.sub" />
-        </div>
-      </div>
+      <button v-for="c in statCards" :key="c.key" type="button" class="stat-card" @click="openCard(c.key)">
+        <span class="stat-icon" :style="{ background: c.tileBg, color: c.iconColor }">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" v-html="ICON_PATHS[c.icon]" />
+        </span>
+        <span class="stat-info">
+          <span class="stat-label">{{ c.label }}</span>
+          <span class="stat-num">{{ c.value ?? '—' }}</span>
+          <span class="stat-sub">{{ c.sub }} <b v-if="c.detail !== undefined" :class="c.key">{{ c.detail }}</b></span>
+        </span>
+      </button>
     </div>
 
     <!-- ===== 我的任务 + 我的学生情况 ===== -->
@@ -173,67 +183,71 @@ onMounted(() => Promise.allSettled([
         <div class="card-head">
           <span class="card-title"><i class="head-ic"><svg viewBox="0 0 24 24" fill="currentColor" v-html="ICON_PATHS.clipboard" /></i>我的任务</span>
         </div>
-        <div class="task-tabs">
+        <div ref="taskTabsElement" class="task-tabs">
           <button
             v-for="t in TASK_TABS" :key="t.key"
             class="task-tab" :class="{ active: taskTab === t.key }"
-            @click="taskTab = t.key"
+            :aria-pressed="taskTab === t.key" @click="taskTab = t.key"
           >
             {{ t.label }}（{{ t.count }}）
           </button>
         </div>
-        <el-table :data="taskRows" class="task-table" empty-text="暂无此类任务">
-          <el-table-column type="index" label="序号" min-width="46" align="center" />
-          <el-table-column prop="type" label="任务类型" min-width="100" />
-          <el-table-column prop="student" label="学生姓名" min-width="86" />
-          <el-table-column prop="topic" label="题目名称" min-width="200" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span class="topic-text">{{ row.topic }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="时间" min-width="130"><template #default="{ row }">{{ row.time ? row.time.replace('T', ' ').slice(0, 16) : '—' }}</template></el-table-column>
-          <el-table-column label="状态" min-width="78" align="center">
-            <template #default="{ row }">
-              <span class="status-tag" :class="row.status === '待审核' ? 's-pending' : row.status === '进行中' ? 's-doing' : 's-done'">{{ row.status }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" min-width="66" align="center">
-            <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="router.push(row.path)">查看</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div class="task-mobile-list">
-          <div v-if="!taskRows.length" class="home-empty">暂无此类任务</div>
-          <article v-for="(row, index) in taskRows" :key="`${taskTab}-${index}`" class="task-mobile-item">
-            <div class="task-mobile-top"><strong>{{ row.type }}</strong><span class="status-tag" :class="row.status === '待审核' ? 's-pending' : row.status === '进行中' ? 's-doing' : 's-done'">{{ row.status }}</span></div>
-            <p>{{ row.student }} · {{ row.topic }}</p>
-            <div class="task-mobile-bottom"><time>{{ row.time ? row.time.replace('T', ' ').slice(0, 16) : '—' }}</time><el-button link type="primary" @click="router.push(row.path)">查看</el-button></div>
-          </article>
-        </div>
+        <SectionContent :status="activity.status" label="审核任务" @retry="activity.load">
+          <el-table :data="taskRows" class="task-table" empty-text="暂无此类任务">
+            <el-table-column type="index" label="序号" min-width="46" align="center" />
+            <el-table-column prop="type" label="任务类型" min-width="100" />
+            <el-table-column prop="student" label="学生姓名" min-width="86" />
+            <el-table-column prop="topic" label="题目名称" min-width="200" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="topic-text">{{ row.topic }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="时间" min-width="130"><template #default="{ row }">{{ row.time ? row.time.replace('T', ' ').slice(0, 16) : '—' }}</template></el-table-column>
+            <el-table-column label="状态" min-width="78" align="center">
+              <template #default="{ row }">
+                <span class="status-tag" :class="row.status === '待审核' ? 's-pending' : row.status === '进行中' ? 's-doing' : 's-done'">{{ row.status }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" min-width="66" align="center">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="router.push(row.path)">查看</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="task-mobile-list">
+            <div v-if="!taskRows.length" class="home-empty">暂无此类任务</div>
+            <article v-for="(row, index) in taskRows" :key="`${taskTab}-${index}`" class="task-mobile-item">
+              <div class="task-mobile-top"><strong>{{ row.type }}</strong><span class="status-tag" :class="row.status === '待审核' ? 's-pending' : row.status === '进行中' ? 's-doing' : 's-done'">{{ row.status }}</span></div>
+              <p>{{ row.student }} · {{ row.topic }}</p>
+              <div class="task-mobile-bottom"><time>{{ row.time ? row.time.replace('T', ' ').slice(0, 16) : '—' }}</time><el-button link type="primary" @click="router.push(row.path)">查看</el-button></div>
+            </article>
+          </div>
+        </SectionContent>
       </div>
 
       <div class="card donut-card">
         <div class="card-head">
           <span class="card-title"><i class="head-ic"><svg viewBox="0 0 24 24" fill="currentColor" v-html="ICON_PATHS.users" /></i>我的学生情况</span>
-          <a class="more-link" @click="router.push('/teacher/students')">查看更多<el-icon :size="12"><ArrowRight /></el-icon></a>
+          <router-link class="more-link" to="/teacher/students">查看更多<el-icon :size="12"><ArrowRight /></el-icon></router-link>
         </div>
-        <div class="donut-wrap">
-          <div class="donut-box">
-            <div ref="donutRef" class="donut-chart" />
-            <div class="donut-center">
-              <div class="donut-num">{{ home.cards.student_count || 0 }}</div>
-              <div class="donut-label">指导学生总数</div>
+        <SectionContent :status="activity.status" label="学生阶段分布" @retry="activity.load">
+          <div class="donut-wrap">
+            <div class="donut-box">
+              <div ref="donutRef" class="donut-chart" />
+              <div class="donut-center">
+                <div class="donut-num">{{ home.data?.cards.student_count ?? '—' }}</div>
+                <div class="donut-label">指导学生总数</div>
+              </div>
+            </div>
+            <div class="donut-legend">
+              <div v-for="d in STAGE_DATA" :key="d.name" class="legend-row">
+                <span class="dot" :style="{ background: d.color }" />
+                <span class="legend-name">{{ d.name }}</span>
+                <span class="legend-val">{{ d.value }}</span>
+              </div>
             </div>
           </div>
-          <div class="donut-legend">
-            <div v-for="d in STAGE_DATA" :key="d.name" class="legend-row">
-              <span class="dot" :style="{ background: d.color }" />
-              <span class="legend-name">{{ d.name }}</span>
-              <span class="legend-val">{{ d.value }}</span>
-            </div>
-          </div>
-        </div>
+        </SectionContent>
       </div>
     </div>
 
@@ -242,52 +256,57 @@ onMounted(() => Promise.allSettled([
       <div class="card ann-card">
         <div class="card-head">
           <span class="card-title"><i class="head-ic"><svg viewBox="0 0 24 24" fill="currentColor" v-html="ICON_PATHS.bell" /></i>系统公告</span>
-          <a class="more-link" @click="router.push('/announcements')">查看更多<el-icon :size="12"><ArrowRight /></el-icon></a>
+          <router-link class="more-link" to="/announcements">查看更多<el-icon :size="12"><ArrowRight /></el-icon></router-link>
         </div>
-        <div class="ann-list">
-          <div v-if="!ANNOUNCEMENTS.length" class="home-empty">暂无公告</div>
-          <div v-for="a in ANNOUNCEMENTS" :key="a.title" class="ann-row">
-            <i class="horn-ic"><svg viewBox="0 0 24 24" fill="currentColor" v-html="ICON_PATHS.horn" /></i>
-            <span class="ann-title">{{ a.title }}</span>
-            <span class="ann-tag" :class="a.tagClass">{{ a.tag }}</span>
-            <span class="ann-date">{{ a.date }}</span>
+        <SectionContent :status="home.status" label="系统公告" @retry="home.load">
+          <div class="ann-list">
+            <div v-if="!ANNOUNCEMENTS.length" class="home-empty">暂无公告</div>
+            <div v-for="a in ANNOUNCEMENTS" :key="a.title" class="ann-row">
+              <i class="horn-ic"><svg viewBox="0 0 24 24" fill="currentColor" v-html="ICON_PATHS.horn" /></i>
+              <span class="ann-title">{{ a.title }}</span>
+              <span class="ann-tag" :class="a.tagClass">{{ a.tag }}</span>
+              <span class="ann-date">{{ a.date }}</span>
+            </div>
           </div>
-        </div>
+        </SectionContent>
       </div>
 
       <div class="card sched-card">
         <div class="card-head">
           <span class="card-title"><i class="head-ic"><svg viewBox="0 0 24 24" fill="currentColor" v-html="ICON_PATHS.doc" /></i>近期日程</span>
-          <a class="more-link" @click="router.push('/teacher/review-workbench')">查看答辩安排<el-icon :size="12"><ArrowRight /></el-icon></a>
+          <router-link class="more-link" to="/teacher/review-workbench">查看答辩安排<el-icon :size="12"><ArrowRight /></el-icon></router-link>
         </div>
-        <div class="sched-list">
-          <div v-if="!SCHEDULES.length" class="home-empty">暂无即将开始的答辩场次</div>
-          <div v-for="(s, i) in SCHEDULES" :key="s.id" class="sched-row">
-            <div class="date-box">
-              <div class="d1">{{ s.date }}</div>
-              <div class="d2">{{ s.week }}</div>
-            </div>
-            <div class="tl">
-              <span class="tl-dot" />
-              <span v-if="Number(i) < SCHEDULES.length - 1" class="tl-line" />
-            </div>
-            <div class="sched-title">{{ s.title }}</div>
-            <div class="sched-meta">
-              <el-icon :size="13"><Clock /></el-icon>
-              <span>{{ s.time }}</span>
-            </div>
-            <div class="sched-meta">
-              <el-icon :size="13"><Location /></el-icon>
-              <span>{{ s.place }}</span>
+        <SectionContent :status="activity.status" label="近期日程" @retry="activity.load">
+          <div class="sched-list">
+            <div v-if="!SCHEDULES.length" class="home-empty">暂无即将开始的答辩场次</div>
+            <div v-for="(s, i) in SCHEDULES" :key="s.id" class="sched-row">
+              <div class="date-box">
+                <div class="d1">{{ s.date }}</div>
+                <div class="d2">{{ s.week }}</div>
+              </div>
+              <div class="tl">
+                <span class="tl-dot" />
+                <span v-if="Number(i) < SCHEDULES.length - 1" class="tl-line" />
+              </div>
+              <div class="sched-title">{{ s.title }}</div>
+              <div class="sched-meta">
+                <el-icon :size="13"><Clock /></el-icon>
+                <span>{{ s.time }}</span>
+              </div>
+              <div class="sched-meta">
+                <el-icon :size="13"><Location /></el-icon>
+                <span>{{ s.place }}</span>
+              </div>
             </div>
           </div>
-        </div>
+        </SectionContent>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.teacher-home { container-type: inline-size; }
 .home-empty { padding: 24px 12px; color: #8a97ad; text-align: center; font-size: 13px; }
 /* ===== 欢迎横幅 ===== */
 .banner {
@@ -301,6 +320,7 @@ onMounted(() => Promise.allSettled([
   overflow: hidden;
   margin-bottom: 14px;
 }
+.banner-text { min-width: 0; width: 65%; overflow-wrap: anywhere; }
 .banner-text h1 {
   font-size: 27px;
   font-weight: 700;
@@ -317,7 +337,7 @@ onMounted(() => Promise.allSettled([
   right: 26px;
   bottom: 0;
   height: 118px;
-  width: 400px;
+  width: min(30%, 400px);
 }
 
 /* ===== 统计卡（5 张） ===== */
@@ -328,6 +348,7 @@ onMounted(() => Promise.allSettled([
   margin-bottom: 14px;
 }
 .stat-card {
+  font: inherit; text-align: left; border: 0;
   background: #fff;
   border-radius: 10px;
   padding: 16px 18px;
@@ -349,6 +370,7 @@ onMounted(() => Promise.allSettled([
 }
 .stat-icon svg { width: 28px; height: 28px; }
 .stat-info { flex: 1; min-width: 0; }
+.stat-info > span { display: block; }
 .stat-label {
   font-size: 14px;
   color: #5a6f8a;
@@ -367,24 +389,24 @@ onMounted(() => Promise.allSettled([
   margin-top: 4px;
   white-space: nowrap;
 }
-.stat-sub :deep(b) { font-weight: 600; color: #3b4a5f; }
-.stat-sub :deep(b.g) { color: #27ae60; }
-.stat-sub :deep(b.o) { color: #e67e22; }
-.stat-sub :deep(b.r) { color: #e83a3a; }
+.stat-sub b { font-weight: 600; color: #3b4a5f; }
+.stat-sub b.students { color: #27ae60; }
+.stat-sub b.notice { color: #e83a3a; }
 
 /* ===== 卡片通用 ===== */
 .mid-row {
   display: grid;
-  grid-template-columns: 1fr 460px;
+  grid-template-columns: minmax(0, 1fr) 460px;
   gap: 14px;
   margin-bottom: 14px;
 }
 .bottom-row {
   display: grid;
-  grid-template-columns: 1fr 1.05fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
   gap: 14px;
 }
 .card {
+  min-width: 0;
   background: #fff;
   border-radius: 10px;
   padding: 14px 18px;
@@ -432,7 +454,7 @@ onMounted(() => Promise.allSettled([
 }
 .task-tab {
   border: none;
-  outline: none;
+
   cursor: pointer;
   padding: 7px 16px;
   border-radius: 6px;
@@ -440,6 +462,7 @@ onMounted(() => Promise.allSettled([
   background: #f3f5f8;
   color: #5a6f8a;
 }
+.stat-card:focus-visible, .task-tab:focus-visible { outline: 2px solid #1878fd; outline-offset: 2px; }
 .task-tab.active {
   background: #e8f1fd;
   color: #1878fd;
@@ -568,6 +591,7 @@ onMounted(() => Promise.allSettled([
 .sched-list { display: flex; flex-direction: column; }
 .sched-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   padding: 9px 0;
@@ -616,6 +640,8 @@ onMounted(() => Promise.allSettled([
 }
 .sched-title {
   width: 150px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
   flex-shrink: 0;
   font-size: 13.5px;
   font-weight: 600;
@@ -623,12 +649,22 @@ onMounted(() => Promise.allSettled([
 }
 .sched-meta {
   display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 5px;
   font-size: 12.5px;
   color: #8a97ad;
 }
+@container (max-width: 1220px) {
+  .mid-row { grid-template-columns: minmax(0, 1fr); }
+  .stat-card { padding: 14px; gap: 8px; }
+  .stat-icon { width: 40px; height: 40px; }
+}
 @media (max-width: 700px) {
+  .banner-illus { display: none; }
+  .banner-text { width: 100%; }
+  .task-tabs { flex-wrap: wrap; }
   .task-table { display: none; }
   .task-mobile-list { display: grid; gap: 10px; }
   .task-mobile-item { padding: 12px; border: 1px solid #e7edf5; border-radius: 8px; min-width: 0; }
@@ -637,7 +673,6 @@ onMounted(() => Promise.allSettled([
   .task-mobile-bottom time { color: #8a97ad; font-size: 12px; }
   .donut-wrap { flex-wrap: wrap; justify-content: center; }
   .donut-legend { min-width: 100%; }
-  .sched-row { flex-wrap: wrap; }
   .sched-title { width: auto; flex: 1; }
 }
 </style>
