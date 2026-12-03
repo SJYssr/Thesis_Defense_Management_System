@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { authApi } from '@/api/auth'
 import { changeLoginSession, clearLoginSession, isCurrentSession, registerProfileSync } from '@/api/session'
-import { clearAuthStorage, getAccessToken } from '@/utils/token'
+import { clearAuthStorage, getAccessToken, writeSessionUser } from '@/utils/token'
 
 interface UserInfo {
   id: number
@@ -51,14 +51,15 @@ export const useUserStore = defineStore('user', {
       if (data.refresh_token) {
         localStorage.setItem('refresh_token', data.refresh_token)
       }
-      this.user = data.user
-      localStorage.setItem('user_info', JSON.stringify(data.user))
+      this.applyProfile(data.user)
       changeLoginSession()
+    },
+    applyProfile(profile: UserInfo) {
+      this.user = writeSessionUser(profile) as UserInfo
     },
     async refreshProfile() {
       const res = await authApi.getProfile()
-      this.user = res.data as UserInfo
-      localStorage.setItem('user_info', JSON.stringify(res.data))
+      this.applyProfile(res.data as UserInfo)
     },
     logout() {
       if (!isCurrentSession()) return

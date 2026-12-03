@@ -22,14 +22,14 @@
       </div>
 
       <div class="nav-card">
-        <div class="nav-item" :class="{ active: tab === 'info' }" @click="switchTab('info')">
+        <button type="button" class="nav-item" :class="{ active: tab === 'info' }" :aria-pressed="tab === 'info'" @click="switchTab('info')">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0 2c-4.4 0-8 2.2-8 5v3h16v-3c0-2.8-3.6-5-8-5z"/></svg>
           <span>个人信息</span>
-        </div>
-        <div class="nav-item" :class="{ active: tab === 'password' }" @click="switchTab('password')">
+        </button>
+        <button type="button" class="nav-item" :class="{ active: tab === 'password' }" :aria-pressed="tab === 'password'" @click="switchTab('password')">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 9V7a5 5 0 0 0-10 0v2H5v13h14V9h-2zM9 7a3 3 0 0 1 6 0v2H9V7zm4 9.7V19h-2v-2.3a2 2 0 1 1 2 0z"/></svg>
           <span>修改密码</span>
-        </div>
+        </button>
       </div>
     </div>
 
@@ -57,14 +57,14 @@
           description="为保障账号安全，请立即修改密码后再使用系统功能。"
         />
 
-        <el-form label-position="left" label-width="96px" class="pwd-form">
+        <el-form label-position="left" label-width="96px" class="pwd-form" :disabled="changing" @submit.prevent="changePwd">
           <el-form-item required>
             <template #label>原密码</template>
-            <el-input v-model="pwdForm.old_password" type="password" show-password placeholder="请输入原密码" />
+            <el-input v-model="pwdForm.old_password" type="password" autocomplete="current-password" show-password placeholder="请输入原密码" />
           </el-form-item>
           <el-form-item required>
             <template #label>新密码</template>
-            <el-input v-model="pwdForm.new_password" type="password" show-password placeholder="请输入新密码" />
+            <el-input v-model="pwdForm.new_password" type="password" autocomplete="new-password" show-password placeholder="请输入新密码" />
             <div class="pwd-tip">
               <svg viewBox="0 0 24 24" fill="none" stroke="#1878fd" stroke-width="1.6"><circle cx="12" cy="12" r="9" /><path d="M12 11v5" stroke-linecap="round" /><circle cx="12" cy="8" r="0.8" fill="#1878fd" stroke="none" /></svg>
               <span>密码长度8-20位，包含字母、数字和特殊字符中的至少两种</span>
@@ -72,14 +72,13 @@
           </el-form-item>
           <el-form-item required>
             <template #label>确认新密码</template>
-            <el-input v-model="pwdForm.confirm" type="password" show-password placeholder="请再次输入新密码" />
+            <el-input v-model="pwdForm.confirm" type="password" autocomplete="new-password" show-password placeholder="请再次输入新密码" />
           </el-form-item>
+          <div class="panel-actions">
+            <el-button class="ghost-btn" @click="resetPwd">取 消</el-button>
+            <el-button type="primary" native-type="submit" :loading="changing">确定修改</el-button>
+          </div>
         </el-form>
-
-        <div class="panel-actions">
-          <el-button class="ghost-btn" @click="resetPwd">取 消</el-button>
-          <el-button type="primary" :loading="changing" @click="changePwd">确定修改</el-button>
-        </div>
       </div>
 
       <!-- 个人信息 -->
@@ -94,7 +93,11 @@
           </div>
         </div>
 
-        <el-form label-position="left" label-width="96px" class="pwd-form">
+        <el-skeleton v-if="loading" class="profile-placeholder" :rows="4" aria-label="正在读取个人资料" aria-busy="true" />
+        <div v-else-if="loadFailed" class="profile-load-error" role="status">
+          个人资料读取失败。<el-button link type="primary" @click="load">重试</el-button>
+        </div>
+        <el-form v-else label-position="left" label-width="96px" class="pwd-form" :disabled="saving" @submit.prevent="save">
           <el-form-item label="登录名">
             <el-input :model-value="profile?.username || '-'" disabled />
           </el-form-item>
@@ -110,12 +113,11 @@
             <template #label>邮箱</template>
             <el-input v-model="form.email" placeholder="请输入邮箱" />
           </el-form-item>
+          <div class="panel-actions">
+            <el-button class="ghost-btn" :disabled="!dirty" @click="resetProfile">重 置</el-button>
+            <el-button type="primary" native-type="submit" :disabled="!dirty" :loading="saving">保存修改</el-button>
+          </div>
         </el-form>
-
-        <div class="panel-actions">
-          <el-button class="ghost-btn" @click="load">重 置</el-button>
-          <el-button type="primary" :loading="saving" @click="save">保存修改</el-button>
-        </div>
       </div>
     </div>
   </div>
@@ -145,27 +147,57 @@ function switchTab(t: string) {
   router.replace({ query: { ...route.query, tab: t } })
 }
 
-const profile = ref<any>(null)
+interface ContactProfile { username: string; real_name: string; phone?: string | null; email?: string | null }
+const profile = ref<ContactProfile | null>(null)
+const loading = ref(true)
+const loadFailed = ref(false)
 const form = reactive({ real_name: '', phone: '', email: '' })
 const pwdForm = reactive({ old_password: '', new_password: '', confirm: '' })
 const saving = ref(false)
 const changing = ref(false)
 
+const edits = computed(() => {
+  const changed: Partial<typeof form> = {}
+  if (profile.value) {
+    for (const field of ['real_name', 'phone', 'email'] as const) {
+      if (form[field] !== (profile.value[field] ?? '')) changed[field] = form[field]
+    }
+  }
+  return changed
+})
+const dirty = computed(() => Object.keys(edits.value).length > 0)
+
+function resetProfile() {
+  if (!profile.value) return
+  const { real_name, phone, email } = profile.value
+  Object.assign(form, { real_name, phone: phone ?? '', email: email ?? '' })
+}
+
 async function load() {
-  const res = await authApi.getProfile()
-  profile.value = res.data
-  Object.assign(form, { real_name: res.data.real_name, phone: res.data.phone || '', email: res.data.email || '' })
+  loadFailed.value = false
+  loading.value = true
+  try {
+    profile.value = (await authApi.getProfile()).data
+    resetProfile()
+  } catch {
+    loadFailed.value = true
+  } finally {
+    loading.value = false
+  }
 }
 
 async function save() {
+  if (saving.value || !dirty.value) return
   if (!form.real_name.trim()) {
     ElMessage.warning('请输入姓名')
     return
   }
   saving.value = true
   try {
-    await authApi.updateProfile(form)
-    await userStore.refreshProfile()
+    const { data } = await authApi.updateProfile(edits.value)
+    profile.value = data
+    resetProfile()
+    userStore.applyProfile(data)
     ElMessage.success('资料已更新')
   } catch {
     /* 已提示 */
@@ -179,6 +211,7 @@ function resetPwd() {
 }
 
 async function changePwd() {
+  if (changing.value) return
   if (!pwdForm.old_password) {
     ElMessage.warning('请输入原密码')
     return
@@ -240,6 +273,7 @@ onMounted(load)
   height: 100%;
 }
 .p-name {
+  overflow-wrap: anywhere;
   margin-top: 12px;
   font-size: 18px;
   font-weight: 700;
@@ -276,6 +310,11 @@ onMounted(load)
   padding: 8px;
 }
 .nav-item {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -342,6 +381,8 @@ onMounted(load)
   color: #8a97ad;
 }
 
+.profile-placeholder, .profile-load-error { min-height: 230px; }
+.profile-load-error { color: #687183; }
 .pwd-form {
   max-width: none;
 }
@@ -412,7 +453,8 @@ onMounted(load)
     align-items: stretch;
   }
   .profile-card {
-    flex-shrink: 0;
+    flex: 0 1 260px;
+    min-width: 0;
   }
   .nav-card {
     flex: 1;
@@ -441,5 +483,16 @@ onMounted(load)
   .panel-actions {
     padding-left: 0;
   }
+}
+@media (max-width: 600px) {
+  .side-col { flex-direction: column; gap: 8px; }
+  .profile-card { flex-basis: auto; display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 12px 16px; text-align: left; }
+  .avatar { width: 46px; height: 46px; grid-row: span 2; }
+  .p-name { margin-top: 0; }
+  .p-role { grid-column: 2; margin: 0; }
+  .p-status { grid-column: 3; grid-row: 1 / 3; margin: 0; padding: 3px 8px; }
+  .nav-card { display: flex; }
+  .nav-item { flex: 1; justify-content: center; padding: 9px 6px; }
+  .panel-card { padding: 20px 16px; }
 }
 </style>

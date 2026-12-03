@@ -25,6 +25,7 @@ import {
   getRefreshToken,
   isTokenExpired,
   readStoredUser,
+  writeSessionUser,
   decodeJwtPayload,
 } from '@/utils/token'
 
@@ -144,9 +145,9 @@ export async function syncUserProfile(): Promise<Record<string, unknown> | null>
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null
     const user = candidate as Record<string, unknown>
     if (user.id == null || String(user.id) !== pageOwner) return null
-    localStorage.setItem(USER_INFO_KEY, JSON.stringify(user))
-    profileSyncHandler?.(user)
-    return user
+    const sessionUser = writeSessionUser(user)
+    profileSyncHandler?.(sessionUser)
+    return sessionUser
   } catch {
     return null
   }
