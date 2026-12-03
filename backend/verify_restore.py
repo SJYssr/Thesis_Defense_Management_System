@@ -33,6 +33,24 @@ def table_fingerprints(engine):
     return fingerprints
 
 
+def sequence_states(engine):
+    states = {}
+    with engine.connect() as connection:
+        rows = connection.execute(text("""
+            SELECT schemaname, sequencename, data_type::text AS data_type, start_value,
+                   min_value, max_value, increment_by, cycle, cache_size
+            FROM pg_catalog.pg_sequences WHERE schemaname = current_schema()
+        """)).mappings().all()
+        quote = engine.dialect.identifier_preparer.quote_identifier
+        for row in rows:
+            schema, name = row["schemaname"], row["sequencename"]
+            state = connection.exec_driver_sql(
+                f"SELECT last_value, is_called FROM {quote(schema)}.{quote(name)}"
+            ).mappings().one()
+            states[name] = {**row, **state}
+    return states
+
+
 def file_fingerprints(root: Path):
     fingerprints = {}
     for path in sorted(root.rglob("*")):
@@ -68,25 +86,40 @@ def main():
     args = parser.parse_args()
 
     source_url = make_url(settings.sqlalchemy_database_uri)
+    if not args.restored_db.strip() or source_url.database == args.restored_db:
+        parser.error("恢复数据库必须独立于源数据库")
+    source_root = args.source_uploads.resolve()
+    restored_root = args.restored_uploads.resolve()
+    for root in (source_root, restored_root):
+        if not root.is_dir():
+            parser.error(f"上传目录不存在或不是目录: {root}")
+    if (source_root.samefile(restored_root) or source_root.is_relative_to(restored_root)
+            or restored_root.is_relative_to(source_root)):
+        parser.error("源上传目录与恢复目录必须独立，不能相同或相互包含")
     source_engine = create_engine(source_url, pool_pre_ping=True)
     restored_engine = create_engine(source_url.set(database=args.restored_db), pool_pre_ping=True)
     try:
         source_tables = table_fingerprints(source_engine)
         restored_tables = table_fingerprints(restored_engine)
-        missing_references = missing_referenced_files(restored_engine, args.restored_uploads)
+        source_sequences = sequence_states(source_engine)
+        restored_sequences = sequence_states(restored_engine)
+        missing_references = missing_referenced_files(restored_engine, restored_root)
     finally:
         source_engine.dispose()
         restored_engine.dispose()
-    source_files = file_fingerprints(args.source_uploads)
-    restored_files = file_fingerprints(args.restored_uploads)
+    source_files = file_fingerprints(source_root)
+    restored_files = file_fingerprints(restored_root)
     table_mismatches = [table for table in sorted(set(source_tables) | set(restored_tables))
                         if source_tables.get(table) != restored_tables.get(table)]
     file_mismatches = [path for path in sorted(set(source_files) | set(restored_files))
                        if source_files.get(path) != restored_files.get(path)]
+    sequence_mismatches = [name for name in sorted(set(source_sequences) | set(restored_sequences))
+                           if source_sequences.get(name) != restored_sequences.get(name)]
     result = {"tables_checked": len(source_tables), "rows_checked": sum(item["rows"] for item in source_tables.values()),
+              "sequences_checked": len(source_sequences), "sequence_mismatches": sequence_mismatches,
               "files_checked": len(source_files), "table_mismatches": table_mismatches,
               "file_mismatches": file_mismatches, "missing_referenced_files": missing_references,
-              "match": not table_mismatches and not file_mismatches and not missing_references}
+              "match": not (table_mismatches or sequence_mismatches or file_mismatches or missing_references)}
     print(json.dumps(result, ensure_ascii=False, indent=2))
     raise SystemExit(0 if result["match"] else 1)
 
