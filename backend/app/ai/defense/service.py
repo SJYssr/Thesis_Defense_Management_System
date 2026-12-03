@@ -282,10 +282,11 @@ class DefenseService:
         if any(not self._matching_pins(entry, current) for entry in evidence):
             raise BusinessException("题库与当前材料不一致，请重新生成问题")
 
-    def _pinned_hits(self, student_id, evidence, allowed_document_ids=None):
-        """Resolve saved evidence against current private passages before reusing a question."""
+    def _pinned_hits(self, student_id, evidence, allowed_document_ids=None, *, historical=False):
+        """Recheck saved anchors against private source files and their owning graduation cycle."""
         ids = [src["chunk_id"] for src in evidence["sources"] if type(src["chunk_id"]) is int]
-        hits = self.rag.practice_chunks(student_id, ids) if ids else []
+        options = {"historical": True} if historical else {}
+        hits = self.rag.practice_chunks(student_id, ids, **options) if ids else []
         return self._matching_pins(evidence, {hit.chunk_id: hit for hit in hits}, allowed_document_ids)
 
     @staticmethod
@@ -700,7 +701,9 @@ class DefenseService:
         evidence = snapshot(turn.reference_chunks)
         if evidence["sources"]:
             allowed = json.loads(session.live_document_ids) if deferred and session.live_document_ids is not None else None
-            hits = self._pinned_hits(student_id, evidence, allowed)
+            # A finished live session may be graded after rollover. Use its frozen
+            # document set and the same ownership checks as the published report.
+            hits = self._pinned_hits(student_id, evidence, allowed, historical=deferred and allowed is not None)
             # 重新索引会产生新 chunk；不把旧快照当作仍然可用的引用继续评分。
             if not hits:
                 raise BusinessException("本题的材料已更新或移除，请使用最新材料重新生成练习")
