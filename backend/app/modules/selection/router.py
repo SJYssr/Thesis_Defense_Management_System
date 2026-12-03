@@ -122,6 +122,10 @@ def apply_selection(body: ApplyRequest, user: CurrentUser = Depends(require_stud
     from app.shared.cycle import academic_year_for, ensure_cycle
     from app.shared.task_policy import ensure_task_submission_open
 
+    # 同一学生可能同时申请不同题目；先锁学生档案，串行复查资格并创建当年流程。
+    student = db.execute(select(StudentProfile.id).where(StudentProfile.id == user.profile_id).with_for_update()).scalar_one_or_none()
+    if student is None:
+        raise ResourceNotFoundException("学生档案不存在")
     GraduationWorkflowService.require_can_apply_selection(db, user.profile_id)
 
     # 选题时间窗校验(roadmap 八十五章"允许选题时间"): 以当前激活学年配置为准
@@ -150,6 +154,8 @@ def apply_selection(body: ApplyRequest, user: CurrentUser = Depends(require_stud
         select(TopicSelection).where(TopicSelection.cycle_id == cycle.id, TopicSelection.active_flag == 1).with_for_update()
     ).scalars().all()
     for o in old:
+        if o.status not in ("REJECTED", "CANCELLED"):
+            raise ConflictException("您已有进行中的选题申请, 请勿重复提交")
         o.active_flag = None
     if old:
         db.flush()

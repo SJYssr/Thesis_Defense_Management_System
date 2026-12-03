@@ -4,11 +4,13 @@ unit 部分使用 SQLite；设置 TEST_POSTGRES_URL 后，真库并发用例在�
 """
 import os
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import BigInteger, Integer, create_engine, func, select, update
+from sqlalchemy import BigInteger, Integer, create_engine, func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -26,6 +28,7 @@ from app.modules.selection.router import (
     _review_selection,
     apply_selection,
 )
+from app.shared.cycle import ensure_cycle
 from tests.postgres_support import postgres_schema
 
 TEACHER_USER = CurrentUser(id=1, username="t001", real_name="教师甲", role="TEACHER", profile_id=1)
@@ -262,6 +265,45 @@ class QuotaConcurrencyTest(unittest.TestCase):
             second = add_selection(db, topic_id=topic.id, student_id=2, status="PENDING", selection_id=2)
             db.commit()
             return topic.id, first.id, second.id
+
+    def test_double_apply_keeps_only_one_pending_application(self):
+        with self.Session() as db:
+            topic = seed(db)
+            topic_id = topic.id
+            ensure_cycle(db, STUDENT_A.profile_id)
+            db.commit()
+
+        def apply():
+            with self.Session() as db:
+                db.execute(text("SELECT set_config('application_name', current_schema(), true)"))
+                try:
+                    apply_selection(ApplyRequest(topic_id=topic_id, reason="希望研究该方向的具体工程实现"), STUDENT_A, db)
+                    return "accepted"
+                except BusinessException:
+                    return "blocked"
+
+        # 暂缓题目锁, 让两份真实提交都进入审批流程后再放行。
+        with ThreadPoolExecutor(max_workers=2) as pool, self.Session() as hold:
+            hold.execute(select(GraduationTopic.id).where(GraduationTopic.id == topic_id).with_for_update())
+            requests = [pool.submit(apply) for _ in range(2)]
+            with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as inspect:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    waiting = inspect.execute(text("""
+                        SELECT count(*) FROM pg_stat_activity WHERE application_name = current_schema()
+                        AND cardinality(pg_blocking_pids(pid)) > 0
+                    """)).scalar_one()
+                    if waiting == 2:
+                        break
+                    time.sleep(0.02)
+            hold.rollback()
+            self.assertEqual(waiting, 2)
+            self.assertCountEqual([request.result(timeout=10) for request in requests], ["accepted", "blocked"])
+
+        with self.Session() as db:
+            records = db.execute(select(TopicSelection.status, TopicSelection.active_flag)
+                                 .where(TopicSelection.student_id == STUDENT_A.profile_id)).all()
+            self.assertEqual(records, [("PENDING", 1)])
 
     def test_concurrent_approvals_cannot_exceed_max_students(self):
         topic_id, sel_a, sel_b = self._seed()
