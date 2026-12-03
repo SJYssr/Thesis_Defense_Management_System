@@ -140,7 +140,7 @@ class AIStreamingEndpointsTest(unittest.TestCase):
             resp = self.client.post("/api/v1/ai/ppt-outline/stream")
         self.assertEqual(resp.status_code, 200)
         events = _parse_sse(resp.text)
-        result = [e["data"] for e in events if e["event"] == "result"][0]
+        result = next(e["data"] for e in events if e["event"] == "result")
         self.assertGreaterEqual(len(result["pages"]), 6)
 
     def test_progress_analyse_stream_emits_snapshot_delta_result_done(self):

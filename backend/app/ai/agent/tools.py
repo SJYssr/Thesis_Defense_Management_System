@@ -972,7 +972,7 @@ ADMIN_TOOL_REGISTRY: dict[str, AgentTool] = {
 }
 
 
-def toolbox_for_role(role: str) -> "AgentToolbox":
+def toolbox_for_role(role: str) -> AgentToolbox:
     """按登录角色返回严格隔离的只读工具箱."""
     clean = str(role or "STUDENT").upper()
     if clean == "TEACHER":
