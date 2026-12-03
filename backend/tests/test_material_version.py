@@ -38,6 +38,7 @@ from app.modules.material.router import (
     delete_material_file,
     upload_material_file,
 )
+from app.shared.cycle import ensure_cycle
 
 STUDENT = CurrentUser(id=2, username="s001", real_name="学生甲", role="STUDENT", profile_id=1)
 TEACHER = CurrentUser(id=1, username="t001", real_name="导师甲", role="TEACHER", profile_id=1)
@@ -98,7 +99,7 @@ class ThesisVersionTest(unittest.TestCase):
         self.db.close()
         self.engine.dispose()
 
-    def _upload(self, name="论文.pdf", size=1024):
+    def _upload(self, name="论文.pdf", size=1024, expected_cycle_id=None):
         self.background = BackgroundTasks()
         with patch.object(material_router, "read_upload",
                           return_value=(b"%PDF-1.4", name, "application/pdf", size, "a" * 64)), \
@@ -107,8 +108,8 @@ class ThesisVersionTest(unittest.TestCase):
              patch.object(vector_store, "delete_chunks",
                           side_effect=lambda ids: self.deleted_chunks.append(list(ids))):
             # 直接调用(不经 FastAPI)时 Form 默认值仍是 Form 对象, 依赖项必须显式给值
-            return upload_material_file(file=None, material_type="THESIS", business_type=None,
-                                        business_id=None, user=STUDENT, db=self.db,
+            return upload_material_file(file=None, material_type="THESIS", business_type="MATERIAL",
+                                        business_id=None, user=STUDENT, db=self.db, expected_cycle_id=expected_cycle_id,
                                         background_tasks=self.background)
 
     def test_upload_dispatches_only_after_document_is_committed(self):
@@ -188,6 +189,27 @@ class ThesisVersionTest(unittest.TestCase):
         self.assertEqual(docs[0].version, 3)
         self.assertEqual(self._chunk_ids(), [], "第三版上传后 v2 的 chunk 也必须清空")
         self.assertEqual(self.deleted_chunks[-1], new_chunks)
+
+    def test_old_page_cannot_remove_a_previous_year_file_or_attach_it_to_new_material(self):
+        self._upload()
+        previous = self.db.execute(select(GraduationMaterial)).scalar_one()
+        previous_file = self.db.execute(select(material_router.GraduationMaterialFile)).scalar_one()
+        previous_doc = self._docs()[0]
+        current = ensure_cycle(self.db, 1, topic_id=1, teacher_id=1, academic_year="2027-2028")
+        self.db.add(TopicSelection(student_id=1, topic_id=1, teacher_id=1, cycle_id=current.id,
+                                   status="APPROVED", active_flag=1))
+        self.db.add(FinalDefense(student_id=1, topic_id=1, teacher_id=1, cycle_id=current.id, status="APPROVED"))
+        self.db.commit()
+        with self.assertRaises(BusinessException):
+            delete_material_file(previous_file.id, user=STUDENT, db=self.db)
+        with self.assertRaises(BusinessException):
+            self._upload("新学年.pdf", expected_cycle_id=previous.cycle_id)
+        with self.assertRaisesRegex(BusinessException, "已切换"):
+            material_router.submit_material(user=STUDENT, db=self.db, expected_cycle_id=previous.cycle_id)
+        self.db.rollback()
+        self.assertIsNotNone(self.db.get(material_router.GraduationMaterialFile, previous_file.id))
+        self.assertEqual([doc.id for doc in self._docs()], [previous_doc.id])
+        self.assertEqual(self.db.scalar(select(func.count(material_router.SysFile.id))), 1)
 
     def test_deleting_thesis_file_purges_its_document(self):
         self._upload("v1.pdf")

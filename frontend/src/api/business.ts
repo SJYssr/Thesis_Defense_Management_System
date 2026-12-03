@@ -95,17 +95,18 @@ export const stageApi = {
 // ---------- 毕业材料 ----------
 export const materialApi = {
   mine: () => request.get('/student/material'),
-  uploadFile: (file: File, material_type: string, business?: { business_type?: string; business_id?: number }) => {
+  uploadFile: (file: File, material_type: string, business?: { business_type?: string; business_id?: number }, cycleId?: number) => {
     const form = new FormData()
     form.append('file', file)
     if (business?.business_type) form.append('business_type', business.business_type.slice(0, 32))
     if (business?.business_id) form.append('business_id', String(business.business_id))
     return request.post(`/student/material/files?material_type=${material_type}`, form, {
+      params: { expected_cycle_id: cycleId },
       headers: { 'Content-Type': 'multipart/form-data' },
     })
   },
   removeFile: (id: number) => request.delete(`/student/material/files/${id}`),
-  submit: () => request.post('/student/material/submit'),
+  submit: (cycleId?: number) => request.post('/student/material/submit', undefined, { params: { expected_cycle_id: cycleId } }),
   teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/materials', { params, signal }),
   teacherDetail: (id: number, signal?: AbortSignal) => request.get(`/teacher/materials/${id}`, { signal }),
   approve: (id: number, comment?: string) => request.post(`/teacher/materials/${id}/approve`, { comment }),

@@ -133,6 +133,7 @@ onBeforeUnmount(() => { mounted = false })
       <div v-if="failed" role="status">阶段材料读取失败。<el-button link type="primary" @click="loadView">重试</el-button></div>
       <el-skeleton v-else-if="!view" :rows="6" aria-label="正在读取阶段材料" aria-busy="true" />
       <template v-else>
+        <el-alert v-if="view.edit_block_reason" type="info" :closable="false" :title="view.edit_block_reason" />
         <el-form label-position="top" :disabled="!canEdit || !!operation">
           <el-form-item v-for="f in primaryFields" :key="f.key" :label="f.label" :required="f.required">
             <el-input v-model="form[f.key]" :type="f.textarea ? 'textarea' : 'text'" :rows="2" :placeholder="`请输入${f.label}`" />
@@ -143,7 +144,7 @@ onBeforeUnmount(() => { mounted = false })
           <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
           <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交</el-button>
         </div>
-        <el-alert v-else type="info" :closable="false" :title="view?.status === 'APPROVED' ? '该阶段已审核通过' : '材料已提交，等待教师审核'" />
+        <el-alert v-else-if="!view.edit_block_reason" type="info" :closable="false" :title="view?.status === 'APPROVED' ? '该阶段已审核通过' : '材料已提交，等待教师审核'" />
       </template>
     </section>
     <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState" :history="view?.review_history" @retry-versions="loadVersions" />

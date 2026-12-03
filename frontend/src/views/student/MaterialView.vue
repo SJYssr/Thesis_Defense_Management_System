@@ -110,7 +110,7 @@ async function uploadFile(file: File, materialType: string) {
     const res = await materialApi.uploadFile(file, materialType, {
       business_type: 'MATERIAL',
       business_id: view.value?.id as number | undefined,
-    })
+    }, view.value?.cycle_id)
     if (mounted) {
       view.value = { ...view.value, ...res.data }
       ElMessage.success('上传成功')
@@ -143,7 +143,7 @@ async function submit() {
   try {
     await ElMessageBox.confirm('提交后将进入教师审核流程, 确定提交?', '提示', { type: 'warning' })
     if (!mounted) return
-    const res = await materialApi.submit()
+    const res = await materialApi.submit(view.value?.cycle_id)
     if (!mounted) return
     view.value = { ...view.value, ...res.data }
     ElMessage.success('已提交，等待教师审核')
@@ -171,6 +171,7 @@ onBeforeUnmount(() => { mounted = false })
       <div v-if="readFailed" role="status">毕业材料读取失败。<el-button link type="primary" @click="load">重试</el-button></div>
       <el-skeleton v-else-if="!view" :rows="6" aria-label="正在读取毕业材料" aria-busy="true" />
       <template v-else>
+        <el-alert v-if="view.edit_block_reason" type="info" :closable="false" :title="view.edit_block_reason" />
         <div v-if="policyFailed && canEdit" role="status">上传规则读取失败。<el-button link type="primary" @click="loadPolicy">重试</el-button></div>
         <p v-else-if="!policy && canEdit" role="status" class="upload-hint">正在读取上传规则…</p>
         <p v-else-if="policyHint" class="upload-hint">{{ policyHint }}</p>
