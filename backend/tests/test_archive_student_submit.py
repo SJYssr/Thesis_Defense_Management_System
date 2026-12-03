@@ -343,6 +343,28 @@ class ApproveTest(ArchiveBaseCase):
         self.assertIsNone(detail["result_score"])
         self.assertIsNone(detail["result_decision"])
 
+    def test_returned_package_keeps_older_files_and_rejects_unrelated_links(self):
+        package = body_json(self.submit(file_ids=(1,)))
+        path = f"/api/v1/archive-packages/{package['id']}"
+        self.assertEqual(self.client(ADMIN).post(path + "/return", json={"comment": "请补充说明"}).status_code, 200)
+        self.db.add_all([SysFile(original_name=f"{i}.pdf", stored_name=f"{i}.pdf", storage_path=f"{i}.pdf",
+                                 uploader_id=STUDENT_A.id) for i in range(60)])
+        self.db.commit()
+        files = body_json(student_archive_eligibility(user=STUDENT_A, db=self.db, page=2))
+        self.assertEqual(files["file_total"], 62)
+        self.assertIn(1, {f["file_id"] for f in files["files"]})
+        found = body_json(student_archive_eligibility(user=STUDENT_A, db=self.db, keyword="论文"))
+        self.assertEqual([f["file_id"] for f in found["files"]], [1])
+        previous = body_json(self.client(STUDENT_A).get(path))["files"]
+        self.assertTrue(previous[0]["reusable"])
+        with self.assertRaisesRegex(BusinessException, "已关联其他业务"):
+            self.submit(file_ids=(1, 4))
+        with self.assertRaisesRegex(BusinessException, "重复归档"):
+            self.submit(file_ids=(1, 1))
+        previous = list(self.db.scalars(select(ArchiveFile.file_id).where(ArchiveFile.package_id == package["id"])))
+        self.assertEqual(previous, [1])
+        self.assertEqual(body_json(self.submit(file_ids=(1,)))["status"], "PENDING")
+
     def test_returned_package_can_replace_files_and_keep_previous_feedback(self):
         pkg = body_json(self.submit(file_ids=(1, 2)))
         admin = self.client(ADMIN)
