@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.ai.rag.practice_sources import FILE_TYPES
 from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
@@ -132,43 +132,6 @@ def _next_thesis_version(db: Session, student_id: int) -> int:
     return int(latest or 0) + 1
 
 
-def _material_item(db: Session, m: GraduationMaterial) -> dict:
-    files = db.execute(
-        select(GraduationMaterialFile, SysFile).join(SysFile, SysFile.id == GraduationMaterialFile.file_id)
-        .where(GraduationMaterialFile.material_id == m.id)
-    ).all()
-    stu = db.execute(
-        select(StudentProfile, SysUser).join(SysUser, SysUser.id == StudentProfile.user_id).where(StudentProfile.id == m.student_id)
-    ).first()
-    teacher = db.get(TeacherProfile, m.teacher_id) if m.teacher_id else None
-    teacher_user = db.get(SysUser, teacher.user_id) if teacher else None
-    cycle = db.get(GraduationCycle, m.cycle_id) if m.cycle_id else None
-    college = db.get(College, stu[0].college_id) if stu and stu[0].college_id else None
-    major = db.get(Major, stu[0].major_id) if stu and stu[0].major_id else None
-    return {
-        "id": m.id, "student_id": m.student_id,
-        "student_name": stu[1].real_name if stu else None,
-        "student_no": stu[0].student_no if stu else None,
-        "college_name": college.name if college else None,
-        "major_name": major.name if major else None,
-        "academic_year": cycle.academic_year if cycle else None,
-        "teacher_id": m.teacher_id, "status": m.status,
-        "teacher_name": teacher_user.real_name if teacher_user else None,
-        "status_cn": STATUS_CN.get(m.status, m.status),
-        "review_comment": m.review_comment,
-        "submitted_at": m.submitted_at.isoformat() if m.submitted_at else None,
-        "reviewed_at": m.reviewed_at.isoformat() if m.reviewed_at else None,
-        "can_edit": m.status in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"),
-        "files": [{
-            "id": mf.id, "file_id": f.id, "material_type": mf.material_type,
-            "material_type_cn": {"THESIS": "毕业论文", "DESIGN": "毕业设计", "SOURCE_CODE": "源代码",
-                                 "MANUAL": "说明文档", "VIDEO": "演示视频", "OTHER": "其他"}.get(mf.material_type, mf.material_type),
-            "original_name": f.original_name, "size": f.size, "extension": f.extension,
-            "url": f"/api/v1/files/{f.id}/download",
-        } for mf, f in files],
-    }
-
-
 # ---------- 列表过滤(§9/D10: 全量下推 SQL, 先过滤后分页) ----------
 
 # keyword 模糊匹配三条路径: 学生姓名(real_name) / 学号(student_no) / 题目名(topic.title).
@@ -188,6 +151,66 @@ def _list_stmt():
     )
 
 
+def _material_items(db: Session, materials: list[GraduationMaterial]) -> list[dict]:
+    if not materials:
+        return []
+    ids = [m.id for m in materials]
+    teacher_user = aliased(SysUser)
+    info = db.execute(
+        _list_stmt().with_only_columns(
+            GraduationMaterial.id, SysUser.real_name.label("student_name"), StudentProfile.student_no,
+            College.name.label("college_name"), Major.name.label("major_name"), GraduationCycle.academic_year,
+            teacher_user.real_name.label("teacher_name"), GraduationTopic.title.label("topic_title"),
+        )
+        .outerjoin(TeacherProfile, TeacherProfile.id == GraduationMaterial.teacher_id)
+        .outerjoin(teacher_user, teacher_user.id == TeacherProfile.user_id)
+        .outerjoin(GraduationCycle, GraduationCycle.id == GraduationMaterial.cycle_id)
+        .outerjoin(College, College.id == StudentProfile.college_id)
+        .outerjoin(Major, Major.id == StudentProfile.major_id)
+        .where(GraduationMaterial.id.in_(ids))
+    ).mappings()
+    items = {row["id"]: {**row, "files": []} for row in info}
+    files = db.execute(
+        select(GraduationMaterialFile, SysFile).join(SysFile, SysFile.id == GraduationMaterialFile.file_id)
+        .where(GraduationMaterialFile.material_id.in_(ids)).order_by(GraduationMaterialFile.id)
+    )
+    for mf, f in files:
+        items[mf.material_id]["files"].append({
+            "id": mf.id, "file_id": f.id, "material_type": mf.material_type,
+            "material_type_cn": {"THESIS": "毕业论文", "DESIGN": "毕业设计", "SOURCE_CODE": "源代码",
+                                 "MANUAL": "说明文档", "VIDEO": "演示视频", "OTHER": "其他"}.get(mf.material_type, mf.material_type),
+            "original_name": f.original_name, "size": f.size, "extension": f.extension,
+            "url": f"/api/v1/files/{f.id}/download",
+        })
+    return [{
+        **items[m.id], "student_id": m.student_id, "teacher_id": m.teacher_id, "status": m.status,
+        "status_cn": STATUS_CN.get(m.status, m.status), "review_comment": m.review_comment,
+        "submitted_at": m.submitted_at.isoformat() if m.submitted_at else None,
+        "reviewed_at": m.reviewed_at.isoformat() if m.reviewed_at else None,
+        "can_edit": m.status in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"),
+    } for m in materials if m.id in items]
+
+
+def _material_item(db: Session, m: GraduationMaterial, *, with_history: bool = False) -> dict:
+    items = _material_items(db, [m])
+    if not items:
+        raise ResourceNotFoundException("材料不存在")
+    item = items[0]
+    if with_history:
+        records = db.execute(
+            select(ReviewRecord, SysUser.real_name).outerjoin(SysUser, SysUser.id == ReviewRecord.reviewer_id)
+            .where(ReviewRecord.business_type == BusinessType.GRADUATION_MATERIAL.value,
+                   ReviewRecord.business_id == m.id, ReviewRecord.student_id == m.student_id)
+            .order_by(ReviewRecord.id)
+        )
+        item["review_history"] = [{
+            "action": r.action, "comment": r.comment, "reviewer_name": reviewer_name,
+            "before_status": r.before_status, "after_status": r.after_status,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        } for r, reviewer_name in records]
+    return item
+
+
 # ---------- 学生 ----------
 
 @router.get("")
@@ -200,17 +223,7 @@ def my_material(user: CurrentUser = Depends(require_student), db: Session = Depe
     ).scalar_one_or_none() if cycle else None
     if m is None:
         return ResponseUtil.success({"status": "NOT_SUBMITTED", "status_cn": "未提交", "can_edit": True, "files": []})
-    item = _material_item(db, m)
-    records = db.execute(
-        select(ReviewRecord).where(ReviewRecord.business_type == BusinessType.GRADUATION_MATERIAL.value,
-                                   ReviewRecord.business_id == m.id).order_by(ReviewRecord.id)
-    ).scalars().all()
-    item["review_history"] = [{
-        "action": r.action, "comment": r.comment,
-        "before_status": r.before_status, "after_status": r.after_status,
-        "created_at": r.created_at.isoformat() if r.created_at else None,
-    } for r in records]
-    return ResponseUtil.success(item)
+    return ResponseUtil.success(_material_item(db, m, with_history=True))
 
 
 @router.post("/files")
@@ -349,7 +362,7 @@ def teacher_materials(status: str | None = None, keyword: str | None = None,
     filters.extend(time_range_conditions(GraduationMaterial.submitted_at, date_from, date_to))
     rows, total = paginate(db, _list_stmt(), page=page, size=page_size,
                            keyword=keyword, keyword_fields=KEYWORD_FIELDS, filters=filters)
-    return ResponseUtil.page([_material_item(db, m) for m in rows], total, page, page_size)
+    return ResponseUtil.page(_material_items(db, rows), total, page, page_size)
 
 
 @teacher_router.get("/{material_id}")
@@ -357,7 +370,7 @@ def teacher_material_detail(material_id: int, user: CurrentUser = Depends(requir
     m = db.get(GraduationMaterial, material_id)
     if m is None or m.teacher_id != user.profile_id:
         raise ResourceNotFoundException("材料不存在")
-    return ResponseUtil.success(_material_item(db, m))
+    return ResponseUtil.success(_material_item(db, m, with_history=True))
 
 
 def _review_material(db: Session, material_id: int, user: CurrentUser,
@@ -455,7 +468,7 @@ def admin_materials(status: str | None = None, academic_year: str | None = None,
     conds.extend(time_range_conditions(GraduationMaterial.submitted_at, date_from, date_to))
     rows, total = paginate(db, _list_stmt(), page=page, size=page_size,
                            keyword=keyword, keyword_fields=KEYWORD_FIELDS, filters=conds)
-    return ResponseUtil.page([_material_item(db, m) for m in rows], total, page, page_size)
+    return ResponseUtil.page(_material_items(db, rows), total, page, page_size)
 
 
 @admin_router.get("/stats")
