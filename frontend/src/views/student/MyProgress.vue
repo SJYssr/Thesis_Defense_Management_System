@@ -4,9 +4,13 @@
 
     <!-- 总体进度 -->
     <section class="page-card overall-card">
-      <div class="oc-head"><h3>总体进度</h3><strong>{{ data?.progress_percent || 0 }}%</strong></div>
-      <el-progress :percentage="data?.progress_percent || 0" :show-text="false" :stroke-width="14" color="#1878fd" />
-      <div class="stage-strip">
+      <div class="oc-head"><h3>总体进度</h3><strong v-if="data">{{ data.progress_percent }}%</strong></div>
+      <div v-if="failed" class="load-error" role="status">
+        毕设进度读取失败。<el-button link type="primary" @click="load">重试</el-button>
+      </div>
+      <el-skeleton v-else-if="!data" :rows="1" aria-label="正在加载毕设进度" aria-busy="true" />
+      <el-progress v-else :percentage="data.progress_percent" :show-text="false" :stroke-width="14" color="#1878fd" />
+      <div v-if="data" class="stage-strip">
         <template v-for="(t, i) in timelineData" :key="t.stage">
           <div class="stage-cell">
             <span class="sc-name">{{ t.stage_cn }}</span>
@@ -18,9 +22,10 @@
     </section>
 
     <!-- 正式答辩 -->
-    <section class="page-card defense-strip">
+    <section v-if="!failed" class="page-card defense-strip">
       <h3 class="block-title">正式答辩结论</h3>
-      <p v-if="data?.formal_defense?.status === 'PUBLISHED'" class="defense-published">
+      <el-skeleton-item v-if="!data" variant="text" class="defense-placeholder" aria-label="正在加载答辩结论" aria-busy="true" />
+      <p v-else-if="data.formal_defense?.status === 'PUBLISHED'" class="defense-published">
         {{ data.formal_defense.decision === 'PASS' ? '通过' : data.formal_defense.decision === 'FAIL' ? '未通过' : '待修改或延期' }}
         <span v-if="data.formal_defense.score != null" class="defense-score">{{ data.formal_defense.score }} 分</span>
       </p>
@@ -30,11 +35,12 @@
       <p v-else class="defense-muted">正式答辩结果尚未发布。</p>
     </section>
 
-    <div class="progress-split">
+    <div v-if="!failed" class="progress-split">
       <!-- 流程时间线 -->
       <section class="page-card">
         <h3 class="block-title">流程时间线</h3>
-        <div v-if="timelineData.length" class="flow-timeline">
+        <el-skeleton v-if="!data" :rows="5" aria-label="正在加载流程时间线" aria-busy="true" />
+        <div v-else-if="timelineData.length" class="flow-timeline">
           <div v-for="(t, i) in timelineData" :key="t.stage" class="ft-row">
             <div class="ft-left">
               <i class="ft-dot" :class="t.done ? 'done' : t.status === 'NOT_SUBMITTED' ? 'todo' : 'doing'" />
@@ -51,40 +57,47 @@
       <!-- 风险与提醒 -->
       <section class="page-card risk-card">
         <h3 class="block-title">风险与提醒</h3>
-        <span v-if="data?.risk_level" class="status-tag risk-pill" :class="data.risk_level === 'NORMAL' ? 's-passed' : data.risk_level === 'WARNING' ? 's-warn' : 's-high'">
-          {{ data.risk_level === 'NORMAL' ? '正常' : data.risk_level === 'WARNING' ? '滞后' : '预警' }}
-        </span>
-        <div class="risk-callout">
-          <strong>{{ data?.risk_reason || '按计划推进毕业设计' }}</strong>
-          <p v-if="data?.deadline_info?.days_left != null">距离本阶段截止仅剩 {{ data.deadline_info.days_left }} 天</p>
-          <el-button v-if="aiEnabled" type="primary" size="small" @click="$router.push('/student/ai-defense')">前往模拟答辩</el-button>
-        </div>
-
-        <h4>教师提醒</h4>
-        <div v-if="data?.reminders?.length" class="reminder-list">
-          <div v-for="r in data.reminders" :key="r.id" class="reminder-row">
-            <span class="r-date">{{ (r.created_at || '').slice(5, 10).replace('-', '/') }}</span>
-            <span class="r-text" :title="r.content">{{ r.title }}</span>
+        <el-skeleton v-if="!data" :rows="3" aria-label="正在加载风险与提醒" aria-busy="true" />
+        <template v-else>
+          <span v-if="data?.risk_level" class="status-tag risk-pill" :class="data.risk_level === 'NORMAL' ? 's-passed' : data.risk_level === 'WARNING' ? 's-warn' : 's-high'">
+            {{ data.risk_level === 'NORMAL' ? '正常' : data.risk_level === 'WARNING' ? '滞后' : '预警' }}
+          </span>
+          <div class="risk-callout">
+            <strong>{{ data?.risk_reason || '按计划推进毕业设计' }}</strong>
+            <p v-if="data?.deadline_info?.days_left != null">距离本阶段截止仅剩 {{ data.deadline_info.days_left }} 天</p>
+            <el-button v-if="aiEnabled" type="primary" size="small" @click="$router.push('/student/ai-defense')">前往模拟答辩</el-button>
           </div>
-        </div>
-        <p v-else class="reminder-empty">暂无教师提醒</p>
+
+          <h4>教师提醒</h4>
+          <div v-if="data?.reminders?.length" class="reminder-list">
+            <div v-for="r in data.reminders" :key="r.id" class="reminder-row">
+              <span class="r-date">{{ (r.created_at || '').slice(5, 10).replace('-', '/') }}</span>
+              <span class="r-text" :title="r.content">{{ r.title }}</span>
+            </div>
+          </div>
+          <p v-else class="reminder-empty">暂无教师提醒</p>
+        </template>
       </section>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { progressApi } from '@/api/business'
 import { aiEnabled } from '@/stores/app'
 
 const data = ref<any>(null)
-const timelineData = ref<any[]>([])
+const failed = ref(false)
+const timelineData = computed<any[]>(() => data.value?.timeline || [])
 
 async function load() {
-  const res = await progressApi.mine()
-  data.value = res.data
-  timelineData.value = res.data.timeline || []
+  failed.value = false
+  try {
+    data.value = (await progressApi.mine()).data
+  } catch {
+    failed.value = true
+  }
 }
 
 function stageCn(t: any) {
@@ -126,7 +139,9 @@ onMounted(load)
 .page-heading p { color: #93a0b4; font-size: 13px; margin: 0; }
 
 /* 总体进度 */
-.overall-card { padding: 24px 28px; margin-bottom: 16px; }
+.load-error { color: #687183; font-size: 14px; }
+.defense-placeholder { max-width: 16em; }
+.overall-card { min-height: 164px; padding: 24px 28px; margin-bottom: 16px; }
 .oc-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 .oc-head h3 { font-size: 16px; color: #1f2d3d; margin: 0; }
 .oc-head strong { font-size: 34px; color: #1878fd; font-family: 'DIN Alternate', 'Helvetica Neue', sans-serif; }
@@ -145,7 +160,7 @@ onMounted(load)
 
 /* 正式答辩 */
 .defense-strip { padding: 18px 28px; margin-bottom: 16px; display: flex; align-items: center; gap: 18px; }
-.defense-strip .block-title { margin: 0; }
+.defense-strip .block-title { flex-shrink: 0; margin: 0; }
 .defense-strip p { margin: 0; font-size: 13.5px; }
 .defense-published { color: #16a34a; font-weight: 600; }
 .defense-score { margin-left: 10px; color: #1878fd; }
@@ -219,6 +234,9 @@ h4 { font-size: 14px; color: #1f2d3d; margin: 24px 0 12px; }
 .r-text { color: #3b4a5f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reminder-empty { color: #a8b3c5; font-size: 12.5px; }
 
+@media (max-width: 600px) {
+  .overall-card { min-height: 218px; }
+}
 @media (max-width: 1000px) {
   .progress-split { grid-template-columns: 1fr; }
   .stage-strip { flex-wrap: wrap; gap: 10px 0; }
