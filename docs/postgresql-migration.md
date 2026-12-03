@@ -42,4 +42,4 @@ pg_restore --exit-on-error --single-transaction --no-owner --no-acl \
   --source-uploads "$SOURCE_UPLOAD_DIR" --restored-uploads "$RESTORED_UPLOAD_DIR"
 ```
 
-恢复校验读取后端配置中的源 PostgreSQL 库、同实例的恢复库及两份上传目录，逐表和逐文件计算摘要，并检查活动文件记录的路径。另行保存应用密钥和上传目录，并为实际运行角色恢复相应权限。
+保持源库停写直至校验完成。恢复校验读取后端配置中的源 PostgreSQL 库、同实例的独立恢复库和两个已存在且互不包含的上传目录。它逐表和逐文件计算摘要，核对活动文件记录的路径，并只读比对当前 schema 中各序列的配置、当前位置及首次取号标记。校验账号需有读取表和序列的权限。报告中 `sequence_mismatches` 列出取号状态有差异的序列，`match` 为 `true` 时退出码为 0。另行保存应用密钥和上传目录，并为实际运行角色恢复相应权限。
