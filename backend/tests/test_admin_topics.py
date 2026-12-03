@@ -18,6 +18,7 @@ from app.modules.topic.router import (
     admin_delete_topic,
     admin_list_topics,
     admin_publish_topic,
+    admin_update_topic,
 )
 
 ADMIN = CurrentUser(id=99, username="admin", real_name="管理员", role="ADMIN", profile_id=None)
@@ -56,6 +57,31 @@ class AdminTopicsTest(unittest.TestCase):
             with self.assertRaises(BusinessException):
                 admin_delete_topic(topic.id, db=db, user=ADMIN)
             self.assertIsNone(topic.deleted_at)
+        engine.dispose()
+
+    def test_pending_application_keeps_its_supervisor_until_withdrawn(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            db.add_all([
+                SysUser(id=i, username=f"teacher{i}", real_name=f"教师{i}", role="TEACHER", password_hash="x")
+                for i in (1, 2)
+            ])
+            db.add_all([TeacherProfile(id=i, user_id=i, teacher_no=f"T{i}") for i in (1, 2)])
+            db.add(GraduationTopic(id=1, title="测试题目", teacher_id=1, max_students=4, status="PUBLISHED"))
+            application = TopicSelection(id=1, student_id=1, teacher_id=1, topic_id=1, status="PENDING", active_flag=1)
+            db.add(application)
+            db.commit()
+            change = AdminTopicRequest(title="测试题目", teacher_id=2, topic_type="软件开发", max_students=4)
+            with self.assertRaisesRegex(BusinessException, "待审核"):
+                admin_update_topic(1, change, user=ADMIN, db=db)
+            db.expire_all()
+            self.assertEqual(db.get(GraduationTopic, 1).teacher_id, application.teacher_id)
+            db.add(GraduationTopic(id=2, title="另一题目", teacher_id=1, max_students=4, status="PUBLISHED"))
+            db.add(TopicSelection(id=2, student_id=1, teacher_id=1, topic_id=2, status="CANCELLED", active_flag=None))
+            db.commit()
+            admin_update_topic(2, change, user=ADMIN, db=db)
+            self.assertEqual(db.get(GraduationTopic, 2).teacher_id, 2)
         engine.dispose()
 
     def test_invalid_teacher_rejected(self):
