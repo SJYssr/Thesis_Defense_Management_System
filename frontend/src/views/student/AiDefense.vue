@@ -5,17 +5,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { aiApi, listKnowledgeMaterials } from '@/api/common'
 import { createObservationRecorder, syncObservations, type ObservationSignal } from '@/api/practiceObservations'
 import PracticeMedia from '@/components/PracticeMedia.vue'
+import SectionContent from '@/components/SectionContent.vue'
 import { useUserStore } from '@/stores/user'
 import type { PracticeSession, PracticeSpeechCapabilities, PracticeTurn } from '@/types/api'
 import { speakLocally, primePracticeVoice, releasePracticeVoice } from '@/utils/practiceVoice'
+import { usePageSection } from '@/utils/usePageSection'
 
 const router = useRouter()
 const route = useRoute()
 const user = useUserStore()
-const sessions = ref<PracticeSession[]>([])
-const materialCount = ref<number | null>(null)
-const lobbyError = ref('')
-const loading = ref(true)
+const materials = usePageSection(async () => (await listKnowledgeMaterials()).filter(d => d.practice_eligible).length)
+const history = usePageSection<PracticeSession[]>(async () => (await aiApi.sessions()).data)
+const deviceError = ref('')
 const observe = ref(false)
 const dialog = ref<HTMLDialogElement | null>(null)
 const room = ref(false)
@@ -41,19 +42,8 @@ const requestedId = computed(() => {
   const id = Number(route.query.session)
   return Number.isSafeInteger(id) && id > 0 ? id : null
 })
-const requestedSession = computed(() => sessions.value.find(s => s.id === requestedId.value))
-const unavailable = computed(() => !loading.value && route.query.session !== undefined && !requestedSession.value)
-
-async function loadLobby() {
-  loading.value = true
-  try {
-    const [materials, history] = await Promise.all([listKnowledgeMaterials(), aiApi.sessions()])
-    if (!mounted) return
-    materialCount.value = materials.filter(d => d.practice_eligible).length
-    sessions.value = history.data
-  } catch { if (mounted) lobbyError.value = '未能读取个人练习记录或材料，请刷新重试。' }
-  finally { if (mounted) loading.value = false }
-}
+const requestedSession = computed(() => history.data?.find(s => s.id === requestedId.value))
+const unavailable = computed(() => history.status === 'ready' && route.query.session !== undefined && !requestedSession.value)
 
 function recordObservation(signal: ObservationSignal) {
   if (!sessionId.value || !user.user?.id || !observe.value) return
@@ -98,7 +88,7 @@ async function leaveRoom() {
   observationRecorder = null
   if (mounted) {
     if (route.query.session !== undefined) await router.replace({ query: {} })
-    await loadLobby()
+    await history.load()
   }
 }
 
@@ -236,7 +226,7 @@ async function acquire() {
   } catch (e) {
     if (attempt !== deviceRequest || !mounted) return
     const error = e as Error
-    lobbyError.value = error.name === 'NotAllowedError' ? '进入视频答辩需要摄像头和麦克风权限。请允许两项权限后重试。'
+    deviceError.value = error.name === 'NotAllowedError' ? '进入视频答辩需要摄像头和麦克风权限。请允许两项权限后重试。'
       : error.name === 'NotFoundError' ? '未找到摄像头或麦克风。请连接两种设备后重试。'
       : error.name === 'NotReadableError' ? '设备被其他应用占用或暂不可用，请检查后重试。'
       : error.message || '音视频设备未能启动，请重试。'
@@ -248,7 +238,7 @@ function enter(id: number | null = null) {
   if (room.value) return
   sessionId.value = id
   turn.value = null
-  pendingAnswer = parentError.value = lobbyError.value = ''
+  pendingAnswer = parentError.value = deviceError.value = ''
   roomRequests = new AbortController()
   live = false
   requestId = null
@@ -260,7 +250,6 @@ function enter(id: number | null = null) {
 }
 
 onMounted(() => {
-  void loadLobby()
   document.addEventListener('visibilitychange', visibilityChanged)
   window.addEventListener('pagehide', pauseRoom)
 })
@@ -280,30 +269,33 @@ onBeforeUnmount(() => {
     <div class="lobby-icon" aria-hidden="true"><el-icon><VideoCamera /></el-icon></div>
     <h2>视频答辩</h2>
     <p>准备好摄像头和麦克风。听完提问后直接回答，讲完停顿约三秒，系统会自动转写并继续。</p>
-    <p v-if="materialCount">已就绪 {{ materialCount }} 份本课题材料。题目和评分依据取自本人的报告与源码。</p>
-    <p v-else-if="materialCount === 0">请先在知识准备中上传报告或源码，等待索引完成。</p>
+    <SectionContent :status="materials.status" label="练习材料" :rows="1" @retry="materials.load">
+      <p v-if="materials.data">已就绪 {{ materials.data }} 份本课题材料。题目和评分依据取自本人的报告与源码。</p>
+      <p v-else>请先在知识准备中上传报告或源码，等待索引完成。<el-button link type="primary" @click="materials.load">刷新材料</el-button></p>
+    </SectionContent>
     <details class="environment">
       <summary>设备与数据使用</summary>
       <p>镜头画面在本机预览。回答录音发送给系统绑定的转写服务，相关材料与转写文字用于模型评阅。</p>
       <el-checkbox v-model="observe">在练习报告中记录镜头人数和切页提醒</el-checkbox>
     </details>
-    <p v-if="lobbyError || unavailable" role="alert" class="lobby-error">{{ lobbyError || '这场练习不可用，请从本人的练习记录进入。' }}</p>
+    <p v-if="deviceError || unavailable" role="alert" class="lobby-error">{{ deviceError || '这场练习不可用，请从本人的练习记录进入。' }}</p>
     <div class="lobby-actions">
       <el-button v-if="requestedSession?.status === 'FINISHED'" type="primary" @click="openReport(requestedSession.id)">查看练习报告</el-button>
-      <el-button v-else-if="requestedSession" type="primary" :loading="loading" @click="enter(requestedSession.id)">继续视频答辩</el-button>
-      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="loading || materialCount === 0" @click="enter()">开始视频答辩</el-button>
+      <el-button v-else-if="requestedSession" type="primary" @click="enter(requestedSession.id)">继续视频答辩</el-button>
+      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="materials.status !== 'ready' || !materials.data" @click="enter()">开始视频答辩</el-button>
       <el-button v-else-if="unavailable" type="primary" @click="router.replace({ query: {} })">返回练习列表</el-button>
       <el-button @click="router.push('/student/ai-knowledge')">管理练习材料</el-button>
-      <el-button v-if="!materialCount || lobbyError" link @click="lobbyError = ''; loadLobby()">刷新</el-button>
     </div>
   </section>
-  <section v-if="sessions.length" class="page-card history">
+  <section v-if="history.status !== 'ready' || history.data?.length" class="page-card history">
     <h2>练习记录</h2>
-    <div v-for="s in sessions" :key="s.id" class="session-row">
-      <span>答辩 #{{ s.id }}</span><span>已回答 {{ s.answered_count }} / {{ s.question_count }} 题</span>
-      <el-button v-if="s.status === 'FINISHED'" link type="primary" @click="openReport(s.id)">查看报告</el-button>
-      <el-button v-else link type="primary" @click="enter(s.id)">继续视频答辩</el-button>
-    </div>
+    <SectionContent :status="history.status" label="练习记录" :rows="2" @retry="history.load">
+      <div v-for="s in history.data" :key="s.id" class="session-row">
+        <span>答辩 #{{ s.id }}</span><span>已回答 {{ s.answered_count }} / {{ s.question_count }} 题</span>
+        <el-button v-if="s.status === 'FINISHED'" link type="primary" @click="openReport(s.id)">查看报告</el-button>
+        <el-button v-else link type="primary" @click="enter(s.id)">继续视频答辩</el-button>
+      </div>
+    </SectionContent>
   </section>
   <Teleport to="body">
     <dialog v-if="room" ref="dialog" class="oral-room" aria-label="视频模拟答辩" @cancel.prevent="leaveRoom">
