@@ -39,7 +39,7 @@ class TokenResponse(BaseModel):
     user: dict
 
 
-def _profile_payload(db: Session, user: SysUser) -> dict:
+def _profile_payload(db: Session, user: SysUser, *, with_contacts: bool = False) -> dict:
     data: dict = {
         "id": user.id,
         "username": user.username,
@@ -49,6 +49,8 @@ def _profile_payload(db: Session, user: SysUser) -> dict:
         # D21: 初始密码标记(最小实现: 只回传, 前端自行引导改密)
         "must_change_password": bool(user.must_change_password),
     }
+    if with_contacts:
+        data.update(phone=user.phone, email=user.email)
     if user.role == "TEACHER":
         tp = db.execute(select(TeacherProfile).where(TeacherProfile.user_id == user.id)).scalar_one_or_none()
         if tp:
@@ -195,7 +197,7 @@ def logout(request: Request, db: Session = Depends(get_db)):
 @router.get("/profile")
 def get_profile(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     sys_user = db.execute(select(SysUser).where(SysUser.id == user.id)).scalar_one()
-    return ResponseUtil.success(_profile_payload(db, sys_user))
+    return ResponseUtil.success(_profile_payload(db, sys_user, with_contacts=True))
 
 
 class UpdateProfileRequest(BaseModel):
@@ -211,7 +213,7 @@ def update_profile(body: UpdateProfileRequest, user: CurrentUser = Depends(get_c
     for field, value in body.model_dump(exclude_none=True).items():
         setattr(sys_user, field, value)
     db.commit()
-    return ResponseUtil.success(_profile_payload(db, sys_user))
+    return ResponseUtil.success(_profile_payload(db, sys_user, with_contacts=True))
 
 
 class ChangePasswordRequest(BaseModel):

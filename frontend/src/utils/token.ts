@@ -59,6 +59,13 @@ export function getRefreshToken(): string | null {
   return localStorage.getItem(REFRESH_TOKEN_KEY)
 }
 
+/** 联系方式只用于个人资料表单，不随登录身份写入本机存储。 */
+export function writeSessionUser<T extends Record<string, unknown>>(profile: T) {
+  const { phone: _phone, email: _email, ...user } = profile
+  localStorage.setItem(USER_INFO_KEY, JSON.stringify(user))
+  return user
+}
+
 export function clearAuthStorage(): void {
   localStorage.removeItem(ACCESS_TOKEN_KEY)
   localStorage.removeItem(REFRESH_TOKEN_KEY)

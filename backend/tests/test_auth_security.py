@@ -1,4 +1,5 @@
 """D12/D13/D14/D15: 密钥必填校验、登出/改密的令牌版本失效、Redis 故障降级."""
+import json
 import unittest
 from datetime import datetime
 
@@ -221,6 +222,22 @@ class LogoutRevocationTest(_DbCase):
             auth_router._check_login_rate("198.51.100.1")
         finally:
             auth_router.redis_client = original_patch
+
+
+class SelfProfileTest(_DbCase):
+    def test_contacts_round_trip_and_name_only_edit(self):
+        current = CurrentUser(id=self.user.id, username=self.user.username, real_name=self.user.real_name,
+                              role=self.user.role, profile_id=None)
+        contacts = {"phone": "13000000000", "email": "profile@example.test"}
+        written = auth_router.update_profile(auth_router.UpdateProfileRequest(**contacts), current, self.db)
+        self.assertEqual({k: json.loads(written.body)["data"][k] for k in contacts}, contacts)
+        self.db.expire_all()
+        auth_router.update_profile(auth_router.UpdateProfileRequest(real_name="新姓名"), current, self.db)
+        self.db.expire_all()
+        profile = json.loads(auth_router.get_profile(current, self.db).body)["data"]
+        self.assertEqual({k: profile[k] for k in contacts}, contacts)
+        self.assertEqual(profile["real_name"], "新姓名")
+        self.assertTrue(set(contacts).isdisjoint(auth_router._profile_payload(self.db, self.user)))
 
 
 class ChangePasswordRevocationTest(_DbCase):
