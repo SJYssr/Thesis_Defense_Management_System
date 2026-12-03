@@ -628,7 +628,7 @@ const SHAPE_ASSERTIONS = [
   {
     name: 'reviewList 单请求下推(无 page_size=PAGE_SIZE 全量翻页 / worker pool / onProgress)',
     file: 'utils/reviewList.ts',
-    must: [/keyword/, /date_from/, /date_to/, /loader\(buildReviewParams\(query, options\)\)/],
+    must: [/keyword/, /date_from/, /date_to/, /usePagedList\(loader,/],
     mustNot: [/page_size: PAGE_SIZE/, /MAX_CONCURRENCY/, /onProgress/, /new Array\(/, /Array\.from\(\{ length/],
   },
   // 详情/表单统一弹窗展示: 五个页面曾把详情常驻在右侧 aside, 占掉列表宽度
