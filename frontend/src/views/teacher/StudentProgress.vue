@@ -234,7 +234,7 @@ const query = reactive({ page: 1, page_size: 10, keyword: '', stage: '', risk_le
 
 const counts = reactive<Record<string, number | null>>({ all: null, normal: null, warning: null, high: null })
 const statCards = computed(() => [
-  { label: '我的指导学生', value: counts.all, icon: CAP_ICON, tileBg: '#d7f0fe', iconColor: '#2563eb' },
+  { label: '本学年指导学生', value: counts.all, icon: CAP_ICON, tileBg: '#d7f0fe', iconColor: '#2563eb' },
   { label: '进度正常', value: counts.normal, icon: CHECK_ICON, tileBg: '#ddfef0', iconColor: '#22c55e',
     ring: pct(counts.normal, counts.all), ringColor: '#22c55e' },
   { label: '进度滞后', value: counts.warning, icon: CLOCK_ICON, tileBg: '#fef5ea', iconColor: '#f59e0b',

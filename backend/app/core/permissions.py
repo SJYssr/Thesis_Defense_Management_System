@@ -22,6 +22,7 @@ from app.db.session import get_db
 from app.models.business import GraduationTopic, TopicSelection
 from app.models.enums import Role
 from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.shared.cycle import active_cycle_ids
 
 logger = logging.getLogger("app")
 
@@ -124,10 +125,11 @@ class PermissionService:
 
     @staticmethod
     def teacher_student_ids(db: Session, teacher_profile_id: int) -> list[int]:
-        """教师名下已通过选题的学生 id 列表(教师可见学生的唯一来源)."""
+        """当前有效流程中已通过该教师选题的学生；历年材料按其各自的业务归属读取。"""
         rows = db.execute(
             select(TopicSelection.student_id).where(
                 TopicSelection.teacher_id == teacher_profile_id,
+                TopicSelection.cycle_id.in_(active_cycle_ids()),
                 TopicSelection.status == "APPROVED",
                 TopicSelection.active_flag == 1,
             )

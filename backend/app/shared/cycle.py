@@ -7,7 +7,7 @@
 import logging
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.business import GraduationCycle, GraduationSchedule
@@ -78,6 +78,12 @@ def ensure_cycle(db: Session, student_id: int, topic_id: int | None = None,
             _demote_other_active(db, student_id, keep_id=cycle.id)
             cycle.status = "ACTIVE"
     return cycle
+
+
+def active_cycle_ids():
+    """批量筛选对应 get_active_cycle 的最新 ACTIVE 周期，一名学生仅返回一个 ID。"""
+    return (select(func.max(GraduationCycle.id)).where(GraduationCycle.status == "ACTIVE")
+            .group_by(GraduationCycle.student_id))
 
 
 def get_active_cycle(db: Session, student_id: int) -> GraduationCycle | None:
