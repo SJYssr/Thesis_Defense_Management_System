@@ -79,7 +79,7 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
 
     selections = db.execute(select(TopicSelection).where(
         TopicSelection.teacher_id == user.profile_id, TopicSelection.status == "APPROVED",
-        TopicSelection.active_flag == 1)).scalars().all()
+        TopicSelection.active_flag == 1, TopicSelection.cycle_id.in_(_current_year_cycles(db)))).scalars().all()
     student_ids = list({s.student_id for s in selections})
     topic_ids = {s.student_id: s.topic_id for s in selections}
     stages = {stage: 0 for stage in ("SELECTION", "OPENING", "MIDTERM", "FINAL", "MATERIAL", "COMPLETED")}
@@ -99,15 +99,17 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
     topic_names = dict(db.execute(select(GraduationTopic.id, GraduationTopic.title)
                                   .where(GraduationTopic.id.in_(set(topic_ids.values())))).all()) if topic_ids else {}
 
-    task_types = [("选题审核", TopicSelection, "PENDING", "/teacher/selections"),
-                  ("开题报告审核", OpeningReport, "SUBMITTED", "/teacher/opening"),
-                  ("中期材料审核", MidtermReport, "SUBMITTED", "/teacher/midterm"),
-                  ("终期材料审核", FinalDefense, "SUBMITTED", "/teacher/final"),
-                  ("毕业材料审核", GraduationMaterial, "SUBMITTED", "/teacher/materials")]
+    review_types = {
+        "TOPIC_SELECTION": ("选题审核", TopicSelection, "PENDING", "/teacher/selections"),
+        "OPENING_REPORT": ("开题报告审核", OpeningReport, "SUBMITTED", "/teacher/opening"),
+        "MIDTERM_REPORT": ("中期材料审核", MidtermReport, "SUBMITTED", "/teacher/midterm"),
+        "FINAL_DEFENSE": ("终期材料审核", FinalDefense, "SUBMITTED", "/teacher/final"),
+        "GRADUATION_MATERIAL": ("毕业材料审核", GraduationMaterial, "SUBMITTED", "/teacher/materials"),
+    }
     # 5 类待办与"已完成"两块的行先捞齐(每类 2 条 SQL: count + limit), 再统一批量取姓名/题目(D76)
     pending_specs = []
     pending_count = 0
-    for label, model, status, path in task_types:
+    for label, model, status, path in review_types.values():
         pending_count += db.execute(select(func.count(model.id)).where(
             model.teacher_id == user.profile_id, model.status == status)).scalar_one()
         rows = db.execute(select(model).where(model.teacher_id == user.profile_id, model.status == status)
@@ -118,11 +120,19 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                          ReviewRecord.action.in_(["APPROVE", "REJECT", "RETURN"]))
                           .order_by(ReviewRecord.id.desc()).limit(10)).scalars().all()
 
+    # 审核记录的题目属于当时的业务单据，学生跨年换题后仍可回看原题目。
+    reviewed_topics = {}
+    for kind, (_, model, _, _) in review_types.items():
+        ids = [r.business_id for r in reviewed if r.business_type == kind]
+        if ids:
+            records = db.execute(select(model.id, model.student_id, model.topic_id).where(model.id.in_(ids)))
+            reviewed_topics.update({(kind, rid, sid): tid for rid, sid, tid in records})
+
     name_by_student, title_by_topic = _batch_names_and_titles(
         db,
         {spec[3].student_id for spec in pending_specs} | {r.student_id for r in reviewed},
         {spec[3].topic_id for spec in pending_specs if spec[3].topic_id}
-        | {topic_ids[r.student_id] for r in reviewed if r.student_id in topic_ids},
+        | set(reviewed_topics.values()),
     )
 
     pending = []
@@ -149,15 +159,11 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
         ReviewRecord.reviewer_id == user.id,
         ReviewRecord.action.in_(["APPROVE", "REJECT", "RETURN"]))).scalar_one()
     done = []
-    review_labels = {"TOPIC_SELECTION": ("选题审核", "/teacher/selections"),
-                     "OPENING_REPORT": ("开题报告审核", "/teacher/opening"),
-                     "MIDTERM_REPORT": ("中期材料审核", "/teacher/midterm"),
-                     "FINAL_DEFENSE": ("终期材料审核", "/teacher/final"),
-                     "GRADUATION_MATERIAL": ("毕业材料审核", "/teacher/materials")}
     for row in reviewed:
-        label, path = review_labels.get(row.business_type, ("材料审核", "/teacher/students"))
+        label, _, _, path = review_types.get(row.business_type, ("材料审核", None, None, "/teacher/students"))
+        topic_id = reviewed_topics.get((row.business_type, row.business_id, row.student_id))
         done.append({"type": label, "student": name_by_student.get(row.student_id) or "学生",
-                     "topic": title_by_topic.get(topic_ids.get(row.student_id)) or "—",
+                     "topic": title_by_topic.get(topic_id) or "—",
                      "time": row.created_at.isoformat() if row.created_at else None,
                      "status": "已完成", "path": path})
 
