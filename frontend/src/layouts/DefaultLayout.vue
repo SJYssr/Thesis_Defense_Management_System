@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { useAiTasksStore, type BackgroundTaskItem } from '@/stores/aiTasks'
@@ -169,13 +169,14 @@ const menus = computed<MenuNode[]>(() => {
 })
 
 /* ---------- 展开/折叠 ---------- */
-const collapsed = ref(false)
-const isNarrow = ref(false)
+const mobileQuery = window.matchMedia('(max-width: 900px)')
+const isNarrow = ref(mobileQuery.matches)
+const collapsed = ref(isNarrow.value)
+const compact = computed(() => collapsed.value && !isNarrow.value)
 const expanded = ref<Set<string>>(new Set())
 function syncViewport() {
-  const narrow = window.matchMedia('(max-width: 900px)').matches
-  if (narrow !== isNarrow.value) collapsed.value = narrow
-  isNarrow.value = narrow
+  isNarrow.value = mobileQuery.matches
+  collapsed.value = isNarrow.value
 }
 
 function isLeafActive(leaf: MenuLeaf) {
@@ -234,6 +235,26 @@ function go(path: string, query?: Record<string, string>) {
 const roleHomePath = computed(() =>
   userStore.role === 'ADMIN' ? '/admin/home' : userStore.role === 'TEACHER' ? '/teacher/home' : '/student/home',
 )
+
+// 慢速网络上保留当前页面，仅在目标路由仍在加载时提示。
+const routePending = ref(false)
+let pendingRoute: RouteLocationNormalized | undefined
+let pendingTimer: number | undefined
+function clearPendingRoute() {
+  window.clearTimeout(pendingTimer)
+  pendingRoute = undefined
+  routePending.value = false
+}
+const removeBefore = router.beforeEach(to => {
+  clearPendingRoute()
+  pendingRoute = to
+  pendingTimer = window.setTimeout(() => { routePending.value = true }, 150)
+})
+function finishNavigation(to: RouteLocationNormalized) {
+  if (to === pendingRoute) clearPendingRoute()
+}
+const removeAfter = router.afterEach(finishNavigation)
+const removeError = router.onError((_error, to) => finishNavigation(to))
 
 /* ---------- 顶栏: 快捷功能跳转 ---------- */
 const quickSearch = ref('')
@@ -344,23 +365,28 @@ function handleCommand(cmd: string) {
 }
 
 onMounted(() => {
-  syncViewport()
-  window.addEventListener('resize', syncViewport)
+  mobileQuery.addEventListener('change', syncViewport)
   loadPublicConfig()
   loadNotifications()
   timer = window.setInterval(loadNotifications, 30000)
 })
 onUnmounted(() => {
-  window.removeEventListener('resize', syncViewport)
+  mobileQuery.removeEventListener('change', syncViewport)
+  removeBefore()
+  removeAfter()
+  removeError()
+  clearPendingRoute()
   if (timer) window.clearInterval(timer)
 })
 </script>
 
 <template>
   <el-container class="app-shell" :class="{ 'student-shell': isStudent, 'teacher-shell': userStore.role === 'TEACHER', 'admin-shell': userStore.role === 'ADMIN' }">
-    <div v-if="isNarrow && !collapsed" class="sidebar-backdrop" @click="collapsed = true" />
+    <Transition name="backdrop">
+      <div v-if="isNarrow && !collapsed" class="sidebar-backdrop" @click="collapsed = true" />
+    </Transition>
     <!-- 深蓝侧栏 -->
-    <el-aside :width="isNarrow ? (collapsed ? '0px' : sidebarWidth) : (collapsed ? '64px' : sidebarWidth)" class="sidebar" :class="{ 'sidebar-mobile': isNarrow, 'sidebar-mobile-closed': isNarrow && collapsed }">
+    <el-aside id="app-sidebar" :width="compact ? '64px' : sidebarWidth" :inert="isNarrow && collapsed" class="sidebar" :class="{ 'sidebar-mobile': isNarrow, 'sidebar-mobile-closed': isNarrow && collapsed }">
       <div class="logo" @click="go(roleHomePath)">
         <svg class="logo-cap" viewBox="0 0 24 24" fill="none">
           <path d="M12 3 2 8l10 5 10-5-10-5z" fill="#fff" />
@@ -368,34 +394,34 @@ onUnmounted(() => {
           <path d="M20.4 8.6v5.2" stroke="#fff" stroke-width="1.6" stroke-linecap="round" />
           <circle cx="20.4" cy="14.6" r="1.1" fill="#fff" />
         </svg>
-        <span v-if="!collapsed" class="logo-text" :title="schoolName ? `${systemName} · ${schoolName}` : systemName">{{ systemName }}</span>
+        <span v-if="!compact" class="logo-text" :title="schoolName ? `${systemName} · ${schoolName}` : systemName">{{ systemName }}</span>
       </div>
       <el-scrollbar>
-        <div class="menu-wrap" :class="{ collapsed }">
+        <div class="menu-wrap" :class="{ collapsed: compact }">
           <template v-for="node in menus" :key="node.title">
             <!-- 一级: 直接链接 -->
             <div
               v-if="!node.children"
               class="menu-item"
               :class="{ active: isExactActive(node) }"
-              :title="collapsed ? node.title : undefined"
+              :title="compact ? node.title : undefined"
               @click="go(node.path!, node.query)"
             >
               <svg class="m-icon" viewBox="0 0 24 24" fill="currentColor" v-html="ICONS[node.icon]" />
-              <span v-if="!collapsed" class="m-label">{{ node.title }}</span>
+              <span v-if="!compact" class="m-label">{{ node.title }}</span>
             </div>
             <!-- 一级: 可展开分组 -->
             <template v-else>
               <div
                 class="menu-item group-header"
-                :class="{ 'has-active': containingGroup(node) && !collapsed }"
-                :title="collapsed ? node.title : undefined"
+                :class="{ 'has-active': containingGroup(node) && !compact }"
+                :title="compact ? node.title : undefined"
                 @click="toggleGroup(node)"
               >
                 <svg class="m-icon" viewBox="0 0 24 24" fill="currentColor" v-html="ICONS[node.icon]" />
-                <span v-if="!collapsed" class="m-label">{{ node.title }}</span>
+                <span v-if="!compact" class="m-label">{{ node.title }}</span>
                 <svg
-                  v-if="!collapsed"
+                  v-if="!compact"
                   class="m-arrow"
                   :class="{ open: expanded.has(node.title) }"
                   viewBox="0 0 12 12"
@@ -403,7 +429,7 @@ onUnmounted(() => {
                   <path d="M2.5 4.2 6 7.7l3.5-3.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
               </div>
-              <div v-if="expanded.has(node.title) && !collapsed" class="sub-menu">
+              <div v-if="expanded.has(node.title) && !compact" class="sub-menu">
                 <div
                   v-for="leaf in node.children"
                   :key="leaf.title"
@@ -424,10 +450,13 @@ onUnmounted(() => {
       <!-- 顶部栏 -->
       <el-header class="topbar">
         <div class="topbar-left">
-          <el-icon :size="18" class="tb-btn" @click="collapsed = !collapsed">
-            <Expand v-if="collapsed" />
-            <Fold v-else />
-          </el-icon>
+          <button type="button" class="tb-btn sidebar-toggle" aria-controls="app-sidebar" :aria-expanded="!collapsed"
+            :aria-label="collapsed ? '展开导航' : '收起导航'" @click="collapsed = !collapsed">
+            <el-icon :size="18">
+              <Expand v-if="collapsed" />
+              <Fold v-else />
+            </el-icon>
+          </button>
           <el-icon :size="17" class="home-icon"><HomeFilled /></el-icon>
           <span class="page-title">{{ pageTitle }}</span>
         </div>
@@ -539,6 +568,7 @@ onUnmounted(() => {
             </template>
           </el-dropdown>
         </div>
+        <div v-if="routePending" class="route-loading" role="status" aria-label="正在打开页面" />
       </el-header>
 
       <el-main class="main-area" :style="route.meta.pageBg ? { background: String(route.meta.pageBg) } : undefined">
@@ -556,12 +586,34 @@ onUnmounted(() => {
   background: #102d4d;
   display: flex;
   flex-direction: column;
-  transition: width 0.25s;
   overflow: hidden;
   flex-shrink: 0;
 }
-.sidebar-mobile { position: fixed; top: 0; bottom: 0; left: 0; z-index: 21; }
-.sidebar-mobile-closed { visibility: hidden; pointer-events: none; }
+.sidebar-mobile {
+  position: fixed; top: 0; bottom: 0; left: 0; z-index: 21;
+  transform: translateX(0);
+  transition: transform 180ms ease-out, visibility 0s;
+}
+.sidebar-mobile-closed {
+  transform: translateX(-100%); visibility: hidden; pointer-events: none;
+  transition: transform 180ms ease-in, visibility 0s 180ms;
+}
+.backdrop-enter-active, .backdrop-leave-active { transition: opacity 180ms; }
+.backdrop-enter-from, .backdrop-leave-to { opacity: 0; }
+.sidebar-toggle { display: inline-flex; padding: 4px; border: 0; background: transparent; }
+.route-loading {
+  position: absolute; inset: auto 0 0; height: 2px; overflow: hidden; pointer-events: none;
+  background: #e5efff;
+}
+.route-loading::after {
+  content: ''; display: block; width: 40%; height: 100%; background: #1878fd;
+  animation: route-loading 1.1s ease-in-out infinite;
+}
+@keyframes route-loading { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-mobile, .sidebar-mobile-closed, .backdrop-enter-active, .backdrop-leave-active { transition: none; }
+  .route-loading::after { animation: none; width: 100%; }
+}
 
 .logo {
   height: 64px;
@@ -607,7 +659,7 @@ onUnmounted(() => {
   cursor: pointer;
   font-size: 14px;
   margin-bottom: 4px;
-  transition: all 0.2s;
+  transition: background-color 0.15s, color 0.15s;
 }
 
 .menu-wrap.collapsed .menu-item {
@@ -667,7 +719,7 @@ onUnmounted(() => {
   color: #e2eaf7;
   font-size: 13.5px;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color 0.15s, color 0.15s;
 }
 
 .menu-sub-item::before {
@@ -701,6 +753,7 @@ onUnmounted(() => {
 
 /* ---------- 顶栏 ---------- */
 .topbar {
+  position: relative;
   height: 64px;
   background: #fff;
   display: flex;
@@ -890,7 +943,7 @@ onUnmounted(() => {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.2s;
+  transition: background-color 0.15s, color 0.15s;
 }
 .ai-bg-pill:hover { background: #dbeafe; }
 .ai-bg-pill:not(.running) {
