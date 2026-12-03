@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowReactive } from 'vue'
+import { computed } from 'vue'
+import { usePageSection } from '@/utils/usePageSection'
 import { useRouter } from 'vue-router'
 import { dashboardApi, announcementApi } from '@/api/common'
 import { progressApi } from '@/api/business'
@@ -9,27 +10,9 @@ import ProcessTimeline from '@/components/ProcessTimeline.vue'
 
 const router = useRouter()
 const userStore = useUserStore()
-function useSection<T>(request: () => Promise<T>) {
-  const section = shallowReactive({
-    data: null as T | null,
-    status: 'loading' as 'loading' | 'ready' | 'error',
-    async load() {
-      section.status = 'loading'
-      try {
-        section.data = await request()
-        section.status = 'ready'
-      } catch {
-        section.status = 'error'
-      }
-    },
-  })
-  onMounted(section.load)
-  return section
-}
-
-const home = useSection(async () => (await dashboardApi.home()).data)
-const progress = useSection(async () => (await progressApi.mine()).data)
-const announcements = useSection(async () => (await announcementApi.list({ page: 1, page_size: 5 })).data.items)
+const home = usePageSection(async () => (await dashboardApi.home()).data)
+const progress = usePageSection(async () => (await progressApi.mine()).data)
+const announcements = usePageSection(async () => (await announcementApi.list({ page: 1, page_size: 5 })).data.items)
 const topic = computed(() => progress.data?.selection?.topic_title || progress.data?.topic_title)
 const stage = computed(() => home.data?.cards?.current_stage_cn || progress.data?.current_stage_cn)
 const deadline = computed(() => home.data?.deadline_info?.deadline || progress.data?.deadline_info?.deadline)
