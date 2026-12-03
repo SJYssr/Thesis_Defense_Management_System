@@ -404,22 +404,9 @@ def _get_my_practice_summary(db: Session, ctx: AgentContext) -> dict:
 
 def _get_announcements(db: Session, ctx: AgentContext) -> list[dict]:
     """读取最新已发布且未过期的全校系统公告(最多 5 条)."""
-    from datetime import datetime
+    from app.shared.announcements import visible_announcements
 
-    from sqlalchemy import or_
-
-    from app.models.system import Announcement
-
-    now_dt = datetime.now()
-    rows = db.execute(
-        select(Announcement)
-        .where(
-            Announcement.status == "PUBLISHED",
-            or_(Announcement.expire_time.is_(None), Announcement.expire_time >= now_dt),
-        )
-        .order_by(Announcement.publish_time.desc(), Announcement.id.desc())
-        .limit(5)
-    ).scalars().all()
+    rows = db.scalars(visible_announcements().limit(5)).all()
     return [
         {
             "title": a.title,
