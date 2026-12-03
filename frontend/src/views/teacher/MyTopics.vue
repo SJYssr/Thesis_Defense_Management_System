@@ -199,6 +199,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Plus, VideoPlay, Delete, ArrowDown } from '@element-plus/icons-vue'
 import { STAT_ICONS } from '@/components/statIcons'
 import { topicApi } from '@/api/business'
+import { usePagedList } from '@/utils/usePagedList'
 
 interface TopicItem {
   id: number; title: string; description: string | null; requirements: string | null
@@ -221,11 +222,7 @@ const TYPE_CLASS: Record<string, string> = {
 const TYPE_PRESETS = Object.keys(TYPE_CLASS).filter(t => t !== '其他')
 const DIFF_CN: Record<string, string> = { EASY: '简单', MEDIUM: '中等', HARD: '困难' }
 
-const rows = ref<TopicItem[]>([])
-const loading = ref(false)
 const saving = ref(false)
-const page = ref(1)
-const pageSize = ref(10)
 const selected = ref<TopicRow[]>([])
 const summary = reactive({ total: 0, published: 0, draft: 0, closed: 0 })
 const query = reactive({ keyword: '', topicType: '', status: '' })
@@ -244,11 +241,14 @@ function pct(value: number, total: number) { return total ? Math.round((value / 
 const typeOptions = computed(() =>
   [...new Set([...TYPE_PRESETS, ...rows.value.map(r => r.topic_type || '').filter(Boolean)])])
 
-const filteredTotal = ref(0)
+const { page, pageSize, rows, total: filteredTotal, rowOffset, loading, load: loadRows, reload, search: onSearch } =
+  usePagedList<TopicItem>(topicApi.teacherList, () => ({
+    status: query.status || undefined, topic_type: query.topicType || undefined,
+    keyword: query.keyword.trim() || undefined,
+  }), 10)
 const pagedRows = computed<TopicRow[]>(() => {
-  const start = (page.value - 1) * pageSize.value
   return rows.value.map((r, i) => ({
-    ...r, index: start + i + 1,
+    ...r, index: rowOffset.value + i + 1,
     statusCn: r.status === 'PUBLISHED' ? '已发布' : r.status === 'DRAFT' ? '待发布' : '已关闭',
     statusClass: r.status === 'DRAFT' ? 's-pending' : r.status === 'PUBLISHED' ? 's-published' : 's-closed',
     typeClass: TYPE_CLASS[r.topic_type || ''] || 't-gray',
@@ -266,26 +266,11 @@ async function loadSummary() {
   summary.closed = results[3].data.total
 }
 
-async function loadRows() {
-  loading.value = true
-  try {
-    const res = await topicApi.teacherList({
-      page: page.value, page_size: pageSize.value,
-      status: query.status || undefined, topic_type: query.topicType || undefined,
-      keyword: query.keyword.trim() || undefined,
-    })
-    rows.value = res.data.items
-    filteredTotal.value = res.data.total
-  } finally { loading.value = false }
-}
+async function refresh() { await Promise.all([reload(), loadSummary()]) }
 
-async function refresh() { await Promise.all([loadRows(), loadSummary()]) }
-
-function onSearch() { page.value = 1; loadRows() }
 function onReset() {
   Object.assign(query, { keyword: '', topicType: '', status: '' })
-  page.value = 1
-  loadRows()
+  return onSearch()
 }
 function onSelectionChange(sel: TopicRow[]) { selected.value = sel }
 

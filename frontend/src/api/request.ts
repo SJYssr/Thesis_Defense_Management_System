@@ -91,6 +91,7 @@ request.interceptors.response.use(
   async (error: AxiosError) => {
     const config = error.config as RetriableConfig | undefined
     const generation = config?._sessionGeneration
+    if (error.code === 'ERR_CANCELED') return Promise.reject(error)
     if (!isCurrentSession(generation)) return Promise.reject(error)
     const response = error.response
     const status = response?.status ?? null
