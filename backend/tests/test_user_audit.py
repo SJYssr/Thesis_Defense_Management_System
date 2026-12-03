@@ -14,7 +14,7 @@ from app.models import all as _all_models  # noqa: F401
 from app.models.system import OperationLog
 from app.models.user import SysUser, TeacherProfile
 from app.modules.audit.router import list_operation_logs
-from app.modules.user.router import UserCreateRequest, UserUpdateRequest, create_user, delete_user, list_users, update_user
+from app.modules.user.router import UserCreateRequest, UserUpdateRequest, create_user, delete_user, list_users, update_user, user_summary
 
 ADMIN = CurrentUser(id=1000, username="admin", real_name="管理员", role="ADMIN", profile_id=None)
 
@@ -161,6 +161,14 @@ class UpdateUserTest(_DbCase):
         self.assertEqual(self.db.get(SysUser, self.user.id).status, 0)
         self.assertEqual(len(self._logs("UPDATE_STATUS")), 1)
 
+    def test_admin_department_is_updated_and_can_be_cleared(self):
+        for department in ("教务处", "研究生院", None):
+            update_user("ADMIN", ADMIN.id, UserUpdateRequest(department=department),
+                        make_request("PUT", "/api/v1/admin/users/ADMIN/1000"), ADMIN, self.db)
+            self.db.expire_all()
+            row = self._payload(list_users("ADMIN", 1, 10, None, None, ADMIN, self.db))["data"]["items"][0]
+            self.assertEqual(row["department"], department)
+
     def test_missing_user_writes_fail_audit(self):
         with self.assertRaises(ResourceNotFoundException):
             update_user("TEACHER", 999999, UserUpdateRequest(real_name="丙"),
@@ -217,6 +225,21 @@ class ListConsistencyTest(_DbCase):
         unfiltered = self._payload(list_users("TEACHER", 1, 20, None, None, ADMIN, self.db))["data"]
         self.assertEqual(unfiltered["total"], 3)
         self.assertEqual(len(unfiltered["items"]), 3)
+
+    def test_summary_uses_the_same_role_status_and_deletion_scope_as_the_list(self):
+        for name in ("active", "disabled", "removed"):
+            self._create(teacher_body(username=name))
+        disabled = self.db.query(SysUser).filter_by(username="disabled").one()
+        removed = self.db.query(SysUser).filter_by(username="removed").one()
+        update_user("TEACHER", disabled.id, UserUpdateRequest(status=0), make_request("PUT"), ADMIN, self.db)
+        delete_user("TEACHER", removed.id, make_request("DELETE"), ADMIN, self.db)
+        counts = self._payload(user_summary("TEACHER", ADMIN, self.db))["data"]
+        for key, status in (("total", None), ("active", 1), ("disabled", 0)):
+            expected = self._payload(list_users("TEACHER", 1, 10, None, status, ADMIN, self.db))["data"]["total"]
+            self.assertEqual(counts[key], expected)
+        self.assertEqual(counts, {"total": 2, "active": 1, "disabled": 1})
+        self.assertEqual(self._payload(user_summary("STUDENT", ADMIN, self.db))["data"],
+                         {"total": 0, "active": 0, "disabled": 0})
 
     def test_keyword_and_role_are_consistent(self):
         self._create(teacher_body(username="zhang_san", password="abc12345"))

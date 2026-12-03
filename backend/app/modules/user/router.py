@@ -90,6 +90,8 @@ def _user_conditions(role: str, keyword: str | None, status: int | None,
                      college_id: int | None = None, major_id: int | None = None,
                      class_id: int | None = None) -> list:
     """D25: 列表 items 与 total 的唯一条件来源, 避免两处条件漂移."""
+    if role not in ("ADMIN", "TEACHER", "STUDENT"):
+        raise BusinessException("角色类型错误")
     conds = [SysUser.role == role, SysUser.deleted_at.is_(None)]
     if keyword:
         fields = [SysUser.username.icontains(keyword), SysUser.real_name.icontains(keyword)]
@@ -117,8 +119,6 @@ def list_users(role: str, page: int = Query(1, ge=1), page_size: int = Query(20,
                keyword: str | None = None, status: int | None = None,
                _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db),
                college_id: int | None = None, major_id: int | None = None, class_id: int | None = None):
-    if role not in ("ADMIN", "TEACHER", "STUDENT"):
-        raise BusinessException("角色类型错误")
     conds = _user_conditions(role, keyword, status, college_id=college_id, major_id=major_id, class_id=class_id)
     total = db.execute(select(func.count(SysUser.id)).where(*conds)).scalar()
     users = db.execute(
@@ -184,6 +184,16 @@ def list_users(role: str, page: int = Query(1, ge=1), page_size: int = Query(20,
     return ResponseUtil.page(items, total, page, page_size)
 
 
+@router.get("/{role}/summary")
+def user_summary(role: str, _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    counts = dict(db.execute(
+        select(SysUser.status, func.count(SysUser.id))
+        .where(*_user_conditions(role, None, None))
+        .group_by(SysUser.status)
+    ).all())
+    return ResponseUtil.success({"total": sum(counts.values()), "active": counts.get(1, 0), "disabled": counts.get(0, 0)})
+
+
 @router.post("/{role}")
 def create_user(role: str, body: UserCreateRequest, request: Request,
                 current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
@@ -246,7 +256,7 @@ def create_user(role: str, body: UserCreateRequest, request: Request,
 @router.put("/{role}/{user_id}")
 def update_user(role: str, user_id: int, body: UserUpdateRequest, request: Request,
                 current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
-    user = db.get(SysUser, user_id)
+    user = db.get(SysUser, user_id, with_for_update=True)
     if user is None or user.role != role or user.deleted_at is not None:
         audit.record(db, current, "USER", "UPDATE_USER", audit.RESULT_FAIL, request=request,
                      detail={"user_id": user_id, "role": role, "reason": "用户不存在"})
@@ -264,7 +274,13 @@ def update_user(role: str, user_id: int, body: UserUpdateRequest, request: Reque
             # 管理员重置口令: 旧会话立即失效, 并要求用户下次登录后修改
             user.token_version = int(user.token_version or 0) + 1
             user.must_change_password = True
-        if role == "TEACHER":
+        if role == "ADMIN" and "department" in data:
+            profile = db.execute(select(AdminProfile).where(AdminProfile.user_id == user_id)).scalar_one_or_none()
+            if profile is not None:
+                profile.department = data["department"]
+            elif data["department"] is not None:
+                db.add(AdminProfile(user_id=user_id, department=data["department"]))
+        elif role == "TEACHER":
             tp = db.execute(select(TeacherProfile).where(TeacherProfile.user_id == user_id)).scalar_one_or_none()
             if tp:
                 for field in ("title", "department", "research_direction", "max_students"):
