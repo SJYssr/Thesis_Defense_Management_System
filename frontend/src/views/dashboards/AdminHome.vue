@@ -731,7 +731,7 @@ onUnmounted(() => window.clearInterval(slideTimer))
 /* 待办 */
 .todo-chips {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 8px;
 }
@@ -798,11 +798,14 @@ onUnmounted(() => window.clearInterval(slideTimer))
   color: #a3adbd;
 }
 
-/* 迷你表格 */
+/* 提交记录可在卡片内滚动，长内容换行。 */
+.mini-table { overflow-x: auto; }
 .mini-thead,
 .mini-tr {
   display: grid;
-  grid-template-columns: 68px 1fr 84px 64px;
+  grid-template-columns: minmax(4em, .9fr) minmax(4em, 1fr) minmax(5.5em, 1.2fr) minmax(3.6em, .8fr);
+  min-width: 270px;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 6px;
   padding: 0 6px;
@@ -818,7 +821,8 @@ onUnmounted(() => window.clearInterval(slideTimer))
 }
 
 .mini-tr {
-  height: 36px;
+  min-height: 36px;
+  padding-block: 6px;
   border-bottom: 1px solid #f0f3f8;
   font-size: 12.5px;
   color: #3b4a5f;
@@ -870,7 +874,5 @@ onUnmounted(() => window.clearInterval(slideTimer))
   .banner-text { left: 18px; }
   .banner-text h1 { font-size: 23px; }
   .banner-art { display: none; }
-  .mini-table { overflow-x: auto; }
-  .mini-thead, .mini-tr { min-width: 420px; }
 }
 </style>
