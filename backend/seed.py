@@ -15,6 +15,7 @@ sys.path.insert(0, ".")
 
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.core.security import hash_password
 from app.db.base import Base
 from app.db.session import SessionLocal, engine
@@ -46,7 +47,6 @@ from app.models.enums import AIDocumentType
 from app.models.system import Announcement, ReviewRecord, SysFile
 from app.models.user import ClassInfo, College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared.cycle import ensure_cycle
-from app.shared.storage import storage
 
 DEMO_THESIS = """# 基于LangChain与RAG的智能毕业设计管理系统设计与实现
 
@@ -155,6 +155,10 @@ def _flush_config_caches() -> None:
 
 
 def seed(force: bool = False):
+    if settings.app_env.strip().lower() in ("prod", "production"):
+        raise SystemExit("生产环境禁止运行演示 seed；请用 python bootstrap_admin.py 初始化首位管理员。")
+    from app.shared.storage import storage
+
     _ensure_schema()
     db = SessionLocal()
     try:

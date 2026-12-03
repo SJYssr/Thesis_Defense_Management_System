@@ -11,6 +11,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 # 示例/弱密钥特征: 出现任意一个即视为不可用于签名的公开串
 WEAK_SECRET_MARKERS = (
     "change-me-in-production",
+    "change-me-to-a-long-random-string",
     "change_me_in_production",
     "changeme",
     "secret-key-change-me",

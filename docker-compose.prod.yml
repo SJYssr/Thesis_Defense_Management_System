@@ -1,6 +1,6 @@
 # 生产部署编排(roadmap 八十八): nginx(前端) + backend + celery-worker + postgres + redis
-# 用法: docker compose -f docker-compose.prod.yml up -d --build
-# 首次启动后初始化: docker compose -f docker-compose.prod.yml exec backend python seed.py
+# 用法: docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build --wait
+# 迁移完成后交互创建首位管理员: docker compose --env-file .env.prod -f docker-compose.prod.yml exec backend python bootstrap_admin.py
 
 name: graduation-system-prod
 
