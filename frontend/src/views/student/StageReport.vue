@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { stageApi } from '@/api/business'
 import MaterialStatus from '@/components/MaterialStatus.vue'
+import { materialWriteScope } from '@/utils/materialWrites'
 
-const route = useRoute()
-const stage = computed(() => (route.meta.stage as string) || 'opening')
+// 每个路由实例只处理一个阶段；提交的第二步可能在用户切页后才执行。
+const stage = (useRoute().meta.stage as string) || 'opening'
 
 interface FieldConf {
   key: string
@@ -51,59 +52,77 @@ const STAGE_FIELDS: Record<string, { title: string; fields: FieldConf[] }> = {
   },
 }
 
-const conf = computed(() => STAGE_FIELDS[stage.value])
-const primaryFields = computed(() => stage.value === 'opening' ? conf.value.fields.filter(f => f.required) : conf.value.fields)
-const extraFields = computed(() => stage.value === 'opening' ? conf.value.fields.filter(f => !f.required) : [])
+const { runWrite, previousWrite } = materialWriteScope(stage)
+const conf = STAGE_FIELDS[stage]
+const primaryFields = stage === 'opening' ? conf.fields.filter(f => f.required) : conf.fields
+const extraFields = stage === 'opening' ? conf.fields.filter(f => !f.required) : []
 const view = ref<any>(null)
-const history = ref<any[]>([])
+const failed = ref(false)
 const versions = ref<any[]>([])
-const saving = ref(false)
-const submitting = ref(false)
+const versionState = ref<'loading' | 'ready' | 'error'>('loading')
+const operation = ref<'save' | 'submit' | null>(null)
 const form = reactive<Record<string, string>>({})
+const canEdit = computed(() => !!view.value?.can_edit && !failed.value)
+let mounted = true
+let versionRequest = 0
 
-const canEdit = computed(() => view.value?.can_edit ?? true)
-
-async function load() {
-  const res = await stageApi.view(stage.value)
-  view.value = res.data
-  history.value = res.data.review_history || []
-  for (const f of conf.value.fields) {
-    form[f.key] = res.data.content?.[f.key] || ''
-  }
-  const v = await stageApi.versions(stage.value)
-  versions.value = v.data
-}
-
-async function save() {
-  saving.value = true
+async function loadView() {
+  failed.value = false
   try {
-    await stageApi.save(stage.value, { ...form })
-    ElMessage.success('草稿已保存')
-    await load()
+    const res = await stageApi.view(stage)
+    view.value = res.data
+    for (const f of conf.fields) form[f.key] = res.data.content?.[f.key] || ''
   } catch {
-    /* 已提示 */
-  } finally {
-    saving.value = false
+    failed.value = true
   }
 }
 
-async function submit() {
-  const missing = conf.value.fields.find(f => f.required && !form[f.key]?.trim())
-  if (missing) { ElMessage.warning(`请填写${missing.label}`); return }
-  submitting.value = true
+async function loadVersions() {
+  const current = ++versionRequest
+  versionState.value = 'loading'
   try {
-    await stageApi.save(stage.value, { ...form })
-    await stageApi.submit(stage.value)
-    ElMessage.success('已提交, 等待教师审核')
-    await load()
+    const res = await stageApi.versions(stage)
+    if (current !== versionRequest) return
+    versions.value = res.data
+    versionState.value = 'ready'
   } catch {
-    /* 已提示 */
-  } finally {
-    submitting.value = false
+    if (current === versionRequest) versionState.value = 'error'
   }
 }
 
-onMounted(load)
+async function persist(action: 'save' | 'submit') {
+  if (!canEdit.value || operation.value) return
+  if (action === 'submit') {
+    const missing = conf.fields.find(f => f.required && !form[f.key]?.trim())
+    if (missing) { ElMessage.warning(`请填写${missing.label}`); return }
+  }
+  operation.value = action
+  try {
+    const draft = await stageApi.save(stage, { ...form })
+    view.value = { ...view.value, ...draft.data }
+    if (action === 'save') {
+      if (mounted) ElMessage.success('草稿已保存')
+      return
+    }
+    const submitted = await stageApi.submit(stage)
+    if (!mounted) return
+    view.value = { ...view.value, ...submitted.data }
+    ElMessage.success('已提交，等待教师审核')
+    await Promise.all([loadView(), loadVersions()])
+  } catch {
+    /* 保留已输入的草稿；请求层显示服务端的具体原因 */
+  } finally {
+    operation.value = null
+  }
+}
+
+onMounted(async () => {
+  await previousWrite
+  if (!mounted) return
+  void loadView()
+  void loadVersions()
+})
+onBeforeUnmount(() => { mounted = false })
 </script>
 
 <template>
@@ -111,18 +130,22 @@ onMounted(load)
   <div class="student-split">
     <section class="page-card student-form">
       <h3 class="block-title">材料信息</h3>
-      <el-form label-position="top">
-        <el-form-item v-for="f in primaryFields" :key="f.key" :label="f.label" :required="f.required">
-          <el-input v-model="form[f.key]" :type="f.textarea ? 'textarea' : 'text'" :rows="2" :disabled="!canEdit" :placeholder="`请输入${f.label}`" />
-        </el-form-item>
-        <el-collapse v-if="extraFields.length" class="extra-fields"><el-collapse-item title="补充材料（研究意义、技术路线与参考文献）"><el-form-item v-for="f in extraFields" :key="f.key" :label="f.label"><el-input v-model="form[f.key]" type="textarea" :rows="2" :disabled="!canEdit" :placeholder="`请输入${f.label}`" /></el-form-item></el-collapse-item></el-collapse>
-      </el-form>
-      <div v-if="canEdit" class="form-actions">
-        <el-button :loading="saving" @click="save">保存草稿</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">提交</el-button>
-      </div>
-      <el-alert v-else type="info" :closable="false" :title="view?.status === 'APPROVED' ? '该阶段已审核通过' : '材料已提交，等待教师审核'" />
+      <div v-if="failed" role="status">阶段材料读取失败。<el-button link type="primary" @click="loadView">重试</el-button></div>
+      <el-skeleton v-else-if="!view" :rows="6" aria-label="正在读取阶段材料" aria-busy="true" />
+      <template v-else>
+        <el-form label-position="top" :disabled="!canEdit || !!operation">
+          <el-form-item v-for="f in primaryFields" :key="f.key" :label="f.label" :required="f.required">
+            <el-input v-model="form[f.key]" :type="f.textarea ? 'textarea' : 'text'" :rows="2" :placeholder="`请输入${f.label}`" />
+          </el-form-item>
+          <el-collapse v-if="extraFields.length" class="extra-fields"><el-collapse-item title="补充材料（研究意义、技术路线与参考文献）"><el-form-item v-for="f in extraFields" :key="f.key" :label="f.label"><el-input v-model="form[f.key]" type="textarea" :rows="2" :placeholder="`请输入${f.label}`" /></el-form-item></el-collapse-item></el-collapse>
+        </el-form>
+        <div v-if="canEdit" class="form-actions">
+          <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
+          <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交</el-button>
+        </div>
+        <el-alert v-else type="info" :closable="false" :title="view?.status === 'APPROVED' ? '该阶段已审核通过' : '材料已提交，等待教师审核'" />
+      </template>
     </section>
-    <MaterialStatus :view="view" :versions="versions" :history="history" />
+    <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState" :history="view?.review_history" @retry-versions="loadVersions" />
   </div>
 </template>

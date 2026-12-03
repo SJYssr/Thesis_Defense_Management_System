@@ -1,18 +1,26 @@
 <script setup lang="ts">
 import FileDownload from '@/components/FileDownload.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialApi } from '@/api/business'
 import { uploadApi } from '@/api/common'
 import { aiEnabled } from '@/stores/app'
 import type { UploadKind, UploadPolicy } from '@/types/api'
 import MaterialStatus from '@/components/MaterialStatus.vue'
+import { materialWriteScope } from '@/utils/materialWrites'
 
 const view = ref<any>(null)
-const uploading = ref(false)
+const { runWrite, previousWrite } = materialWriteScope('material')
+const readFailed = ref(false)
+const uploading = ref<string | null>(null)
+const deletingId = ref<number | null>(null)
 const submitting = ref(false)
 
 const policy = ref<UploadPolicy | null>(null)
+const policyFailed = ref(false)
+const busy = computed(() => !!uploading.value || deletingId.value !== null || submitting.value)
+const canEdit = computed(() => !!view.value?.can_edit && !readFailed.value)
+let mounted = true
 
 /**
  * 各类材料允许上传的扩展名分组(不是扩展名清单本身)。
@@ -28,7 +36,7 @@ const MATERIAL_TYPES: { value: string; label: string; kinds: UploadKind[]; requi
   { value: 'OTHER', label: '其他附件', kinds: ['DOCUMENT', 'ARCHIVE', 'IMAGE', 'MEDIA'] },
 ]
 
-/** 由策略生成 accept; 策略未就绪时返回 undefined(交给后端兜底), 不要写成 '*' */
+/** 由策略生成 accept; 策略未就绪时上传入口保持禁用, 不要写成 '*' */
 function acceptOf(t: { kinds: UploadKind[] }): string | undefined {
   const p = policy.value
   if (!p) return undefined
@@ -66,81 +74,93 @@ function precheck(file: File): string | null {
 }
 
 async function loadPolicy() {
+  policyFailed.value = false
   try {
     policy.value = (await uploadApi.policy()).data
   } catch {
-    policy.value = null
+    policyFailed.value = true
   }
 }
 
 async function load() {
-  const res = await materialApi.mine()
-  view.value = res.data
+  readFailed.value = false
+  try {
+    const res = await materialApi.mine()
+    view.value = res.data
+  } catch {
+    readFailed.value = true
+  }
 }
 
 async function handleUpload(file: File, materialType: string) {
-  const blocked = precheck(file)
-  if (blocked) {
-    ElMessage.error(blocked)
-    return false
-  }
-  uploading.value = true
-  try {
-    // P7-A: 上传支持 business_type/business_id 业务挂载; 配额用尽(40013)与单文件超限(40010)由请求层分别提示
-    await materialApi.uploadFile(file, materialType, {
-      business_type: 'MATERIAL',
-      business_id: view.value?.id as number | undefined,
-    })
-    ElMessage.success('上传成功')
-    await load()
-  } catch {
-    /* 已提示 */
-  } finally {
-    uploading.value = false
-  }
+  await runWrite(() => uploadFile(file, materialType))
   return false
 }
 
-const deletingId = ref<number | null>(null)
-async function removeFile(row: any) {
-  try {
-    await ElMessageBox.confirm(`确定删除「${row.original_name}」吗?`, '提示', { type: 'warning' })
-  } catch {
+async function uploadFile(file: File, materialType: string) {
+  if (!canEdit.value || !policy.value || busy.value) return
+  const blocked = precheck(file)
+  if (blocked) {
+    ElMessage.error(blocked)
     return
   }
-  deletingId.value = row.id
+  uploading.value = materialType
   try {
-    await materialApi.removeFile(row.id)
-    await load()
+    // P7-A: 上传支持 business_type/business_id 业务挂载; 配额用尽(40013)与单文件超限(40010)由请求层分别提示
+    const res = await materialApi.uploadFile(file, materialType, {
+      business_type: 'MATERIAL',
+      business_id: view.value?.id as number | undefined,
+    })
+    if (mounted) {
+      view.value = { ...view.value, ...res.data }
+      ElMessage.success('上传成功')
+    }
   } catch {
     /* 已提示 */
+  } finally {
+    uploading.value = null
+  }
+}
+
+async function removeFile(row: any) {
+  if (!canEdit.value || busy.value) return
+  deletingId.value = row.id
+  try {
+    await ElMessageBox.confirm(`确定删除「${row.original_name}」吗?`, '提示', { type: 'warning' })
+    if (!mounted) return
+    const res = await materialApi.removeFile(row.id)
+    view.value = { ...view.value, ...res.data }
+  } catch {
+    /* 用户取消或请求层已提示 */
   } finally {
     deletingId.value = null
   }
 }
 
 async function submit() {
-  try {
-    await ElMessageBox.confirm('提交后将进入教师审核流程, 确定提交?', '提示', { type: 'warning' })
-  } catch {
-    return
-  }
+  if (!canEdit.value || busy.value) return
   submitting.value = true
   try {
-    await materialApi.submit()
-    ElMessage.success('已提交, 等待教师审核')
+    await ElMessageBox.confirm('提交后将进入教师审核流程, 确定提交?', '提示', { type: 'warning' })
+    if (!mounted) return
+    const res = await materialApi.submit()
+    if (!mounted) return
+    view.value = { ...view.value, ...res.data }
+    ElMessage.success('已提交，等待教师审核')
     await load()
   } catch {
-    /* 已提示 */
+    /* 用户取消或请求层已提示 */
   } finally {
     submitting.value = false
   }
 }
 
-onMounted(() => {
-  loadPolicy()
-  load()
+onMounted(async () => {
+  void loadPolicy()
+  await previousWrite
+  if (mounted) void load()
 })
+onBeforeUnmount(() => { mounted = false })
 </script>
 
 <template>
@@ -148,21 +168,27 @@ onMounted(() => {
   <div class="student-split">
     <section class="page-card student-form">
       <h3 class="block-title">材料信息</h3>
-      <p v-if="policyHint" class="upload-hint">{{ policyHint }}</p>
-      <div v-for="t in MATERIAL_TYPES" :key="t.value" class="upload-field">
-        <label>{{ t.label }}<span v-if="t.required" class="required"> *</span></label>
-        <el-upload :show-file-list="false" :accept="acceptOf(t)" :disabled="view?.can_edit === false || uploading" :before-upload="(file: File) => handleUpload(file, t.value)">
-          <button type="button" class="upload-control" :disabled="view?.can_edit === false || uploading"><el-icon><Upload /></el-icon> {{ uploading ? '正在上传…' : `点击上传${t.label}文件` }}</button>
-        </el-upload>
-        <div v-for="f in (view?.files || []).filter((x: any) => x.material_type === t.value)" :key="f.id" class="file-row">
-          <el-icon><Document /></el-icon><FileDownload :file-id="f.file_id" :filename="f.original_name" class="file-name">{{ f.original_name }}</FileDownload>
-          <small>{{ (f.size / 1024 / 1024).toFixed(2) }}MB</small>
-          <el-button v-if="view?.can_edit" link type="danger" :loading="deletingId === f.id" @click="removeFile(f)">删除</el-button>
+      <div v-if="readFailed" role="status">毕业材料读取失败。<el-button link type="primary" @click="load">重试</el-button></div>
+      <el-skeleton v-else-if="!view" :rows="6" aria-label="正在读取毕业材料" aria-busy="true" />
+      <template v-else>
+        <div v-if="policyFailed && canEdit" role="status">上传规则读取失败。<el-button link type="primary" @click="loadPolicy">重试</el-button></div>
+        <p v-else-if="!policy && canEdit" role="status" class="upload-hint">正在读取上传规则…</p>
+        <p v-else-if="policyHint" class="upload-hint">{{ policyHint }}</p>
+        <div v-for="t in MATERIAL_TYPES" :key="t.value" class="upload-field">
+          <label>{{ t.label }}<span v-if="t.required" class="required"> *</span></label>
+          <el-upload :show-file-list="false" :accept="acceptOf(t)" :disabled="!canEdit || !policy || busy" :before-upload="(file: File) => handleUpload(file, t.value)">
+            <span class="upload-control"><el-icon><Upload /></el-icon> {{ uploading === t.value ? '正在上传…' : `点击上传${t.label}文件` }}</span>
+          </el-upload>
+          <div v-for="f in (view?.files || []).filter((x: any) => x.material_type === t.value)" :key="f.id" class="file-row">
+            <el-icon><Document /></el-icon><FileDownload :file-id="f.file_id" :filename="f.original_name" class="file-name">{{ f.original_name }}</FileDownload>
+            <small>{{ (f.size / 1024 / 1024).toFixed(2) }}MB</small>
+            <el-button v-if="view?.can_edit" link type="danger" :disabled="busy" :loading="deletingId === f.id" @click="runWrite(() => removeFile(f))">删除</el-button>
+          </div>
         </div>
-      </div>
-      <div class="form-actions"><el-button v-if="aiEnabled" @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button><el-button type="primary" :disabled="!view?.can_edit" :loading="submitting" @click="submit">提交</el-button></div>
+        <div class="form-actions"><el-button v-if="aiEnabled" @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button><el-button type="primary" :disabled="!canEdit || busy" :loading="submitting" @click="runWrite(submit)">提交</el-button></div>
+      </template>
     </section>
-    <MaterialStatus :view="view" :history="view?.review_history || []" />
+    <MaterialStatus :view="view" :failed="readFailed" :history="view?.review_history || []" />
   </div>
 </template>
 <style scoped>
@@ -173,8 +199,9 @@ onMounted(() => {
 .upload-field :deep(.el-upload) { width: 100%; }
 .upload-control { width: 100%; text-align: left; border: 1px solid #e8ebf0; background: #f9fafc; color: #98a1b0; padding: 13px; border-radius: 5px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
 .upload-control:hover { border-color: #087cff; color: #087cff; }
-.upload-control:disabled { cursor: not-allowed; opacity: .65; }
+.upload-field :deep(.el-upload.is-disabled) .upload-control { cursor: not-allowed; opacity: .65; }
 .file-row { display: flex; gap: 8px; align-items: center; padding: 8px 0; font-size: 12px; }
-.file-name { color: #087cff; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.file-name { color: #087cff; flex: 1; justify-content: flex-start; min-width: 0; height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.file-name :deep(span) { display: block; min-width: 0; }
 .file-row small { color: #98a1b0; }
 </style>
