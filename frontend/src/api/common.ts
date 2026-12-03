@@ -12,8 +12,9 @@ export const aiApi = {
    * P3: GET /ai/documents 已改为 page/size 分页(size ≤ 100)，返回 { items, page, page_size, total }。
    * 注意后端这里的分页参数名是 size(不是 page_size)，且 size 上限 100。
    */
-  listDocuments: (page = 1, size = 20) =>
+  listDocuments: (page = 1, size = 20, signal?: AbortSignal) =>
     request.get<unknown, ApiEnvelope<PageResult<AiDocument>>>('/ai/documents', {
+      signal,
       params: { page: Math.max(1, Math.floor(page) || 1), size: clampPageSize(size) },
     }),
   ragConfig: () => request.get('/ai/rag/config'),
@@ -63,10 +64,10 @@ export const aiApi = {
 }
 
 /** 知识准备和练习选材都需要遍历本人的全部分页。 */
-export async function listKnowledgeMaterials(): Promise<AiDocument[]> {
+export async function listKnowledgeMaterials(signal?: AbortSignal): Promise<AiDocument[]> {
   const all: AiDocument[] = []
   for (let page = 1; ; page++) {
-    const { data } = await aiApi.listDocuments(page, 100)
+    const { data } = await aiApi.listDocuments(page, 100, signal)
     all.push(...data.items)
     if (all.length >= data.total || !data.items.length) return all
   }

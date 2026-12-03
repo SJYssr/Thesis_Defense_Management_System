@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { aiApi, listKnowledgeMaterials, uploadApi } from '@/api/common'
-import type { PracticeMaterialKind, UploadPolicy } from '@/types/api'
+import type { AiDocument, PracticeMaterialKind, UploadPolicy } from '@/types/api'
 import StatusTag from '@/components/StatusTag.vue'
 
 const TYPE_CN: Record<string, string> = {
@@ -10,11 +10,13 @@ const TYPE_CN: Record<string, string> = {
   TOPIC: '题目信息', TEACHER_COMMENT: '教师评语', DEFENSE_RULE: '答辩规范', REFERENCE: '参考资料',
 }
 const policy = ref<UploadPolicy | null>(null)
+const policyFailed = ref(false)
 const uploading = ref<PracticeMaterialKind | null>(null)
 const kinds = [{ kind: 'REPORT', label: '上传报告草稿' }, { kind: 'SOURCE_CODE', label: '上传项目源码' }] as const
 
 async function loadPolicy() {
-  try { policy.value = (await uploadApi.policy()).data } catch { policy.value = null }
+  policyFailed.value = false
+  try { policy.value = (await uploadApi.policy()).data } catch { policyFailed.value = true }
 }
 
 async function upload(kind: PracticeMaterialKind, file: File) {
@@ -36,18 +38,23 @@ async function upload(kind: PracticeMaterialKind, file: File) {
   } catch { /* 请求层显示上传失败原因。 */ }
   finally {
     uploading.value = null
-    await load()
+    await loadDocuments()
   }
   return false
 }
 
-const docs = ref<any[]>([])
+const docs = shallowRef<AiDocument[] | null>(null)
+const documentsFailed = ref(false)
 const config = ref<any>(null)
-const busy = ref(false)
+const configFailed = ref(false)
+const indexing = ref<number | 'all' | null>(null)
 const deletingId = ref<number | null>(null)
-let timer: ReturnType<typeof setInterval> | undefined
+const busy = computed(() => indexing.value !== null || deletingId.value !== null)
+let timer: ReturnType<typeof setTimeout> | undefined
+let documentRequest: AbortController | undefined
+let disposed = false
 
-const indexedCount = computed(() => docs.value.filter(d => d.index_status === 'SUCCESS').length)
+const indexedCount = computed(() => docs.value?.filter(d => d.index_status === 'SUCCESS').length ?? 0)
 
 function fmtSize(size: number | null | undefined) {
   if (size == null) return '—'
@@ -56,14 +63,34 @@ function fmtSize(size: number | null | undefined) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
-async function load() {
-  // 后端已分页(page/size ≤ 100)，知识库页需要全量做统计与刷新判断
-  docs.value = await listKnowledgeMaterials()
-  if (!config.value) config.value = (await aiApi.ragConfig()).data
+async function loadConfig() {
+  configFailed.value = false
+  try { config.value = (await aiApi.ragConfig()).data } catch { configFailed.value = true }
+}
+
+async function loadDocuments() {
+  if (disposed) return
+  clearTimeout(timer)
+  documentRequest?.abort()
+  const controller = new AbortController()
+  documentRequest = controller
+  documentsFailed.value = false
+  try {
+    const items = await listKnowledgeMaterials(controller.signal)
+    if (controller.signal.aborted) return
+    docs.value = items
+    if (items.some(d => ['WAITING', 'PROCESSING', 'PARTIAL'].includes(d.index_status) || d.index_retry_at)) {
+      timer = setTimeout(loadDocuments, 5000)
+    }
+  } catch {
+    if (!controller.signal.aborted) documentsFailed.value = true
+  } finally {
+    if (documentRequest === controller) documentRequest = undefined
+  }
 }
 async function index(id?: number) {
   if (busy.value) return
-  busy.value = true
+  indexing.value = id ?? 'all'
   try {
     if (id != null) {
       const res = await aiApi.indexDocument(id)
@@ -76,12 +103,12 @@ async function index(id?: number) {
     }
   } catch { /* 请求层已显示索引失败原因。 */ }
   finally {
-    try { await load() } finally { busy.value = false }
+    try { await loadDocuments() } finally { indexing.value = null }
   }
 }
 
-async function removeDoc(row: any) {
-  if (deletingId.value !== null || busy.value) return
+async function removeDoc(row: AiDocument) {
+  if (busy.value) return
   try {
     await ElMessageBox.confirm(
       `确定删除「${row.document_name}」吗？将同步移除该文档的检索片段与向量索引（不影响已提交的正式毕业材料）。`,
@@ -91,6 +118,7 @@ async function removeDoc(row: any) {
   } catch {
     return
   }
+  if (disposed || busy.value) return
   deletingId.value = row.id
   try {
     await aiApi.deleteDocument(row.id)
@@ -98,16 +126,20 @@ async function removeDoc(row: any) {
   } catch {
     /* 请求层已显示错误原因 */
   } finally {
+    await loadDocuments()
     deletingId.value = null
-    await load()
   }
 }
 onMounted(() => {
   void loadPolicy()
-  load()
-  timer = setInterval(() => { if (!busy.value && docs.value.some(d => ['WAITING', 'PROCESSING', 'PARTIAL'].includes(d.index_status) || d.index_retry_at)) load() }, 5000)
+  void loadConfig()
+  void loadDocuments()
 })
-onUnmounted(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  disposed = true
+  clearTimeout(timer)
+  documentRequest?.abort()
+})
 </script>
 <template>
   <header class="student-heading"><h1>AI 知识准备</h1><p>查看毕业论文、阶段报告和源码的索引。已有材料可在此补建索引。</p></header>
@@ -120,9 +152,14 @@ onUnmounted(() => clearInterval(timer))
                  :before-upload="(file: File) => upload(item.kind, file)">
         <el-button :loading="uploading === item.kind" :disabled="!policy?.practice?.[item.kind]?.length || !!uploading">{{ item.label }}</el-button>
       </el-upload>
-      <el-button v-if="!policy" link type="primary" @click="loadPolicy">重新读取上传设置</el-button>
+      <el-button v-if="policyFailed" link type="primary" @click="loadPolicy">重新读取上传设置</el-button>
+      <span v-else-if="!policy" role="status">正在读取上传设置…</span>
     </div>
-    <el-table :data="docs">
+    <div v-if="documentsFailed" class="load-status" role="status">
+      {{ docs ? '材料列表刷新失败，当前显示上次读取的结果。' : '材料列表读取失败。' }}
+      <el-button link type="primary" @click="loadDocuments">重新读取材料</el-button>
+    </div>
+    <el-table v-if="docs" :data="docs" row-key="id" empty-text="暂无材料">
       <el-table-column prop="document_name" label="文档" min-width="220" />
       <el-table-column label="类型" width="110">
         <template #default="{ row }">{{ TYPE_CN[row.document_type] || row.document_type }}</template>
@@ -135,7 +172,7 @@ onUnmounted(() => clearInterval(timer))
       <el-table-column label="最近更新" width="165"><template #default="{ row }">{{ (row.indexed_at || row.created_at || '—').replace('T', ' ').slice(0, 16) }}</template></el-table-column>
       <el-table-column label="操作" width="150">
         <template #default="{ row }">
-          <el-button link type="primary" :loading="busy" :disabled="deletingId === row.id" @click="index(row.id)">重建索引</el-button>
+          <el-button link type="primary" :loading="indexing === row.id" :disabled="busy" @click="index(row.id)">重建索引</el-button>
           <el-button
             link
             type="danger"
@@ -148,28 +185,36 @@ onUnmounted(() => clearInterval(timer))
         </template>
       </el-table-column>
     </el-table>
-    <el-alert v-for="d in docs.filter(d => d.error_message)" :key="d.id" type="error" :title="`${d.document_name}：${d.error_message}`" :closable="false" style="margin-top:12px" />
+    <el-skeleton v-else-if="!documentsFailed" :rows="3" aria-label="正在读取材料列表" aria-busy="true" />
+    <el-alert v-for="d in docs?.filter(d => d.error_message)" :key="d.id" type="error" :title="`${d.document_name}：${d.error_message}`" :closable="false" style="margin-top:12px" />
     <div class="knowledge-info">
       <h3 class="block-title">RAG 检索配置</h3>
+      <div v-if="configFailed" class="load-status" role="status">
+        检索配置读取失败。<el-button link type="primary" @click="loadConfig">重新读取配置</el-button>
+      </div>
       <div class="knowledge-grid">
-        <div><span>个人知识范围</span><strong>{{ (config?.personal_scope || []).join(' / ') || '论文 / 阶段报告 / 选题信息' }}</strong></div>
-        <div><span>全局知识范围</span><strong>{{ (config?.global_scope || []).join(' / ') || '答辩规范 / 专业知识' }}</strong></div>
-        <div><span>Top K</span><strong>{{ config?.default_top_k ?? 6 }}</strong></div>
-        <div><span>检索策略</span><strong>{{ config?.retrieval || '向量 + 关键词混合' }}</strong></div>
-        <div><span>多轮问题重写</span><strong>{{ config?.query_rewrite || '已开启' }}</strong></div>
-        <div><span>索引完成</span><strong>{{ indexedCount }} / {{ docs.length }} 份</strong></div>
+        <template v-if="config">
+          <div><span>个人知识范围</span><strong>{{ config.personal_scope?.join(' / ') || '—' }}</strong></div>
+          <div><span>全局知识范围</span><strong>{{ config.global_scope?.join(' / ') || '—' }}</strong></div>
+          <div><span>Top K</span><strong>{{ config.default_top_k ?? '—' }}</strong></div>
+          <div><span>检索策略</span><strong>{{ config.retrieval || '—' }}</strong></div>
+          <div><span>多轮问题重写</span><strong>{{ config.query_rewrite || '—' }}</strong></div>
+        </template>
+        <el-skeleton v-else-if="!configFailed" :rows="1" aria-label="正在读取检索配置" aria-busy="true" />
+        <div><span>索引完成</span><strong>{{ docs ? indexedCount + ' / ' + docs.length + ' 份' : '—' }}</strong></div>
       </div>
       <p class="knowledge-note">AI 功能仅用于练习与知识准备，结果不计入正式成绩；个人知识库与其它学生完全隔离。</p>
     </div>
     <div class="knowledge-actions">
       <el-button @click="$router.push('/student/material')">上传材料</el-button>
-      <el-button :loading="busy" @click="index()">同步并索引本期材料</el-button>
+      <el-button :loading="indexing === 'all'" :disabled="busy" @click="index()">同步并索引本期材料</el-button>
       <el-button type="primary" @click="$router.push('/student/ai-defense')">开始模拟答辩</el-button>
     </div>
   </section>
 </template>
 <style scoped>
 .practice-uploads { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0 18px; }
+.load-status { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
 .knowledge-panel { min-height: 650px; }
 .knowledge-info { margin-top: 40px; }
 .knowledge-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
