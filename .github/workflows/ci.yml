@@ -1,15 +1,5 @@
-# 最小 CI: 把 AGENTS.md 里"提交前四套验收"中能脱离真实依赖跑的三套固化下来。
-#
-# 覆盖:
-#   1) 后端静态检查 ruff (backend/pyproject.toml)
-#   2) 后端全量单测 (565 个, 全部用 sqlite 内存库 + redis/AI 替身, 不需要 MySQL/Redis)
-#   3) 前端 build(含 vue-tsc 类型检查) + API 契约比对 + 401 恢复路径验证
-#
-# **不覆盖** smoke_test.py: 它要求真库 alembic 迁移 + seed 演示数据 + 真 Redis 向量索引,
-# 顺序还是"先 FLUSHDB 再 seed", 属于发布前的本地/预发步骤, 不适合塞进每次 push 的 CI。
-#
-# 说明: 单测刻意不启 mysql/redis service —— 本仓库测试全部把 redis_client 与 AI 客户端
-# 打成替身, 在无任何外部服务的环境下也能跑完(已用 REDIS_PORT=不存在的端口验证过 565 全绿)。
+# 日常检查覆盖后端静态检查、单元和数据库并发测试，以及前端构建、接口与会话恢复。
+# 需要独立 Redis、演示数据和完整迁移的 smoke_test.py 在隔离环境单独验收。
 name: CI
 
 on:
@@ -26,6 +16,18 @@ jobs:
     name: 后端 · ruff + 单测
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci_test_only
+          POSTGRES_DB: graduation_tests
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U ci -d graduation_tests"
+          --health-interval 5s --health-timeout 5s --health-retries 15
     defaults:
       run:
         working-directory: backend
@@ -51,7 +53,8 @@ jobs:
 
       - name: 单元测试
         env:
-          # 与本地一致: 测试跑在 sqlite 内存库上, 不连任何外部服务
+          # 并发及恢复测试在这次作业的临时数据库内按用例创建独立 schema。
+          TEST_POSTGRES_URL: postgresql+psycopg://ci:ci_test_only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/graduation_tests
           APP_ENV: test
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -88,3 +91,9 @@ jobs:
 
       - name: 401 恢复路径验证
         run: npm run verify:401
+
+      - name: 验证提醒与练习录音
+        run: |
+          node scripts/verify-teacher-progress-reminder.mjs
+          node scripts/verify-practice-recorder.mjs
+          node scripts/verify-practice-reminders.mjs
