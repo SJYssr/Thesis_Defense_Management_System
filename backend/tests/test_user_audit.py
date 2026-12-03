@@ -1,13 +1,17 @@
 """D21/D22/D23/D25: 新建账号强口令 + must_change_password, 用户模块操作日志, 列表条件一致性."""
 import json
+import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
+from postgres_support import postgres_schema
 from pydantic import ValidationError
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.requests import Request
 
-from app.core.exceptions import BusinessException, ResourceNotFoundException
+from app.core.exceptions import BusinessException, ConflictException, ResourceNotFoundException
 from app.core.permissions import CurrentUser
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
@@ -177,6 +181,16 @@ class UpdateUserTest(_DbCase):
             row = self._payload(list_users("ADMIN", 1, 10, None, None, ADMIN, self.db))["data"]["items"][0]
             self.assertEqual(row["department"], department)
 
+    def test_last_admin_stays_enabled_but_can_edit_their_profile(self):
+        with self.assertRaisesRegex(ConflictException, "至少保留"):
+            update_user("ADMIN", ADMIN.id, UserUpdateRequest(status=0, real_name="无效操作"),
+                        make_request("PUT"), ADMIN, self.db)
+        self.assertEqual(self.db.get(SysUser, ADMIN.id).status, 1)
+        self.assertEqual(self.db.get(SysUser, ADMIN.id).real_name, "管理员")
+        update_user("ADMIN", ADMIN.id, UserUpdateRequest(real_name="教务老师", status=1),
+                    make_request("PUT"), ADMIN, self.db)
+        self.assertEqual(self.db.get(SysUser, ADMIN.id).real_name, "教务老师")
+
     def test_missing_user_writes_fail_audit(self):
         with self.assertRaises(ResourceNotFoundException):
             update_user("TEACHER", 999999, UserUpdateRequest(real_name="丙"),
@@ -212,6 +226,43 @@ class DeleteUserTest(_DbCase):
         fails = [row for row in self._logs("DELETE_USER") if row.result == "FAIL"]
         self.assertEqual(len(fails), 1)
         self.assertIn("不能删除自己", fails[0].detail or "")
+
+
+@unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离的 PostgreSQL 测试库")
+class ConcurrentAdminRemovalTest(unittest.TestCase):
+    def test_two_administrators_cannot_disable_or_delete_each_other_simultaneously(self):
+        with postgres_schema() as engine:
+            factory = sessionmaker(engine)
+            with factory.begin() as db:
+                db.add_all([SysUser(id=i, role="ADMIN", username=f"admin{i}", password_hash="test", real_name="测试")
+                            for i in (1, 2)])
+            for actions in (("disable", "disable"), ("delete", "delete"), ("disable", "delete")):
+                with self.subTest(actions=actions):
+                    with factory.begin() as db:
+                        for user in db.scalars(select(SysUser)):
+                            user.deleted_at, user.status = None, 1
+                    gate = Barrier(2)
+                    def change(action, actor_id):
+                        target_id = 3 - actor_id
+                        actor = CurrentUser(id=actor_id, username=f"admin{actor_id}", real_name="测试",
+                                            role="ADMIN", profile_id=None)
+                        with factory() as db:
+                            gate.wait(timeout=10)
+                            try:
+                                if action == "delete":
+                                    delete_user("ADMIN", target_id, make_request("DELETE"), actor, db)
+                                else:
+                                    update_user("ADMIN", target_id, UserUpdateRequest(status=0),
+                                                make_request("PUT"), actor, db)
+                            except ConflictException:
+                                return False
+                            return True
+                    with ThreadPoolExecutor(2) as pool:
+                        results = list(pool.map(change, actions, (1, 2)))
+                    self.assertCountEqual(results, [False, True])
+                    with factory() as db:
+                        enabled = db.scalars(select(SysUser.id).where(SysUser.status == 1, SysUser.deleted_at.is_(None)))
+                        self.assertEqual(len(enabled.all()), 1)
 
 
 class ListConsistencyTest(_DbCase):
