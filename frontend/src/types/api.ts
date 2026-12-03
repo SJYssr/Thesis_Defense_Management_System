@@ -278,6 +278,7 @@ export interface ArchiveEligibility {
   package_id: number | null
   package_status: 'PENDING' | 'ARCHIVED' | 'REVOKED' | null
   package_status_cn: string | null
+  file_total?: number
   files: ArchiveEligibleFile[]
 }
 

@@ -96,7 +96,8 @@ export const archiveApi = {
    * P9: 学生自助归档资格(require_student)。eligible=false 时 reason 是缺口说明;
    * files 是可以挂进归档包的已上传文件(file_id → sys_file.id)。
    */
-  eligibility: () => request.get<unknown, ApiEnvelope<ArchiveEligibility>>('/student/archive/eligibility'),
+  eligibility: (params?: { page?: number; page_size?: number; keyword?: string }) =>
+    request.get<unknown, ApiEnvelope<ArchiveEligibility>>('/student/archive/eligibility', { params }),
   /**
    * P9: 学生自助提交归档 → 落 PENDING「待学院确认」, 返回结构与 detail 同形。
    * 落库后状态只能由 state_machine.transition(ARCHIVE, approve|revoke) 推进, 前端不得写 status。

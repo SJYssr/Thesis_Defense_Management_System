@@ -11,7 +11,7 @@ import io
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, StreamingResponse
@@ -327,25 +327,25 @@ def _unreferenced_condition():
     return ~or_(*referenced)
 
 
-def _eligible_archive_files(db: Session, user: CurrentUser, cycle_id: int | None) -> list[SysFile]:
-    """本人未挂载文件与当前流程毕业材料均可选，避免已提交论文必须重复上传。"""
-    conditions = [_unreferenced_condition()]
-    if cycle_id is not None:
-        material_files = (select(GraduationMaterialFile.file_id)
-                          .join(GraduationMaterial, GraduationMaterial.id == GraduationMaterialFile.material_id)
-                          .where(GraduationMaterial.cycle_id == cycle_id))
-        conditions.append(SysFile.id.in_(material_files))
-        returned_files = select(ArchiveFile.file_id).join(ArchivePackage).where(
-            ArchivePackage.cycle_id == cycle_id, ArchivePackage.status == ArchiveStatus.REVOKED.value)
-        conditions.append(SysFile.id.in_(returned_files))
-    return list(db.execute(select(SysFile).where(
-        SysFile.uploader_id == user.id, SysFile.deleted_at.is_(None), or_(*conditions)
-    ).order_by(SysFile.id.desc()).limit(_STUDENT_FILE_LIMIT)).scalars().all())
+def _cycle_archive_file_ids(cycle_id: int):
+    materials = (select(GraduationMaterialFile.file_id)
+                 .join(GraduationMaterial, GraduationMaterial.id == GraduationMaterialFile.material_id)
+                 .where(GraduationMaterial.cycle_id == cycle_id))
+    returned = select(ArchiveFile.file_id).join(ArchivePackage).where(
+        ArchivePackage.cycle_id == cycle_id, ArchivePackage.status == ArchiveStatus.REVOKED.value)
+    return materials.union(returned)
+
+
+def _eligible_file_condition(cycle_id: int | None):
+    free = _unreferenced_condition()
+    return free if cycle_id is None else free | SysFile.id.in_(_cycle_archive_file_ids(cycle_id))
 
 
 @router.get("/student/archive/eligibility")
-def student_archive_eligibility(user: CurrentUser = Depends(require_student),
-                               db: Session = Depends(get_db)):
+def student_archive_eligibility(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
+                               page: Annotated[int, Query(ge=1)] = 1,
+                               page_size: Annotated[int, Query(ge=1, le=100)] = _STUDENT_FILE_LIMIT,
+                               keyword: str | None = None):
     """学生自助归档入口状态: 能否提交 + 当前归档包 + 可用于归档的本人文件。
 
     归档前置条件复用 _validate_archive_eligible(不复制判断), 它抛出的中文业务提示直接作为
@@ -366,7 +366,12 @@ def student_archive_eligibility(user: CurrentUser = Depends(require_student),
             eligible = True
         except BusinessException as exc:
             reason = exc.message
-    files = _eligible_archive_files(db, user, cycle.id if cycle else None)
+    files, file_total = paginate(
+        db, select(SysFile).order_by(SysFile.id.desc()), page=page, size=page_size,
+        filters=[SysFile.uploader_id == user.id, SysFile.deleted_at.is_(None),
+                 _eligible_file_condition(cycle.id if cycle else None)],
+        keyword=keyword, keyword_fields=[SysFile.original_name],
+    )
     return ResponseUtil.success({
         "eligible": eligible,
         "reason": reason,
@@ -375,6 +380,7 @@ def student_archive_eligibility(user: CurrentUser = Depends(require_student),
         "package_id": pkg.id if pkg is not None else None,
         "package_status": pkg.status if pkg is not None else None,
         "package_status_cn": PACKAGE_STATUS_CN.get(pkg.status) if pkg is not None else None,
+        "file_total": file_total,
         "files": [{
             "file_id": f.id,
             "original_name": f.original_name,
@@ -414,9 +420,13 @@ def submit_archive_package(body: StudentArchiveSubmit, user: CurrentUser = Depen
             raise BusinessException("归档申请审核中, 请勿重复提交")
         if pkg.status != ArchiveStatus.REVOKED.value:  # 未知状态不猜, 交给数据修复
             raise BusinessException(f"归档包状态异常({pkg.status}), 无法重新提交")
-        # REVOKED → 复用同一条记录, 文件快照整体替换
-        db.execute(delete(ArchiveFile).where(ArchiveFile.package_id == pkg.id))
-
+    file_ids = [item.file_id for item in body.files]
+    if len(set(file_ids)) != len(file_ids):
+        raise BusinessException("同一文件不能重复归档")
+    eligible_ids = set(db.scalars(select(SysFile.id).where(
+        SysFile.id.in_(file_ids),
+        _eligible_file_condition(cycle.id),
+    )))
     resolved: list[tuple[SysFile, str]] = []
     for item in body.files:
         sf = db.get(SysFile, item.file_id)
@@ -424,6 +434,8 @@ def submit_archive_package(body: StudentArchiveSubmit, user: CurrentUser = Depen
             raise ResourceNotFoundException(f"文件#{item.file_id}不存在")
         if sf.uploader_id != user.id:
             raise PermissionDeniedException(f"文件#{item.file_id}不是本人上传, 不能用于归档")
+        if sf.id not in eligible_ids:
+            raise BusinessException(f"文件#{sf.id}已关联其他业务，请选择当前毕业流程的归档文件")
         resolved.append((sf, item.file_role or "OTHER"))
 
     if pkg is None:
@@ -433,6 +445,10 @@ def submit_archive_package(body: StudentArchiveSubmit, user: CurrentUser = Depen
                              created_by=user.id)
         db.add(pkg)
         db.flush()
+
+    else:
+        # 旧快照参与归属判定，须在新文件校验全部通过后才替换。
+        db.execute(delete(ArchiveFile).where(ArchiveFile.package_id == pkg.id))
 
     pkg.result_id = result.id
     pkg.title = body.title
@@ -558,6 +574,7 @@ def package_detail(package_id: int, user: CurrentUser = Depends(get_current_user
     item["files"] = [{
         "id": af.id, "file_id": f.id, "file_role": af.file_role, "sha256": af.sha256,
         "original_name": f.original_name, "size": f.size,
+        **({"reusable": f.uploader_id == user.id and f.deleted_at is None} if view.is_owner else {}),
         "url": f"/api/v1/archive-files/{af.id}/download",
     } for af, f in files] if (view.detail or view.published) else []
     return ResponseUtil.success(item)

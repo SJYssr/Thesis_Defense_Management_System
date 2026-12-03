@@ -22,10 +22,15 @@ const uploading = ref(false)
 const form = ref<{ title: string; abstract: string; keywords: string }>({ title: '', abstract: '', keywords: '' })
 
 /** 已勾选的文件与用途; 未勾选的不进 payload(后端 files 是 min_length=1) */
-const picked = ref<{ file_id: number; file_role: ArchiveFileRole }[]>([])
+const picked = ref<{ file_id: number; file_role: ArchiveFileRole; name: string }[]>([])
 
-/** 本次弹窗里现场上传的文件: 上传成功即并入可选列表, 与 eligibility.files 同构 */
-const uploadedFiles = ref<ArchiveEligibleFile[]>([])
+const filePage = ref(1)
+const filePageSize = 20
+const fileSearch = ref('')
+const fileKeyword = ref('')
+const loadingFiles = ref(false)
+const fileLoadError = ref(false)
+let fileRequest = 0
 
 const policy = ref<UploadPolicy | null>(null)
 
@@ -82,17 +87,8 @@ function precheck(file: File): string | null {
   return null
 }
 
-/** 可选文件 = 该流程已上传文件 + 本次现场上传的文件(按 file_id 去重) */
-const availableFiles = computed<ArchiveEligibleFile[]>(() => {
-  const seen = new Set<number>()
-  const out: ArchiveEligibleFile[] = []
-  for (const f of [...(eligibility.value?.files ?? []), ...uploadedFiles.value]) {
-    if (seen.has(f.file_id)) continue
-    seen.add(f.file_id)
-    out.push(f)
-  }
-  return out
-})
+const availableFiles = computed(() => fileLoadError.value ? [] : eligibility.value?.files || [])
+const fileTotal = computed(() => eligibility.value?.file_total ?? availableFiles.value.length)
 
 /**
  * 资格通过还要看归档包现状: PENDING 重复提交会被后端拒("归档申请审核中"),
@@ -131,7 +127,7 @@ function toggleFile(file: ArchiveEligibleFile, checked?: boolean): void {
     return
   }
   if (isPicked(file.file_id)) return
-  picked.value.push({ file_id: file.file_id, file_role: picked.value.length === 0 ? 'THESIS' : 'OTHER' })
+  picked.value.push({ file_id: file.file_id, name: file.original_name, file_role: picked.value.length === 0 ? 'THESIS' : 'OTHER' })
 }
 
 async function loadPolicy() {
@@ -149,12 +145,29 @@ async function load() {
 }
 
 async function loadEligibility() {
+  const current = ++fileRequest
+  loadingFiles.value = true
+  fileLoadError.value = false
   try {
-    eligibility.value = (await archiveApi.eligibility()).data
+    const res = await archiveApi.eligibility({ page: filePage.value, page_size: filePageSize, keyword: fileKeyword.value || undefined })
+    if (current === fileRequest) eligibility.value = res.data
   } catch {
-    // 接口异常时不放行提交, 也不弹二次提示(请求层已提示)
-    eligibility.value = null
+    if (current === fileRequest) fileLoadError.value = true
+  } finally {
+    if (current === fileRequest) loadingFiles.value = false
   }
+}
+
+function findFiles() {
+  fileKeyword.value = fileSearch.value.trim()
+  filePage.value = 1
+  void loadEligibility()
+}
+
+function changeFilePage(page: number) {
+  if (filePage.value === page) return
+  filePage.value = page
+  void loadEligibility()
 }
 
 async function openDetail(p: any) {
@@ -178,18 +191,20 @@ async function revoke(p: any) {
 
 async function openSubmit() {
   picked.value = []
+  filePage.value = 1
+  fileSearch.value = ''
+  fileKeyword.value = ''
   form.value = { title: '', abstract: '', keywords: '' }
   if (!policy.value) await loadPolicy()
   await loadEligibility()
-  if (!canSubmitArchive.value) return
+  if (fileLoadError.value || !canSubmitArchive.value) return
   const application = eligibility.value
   if (application?.package_status === 'REVOKED' && application.package_id) {
     const { data } = await archiveApi.detail(application.package_id)
     form.value = { title: data.title || '', abstract: data.abstract || '', keywords: data.keywords || '' }
-    const selectable = new Set(availableFiles.value.map(file => file.file_id))
     for (const file of data.files || []) {
-      if (selectable.has(file.file_id)) {
-        picked.value.push({ file_id: file.file_id, file_role: file.file_role })
+      if (file.reusable !== false) {
+        picked.value.push({ file_id: file.file_id, name: file.original_name, file_role: file.file_role })
       }
     }
   }
@@ -198,6 +213,7 @@ async function openSubmit() {
 
 /** 现场上传: 先 precheck 再调 /files/upload, 成功即把返回的 id 加入可选列表并自动勾选 */
 async function handleUpload(file: File): Promise<boolean> {
+  if (!policy.value || uploading.value || submitting.value) return false
   const blocked = precheck(file)
   if (blocked) {
     ElMessage.error(blocked)
@@ -214,8 +230,10 @@ async function handleUpload(file: File): Promise<boolean> {
       extension: res.data.extension ?? null,
       uploaded_at: null,
     }
-    uploadedFiles.value.push(item)
     toggleFile(item, true)
+    filePage.value = 1
+    fileKeyword.value = fileSearch.value = ''
+    await loadEligibility()
     ElMessage.success('上传成功，已加入归档文件清单')
   } catch {
     /* 已提示 */
@@ -226,6 +244,7 @@ async function handleUpload(file: File): Promise<boolean> {
 }
 
 async function submitArchive() {
+  if (uploading.value || submitting.value) return
   if (!picked.value.length) {
     ElMessage.warning('请至少选择 1 个归档文件后再提交')
     return
@@ -318,6 +337,7 @@ onMounted(() => {
     </div>
   </div>
 
+  <div v-if="fileLoadError && !submitVisible" role="status">归档资格读取失败。<el-button link type="primary" @click="loadEligibility">重试</el-button></div>
   <el-dialog v-model="submitVisible" title="提交成果归档" width="760px" destroy-on-close>
     <el-form label-width="72px" label-position="right">
       <el-form-item label="题名"><el-input v-model="form.title" maxlength="255" show-word-limit placeholder="默认取选题题目，可留空" /></el-form-item>
@@ -330,13 +350,18 @@ onMounted(() => {
       <span class="hint">{{ policyHint || '单个文件用途需逐一选择' }}</span>
     </div>
     <div class="picker-bar">
-      <el-upload :show-file-list="false" :accept="acceptOf()" :disabled="uploading" :before-upload="handleUpload">
-        <el-button :loading="uploading">{{ uploading ? '正在上传…' : '上传新文件' }}</el-button>
+      <el-upload :show-file-list="false" :accept="acceptOf()" :disabled="!policy || uploading || submitting" :before-upload="handleUpload">
+        <el-button :disabled="!policy || submitting" :loading="uploading">{{ uploading ? '正在上传…' : '上传新文件' }}</el-button>
       </el-upload>
       <span class="hint">也可直接勾选下方已上传的文件</span>
     </div>
 
-    <el-table :data="availableFiles" size="small" empty-text="该流程还没有可归档的已上传文件，请先上传">
+    <div class="picker-bar">
+      <el-input v-model="fileSearch" clearable aria-label="搜索归档文件" placeholder="输入文件名" @keyup.enter="findFiles" @clear="findFiles" />
+      <el-button @click="findFiles">搜索</el-button>
+    </div>
+    <div v-if="fileLoadError" role="status">可选文件读取失败。<el-button link type="primary" @click="loadEligibility">重试</el-button></div>
+    <el-table v-else v-loading="loadingFiles" :data="availableFiles" size="small" :empty-text="fileKeyword ? '未找到匹配文件' : '尚无可归档文件'">
       <el-table-column width="52">
         <template #default="{ row }">
           <el-checkbox :model-value="isPicked(row.file_id)" @change="toggleFile(row)" />
@@ -360,6 +385,13 @@ onMounted(() => {
       </el-table-column>
     </el-table>
 
+    <el-pagination v-if="fileTotal > filePageSize" :current-page="filePage" :page-size="filePageSize"
+                   :total="fileTotal" :pager-count="5" layout="prev, pager, next" @current-change="changeFilePage" />
+    <div v-if="picked.length" class="selected-files">
+      <el-tag v-for="file in picked" :key="file.file_id" closable @close="picked = picked.filter(item => item.file_id !== file.file_id)">
+        {{ file.name }}
+      </el-tag>
+    </div>
     <p class="pick-summary">
       已选 {{ picked.length }} 个文件
       <span v-if="!picked.length" class="hint">（至少选 1 个才能提交）</span>
@@ -367,7 +399,7 @@ onMounted(() => {
 
     <template #footer>
       <el-button @click="submitVisible = false">取消</el-button>
-      <el-button type="primary" :loading="submitting" @click="submitArchive">提交归档</el-button>
+      <el-button type="primary" :loading="submitting" :disabled="uploading" @click="submitArchive">提交归档</el-button>
     </template>
   </el-dialog>
 
@@ -389,6 +421,9 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.selected-files { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.selected-files :deep(.el-tag) { max-width: 100%; }
+.selected-files :deep(.el-tag__content) { overflow: hidden; text-overflow: ellipsis; }
 .archive-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
 .archive-actions .hint { font-size: 12px; color: #909399; }
 .eligible-alert { margin-bottom: 14px; }
