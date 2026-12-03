@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -17,7 +18,6 @@ from app.models import all as _all_models  # noqa: F401
 from app.models.ai import AIDocument, AIDocumentChunk, VectorProjectionJob
 from app.models.system import SysFile
 from app.modules.ai import router as ai_router_module
-from fastapi.responses import JSONResponse
 
 
 class AIDocumentDeleteTest(unittest.TestCase):

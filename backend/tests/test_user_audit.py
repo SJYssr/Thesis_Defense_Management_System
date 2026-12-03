@@ -14,7 +14,15 @@ from app.models import all as _all_models  # noqa: F401
 from app.models.system import OperationLog
 from app.models.user import SysUser, TeacherProfile
 from app.modules.audit.router import list_operation_logs
-from app.modules.user.router import UserCreateRequest, UserUpdateRequest, create_user, delete_user, list_users, update_user, user_summary
+from app.modules.user.router import (
+    UserCreateRequest,
+    UserUpdateRequest,
+    create_user,
+    delete_user,
+    list_users,
+    update_user,
+    user_summary,
+)
 
 ADMIN = CurrentUser(id=1000, username="admin", real_name="管理员", role="ADMIN", profile_id=None)
 
