@@ -446,8 +446,7 @@ onMounted(refresh)
 .filter-item { display: flex; align-items: center; gap: 8px; }
 .filter-item.grow { flex: 1; min-width: 0; }
 .filter-label { font-size: 13px; color: #5a6b80; white-space: nowrap; }
-.filter-input { width: 170px; }
-.filter-input.narrow { width: 140px; }
+.filter-input { width: 100%; max-width: 360px; min-width: 0; }
 .filter-select { width: 140px; }
 .filter-date { width: 250px; }
 .date-unsupported {
