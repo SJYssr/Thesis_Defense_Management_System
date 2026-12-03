@@ -21,8 +21,9 @@ from app.models.business import (
     TopicSelection,
 )
 from app.models.defense import DefenseExaminer, DefenseSession
-from app.models.system import Announcement, Notification, ReviewRecord
+from app.models.system import Notification, ReviewRecord
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+from app.shared.announcements import visible_announcements
 from app.shared.cycle import academic_year_for
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -381,7 +382,7 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
 @router.get("/home")
 def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     announcements = db.execute(
-        select(Announcement).where(Announcement.status == "PUBLISHED").order_by(Announcement.publish_time.desc()).limit(5)
+        visible_announcements().limit(5)
     ).scalars().all()
     ann_items = [{"id": a.id, "title": a.title, "priority": a.priority,
                   "publish_time": a.publish_time.isoformat() if a.publish_time else None} for a in announcements]

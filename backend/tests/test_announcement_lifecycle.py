@@ -112,6 +112,15 @@ class AnnouncementLifecycleTest(unittest.TestCase):
         detail = json.loads(get_announcement(active_id, db=self.db, _=READER).body)["data"]
         self.assertEqual(detail["id"], active_id)
 
+    def test_expired_posts_do_not_displace_current_posts_on_home(self):
+        from app.modules.dashboard.router import home
+
+        keep = self._create("有效公告")
+        for i in range(5):
+            self._create(f"过期公告{i}", expire_time=datetime.now() - timedelta(days=1))
+        ids = [item["id"] for item in json.loads(home(user=ADMIN, db=self.db).body)["data"]["announcements"]]
+        self.assertEqual(ids, [keep])
+
     def test_update_writes_operation_log(self):
         ann_id = self._create("待更新公告")
         update_announcement(ann_id, AnnouncementRequest(title="更新后的公告", content="新正文占位",

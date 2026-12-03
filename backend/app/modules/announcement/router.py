@@ -4,7 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessException, ResourceNotFoundException
@@ -15,6 +15,7 @@ from app.models.system import Announcement, Notification
 from app.models.user import SysUser
 from app.shared import audit
 from app.shared import state_machine as sm
+from app.shared.announcements import visible_announcements
 from app.shared.query import paginate
 
 router = APIRouter(prefix="/announcements", tags=["Announcement"])
@@ -44,37 +45,18 @@ def _publisher_names(db: Session, rows: list[Announcement]) -> dict[int, str]:
     return dict(db.execute(select(SysUser.id, SysUser.real_name).where(SysUser.id.in_(ids))).all())
 
 
-def _visible_conditions(now: datetime | None = None) -> list:
-    """对使用者可见的公告 = 已发布 且 未过期(D54; expire_time 为空视为长期有效).
-
-    列表与详情共用同一组条件, 避免"列表看不到、详情还能打开"的口径分裂。
-    """
-    moment = now or datetime.now()
-    return [
-        Announcement.status == "PUBLISHED",
-        or_(Announcement.expire_time.is_(None), Announcement.expire_time > moment),
-    ]
-
-
-def _is_expired(a: Announcement, now: datetime | None = None) -> bool:
-    expire = a.expire_time
-    return expire is not None and expire <= (now or datetime.now())
-
-
 @router.get("")
 def list_announcements(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                        _: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows, total = paginate(db, select(Announcement).order_by(Announcement.publish_time.desc()),
-                           page=page, size=page_size, filters=_visible_conditions())
+    rows, total = paginate(db, visible_announcements(), page=page, size=page_size)
     names = _publisher_names(db, rows)
     return ResponseUtil.page([_item(a, names.get(a.publisher_id)) for a in rows], total, page, page_size)
 
 
 @router.get("/{announcement_id}")
 def get_announcement(announcement_id: int, _: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    a = db.get(Announcement, announcement_id)
-    # D54: 过期公告与未发布公告同等待遇
-    if a is None or a.status != "PUBLISHED" or _is_expired(a):
+    a = db.scalar(visible_announcements().where(Announcement.id == announcement_id))
+    if a is None:
         raise ResourceNotFoundException("公告不存在")
     publisher = db.get(SysUser, a.publisher_id)
     return ResponseUtil.success(_item(a, publisher.real_name if publisher else None))
