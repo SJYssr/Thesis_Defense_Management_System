@@ -6,9 +6,11 @@ import { useUserStore } from '@/stores/user'
 import { useAiTasksStore, type BackgroundTaskItem } from '@/stores/aiTasks'
 import { aiEnabled, loadPublicConfig, schoolName, systemName } from '@/stores/app'
 import { notificationApi } from '@/api/common'
+import { useMainScroll } from './useMainScroll'
 
 const router = useRouter()
 const route = useRoute()
+useMainScroll()
 const userStore = useUserStore()
 const aiTasks = useAiTasksStore()
 
@@ -572,7 +574,9 @@ onUnmounted(() => {
       </el-header>
 
       <el-main class="main-area" :style="route.meta.pageBg ? { background: String(route.meta.pageBg) } : undefined">
-        <router-view :key="route.path" />
+        <div ref="mainContent" class="route-content">
+          <router-view :key="route.path" />
+        </div>
       </el-main>
     </el-container>
   </el-container>
@@ -851,6 +855,7 @@ onUnmounted(() => {
   color: #1f2d3d;
 }
 
+.route-content { display: flow-root; }
 .main-area {
   padding: 14px 18px;
   overflow-y: auto;
