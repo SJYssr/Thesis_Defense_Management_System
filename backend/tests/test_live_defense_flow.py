@@ -27,6 +27,7 @@ from app.models.business import GraduationCycle, GraduationTopic, TopicSelection
 from app.models.system import SysFile
 from app.models.user import StudentProfile, SysUser
 from app.modules.ai.router import defense
+from app.shared.cycle import ensure_cycle
 from app.tasks.practice_reports import process_one
 
 FACTS = ["权限变更后，服务清除Redis缓存中的旧权限。", "任务队列在重试前核对业务编号，避免重复执行。",
@@ -262,6 +263,11 @@ class LiveDefenseApiTest(unittest.TestCase):
         self.assertEqual(self.client.get(path + "/report").status_code, 404)
         self.assertEqual(self.client.post(path + "/report/retry").status_code, 404)
         self.owner -= 1
+
+        # The report queue may run after this student has entered a new academic year.
+        with self.factory.begin() as db:
+            ensure_cycle(db, self.owner, academic_year="2027-2028")
+            self.assertEqual(RAGService(db).practice_documents(self.owner), [])
 
         with patch.object(RAGService, "retrieve_practice", side_effect=AssertionError("must grade pinned facts")) as retrieval, \
                 patch("app.ai.defense.service.LLMFactory.get", return_value=MockLLM()):
