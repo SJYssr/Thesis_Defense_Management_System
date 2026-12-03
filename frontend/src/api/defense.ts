@@ -58,7 +58,7 @@ export const defenseApi = {
 // ---------- 评阅与评分(P2) ----------
 export const reviewApi = {
   myQueue: () => request.get('/defense-assignments/mine'),
-  getReview: (assignmentId: number) => request.get(`/defense-assignments/${assignmentId}/review`),
+  getReview: (assignmentId: number, signal?: AbortSignal) => request.get(`/defense-assignments/${assignmentId}/review`, { signal }),
   saveDraft: (assignmentId: number, data: { scores: Record<string, number>; comment?: string }) =>
     request.put(`/defense-assignments/${assignmentId}/review`, data),
   submitScore: (assignmentId: number, data: { scores: Record<string, number>; comment?: string }) =>

@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import FileDownload from '@/components/FileDownload.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useReviewDetail } from '@/utils/useReviewDetail'
 import { reviewApi } from '@/api/defense'
 
 const queue = ref<any[]>([])
+const queueState = ref<'loading' | 'ready' | 'error'>('loading')
 const activeTab = ref('todo')
-const detail = ref<any | null>(null)
-const detailVisible = ref(false)
+const { visible: detailVisible, detail, open, failed: detailFailed, retry } =
+  useReviewDetail(async (id, signal) => (await reviewApi.getReview(id, signal)).data)
 const scores = reactive<Record<string, number>>({})
 const comment = ref('')
 const submitting = ref(false)
@@ -16,19 +18,22 @@ const mySubmitted = computed(() => queue.value.filter((q) => ['SUBMITTED'].inclu
 const todo = computed(() => queue.value.filter((q) => !q.my_score || !['SUBMITTED'].includes(q.my_score.status)))
 
 async function load() {
-  const res = await reviewApi.myQueue()
-  queue.value = res.data || []
+  if (queueState.value === 'error') queueState.value = 'loading'
+  try {
+    const res = await reviewApi.myQueue()
+    queue.value = res.data || []
+    queueState.value = 'ready'
+  } catch {
+    queueState.value = 'error'
+  }
 }
 
-async function openReview(item: any) {
-  const res = await reviewApi.getReview(item.id)
-  detail.value = res.data
-  Object.keys(scores).forEach((k) => delete scores[k])
-  const my = res.data.my_score
-  if (my?.scores) Object.assign(scores, my.scores)
-  comment.value = my?.comment || ''
-  detailVisible.value = true
-}
+watch(detail, record => {
+  if (!record) return
+  Object.keys(scores).forEach(key => delete scores[key])
+  Object.assign(scores, record.my_score?.scores || {})
+  comment.value = record.my_score?.comment || ''
+}, { flush: 'sync' })
 
 function weightTotal() {
   const weights = detail.value?.rubric?.weights || []
@@ -61,11 +66,12 @@ const FIELD_CN: Record<string, string> = {
   completed_content: '已完成内容', remaining_content: '未完成内容', existing_problems: '存在问题',
   next_plan: '下一步计划', thesis_summary: '论文摘要', innovation_points: '创新点',
   self_evaluation: '自我评价', defense_ppt_outline: '答辩大纲',
+  summary: '工作总结', innovation: '创新点', technical_solution: '技术方案', test_result: '测试结果',
 }
 
 const savingDraft = ref(false)
 async function saveDraft() {
-  if (savingDraft.value) return
+  if (savingDraft.value || submitting.value || !detail.value) return
   savingDraft.value = true
   try {
     await reviewApi.saveDraft(detail.value.assignment.id, { scores, comment: comment.value })
@@ -79,12 +85,13 @@ async function saveDraft() {
 }
 
 async function submit() {
-  if (!validateScores()) return
+  const record = detail.value
+  if (!record || savingDraft.value || submitting.value || !validateScores()) return
   submitting.value = true
   try {
-    await reviewApi.submitScore(detail.value.assignment.id, { scores, comment: comment.value })
+    await reviewApi.submitScore(record.assignment.id, { scores, comment: comment.value })
     ElMessage.success('评分已提交并锁定')
-    detailVisible.value = false
+    if (detail.value === record) detailVisible.value = false
     load()
   } finally {
     submitting.value = false
@@ -99,12 +106,14 @@ onMounted(load)
     <div class="table-card">
       <div class="tab-bar">
         <div class="tabs">
-          <div class="tab" :class="{ active: activeTab === 'todo' }" @click="activeTab = 'todo'">我的待评（{{ todo.length }}）</div>
-          <div class="tab" :class="{ active: activeTab === 'done' }" @click="activeTab = 'done'">已提交（{{ mySubmitted.length }}）</div>
+          <div class="tab" :class="{ active: activeTab === 'todo' }" @click="activeTab = 'todo'">我的待评（{{ queueState === 'ready' ? todo.length : '—' }}）</div>
+          <div class="tab" :class="{ active: activeTab === 'done' }" @click="activeTab = 'done'">已提交（{{ queueState === 'ready' ? mySubmitted.length : '—' }}）</div>
         </div>
       </div>
 
-      <el-empty v-if="!queue.length" description="暂无被指派的评审任务" />
+      <el-skeleton v-if="queueState === 'loading'" :rows="3" aria-label="正在加载评审任务" aria-busy="true" />
+      <div v-else-if="queueState === 'error'" role="status">评审任务加载失败。<el-button link type="primary" @click="load">重试</el-button></div>
+      <el-empty v-else-if="!queue.length" description="暂无被指派的评审任务" />
       <el-table v-else :data="activeTab === 'todo' ? todo : mySubmitted" class="mat-table">
         <el-table-column prop="student_name" label="学生" width="90" />
         <el-table-column prop="student_no" label="学号" width="100" />
@@ -123,14 +132,16 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="操作" width="100" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" type="primary" text @click="openReview(row)">{{ row.my_score?.status === 'SUBMITTED' ? '查看' : '评阅' }}</el-button>
+            <el-button size="small" type="primary" text @click="open(row.id)">{{ row.my_score?.status === 'SUBMITTED' ? '查看' : '评阅' }}</el-button>
           </template>
         </el-table-column>
       </el-table>
     </div>
 
-    <el-drawer v-model="detailVisible" size="min(720px, 100vw)" :title="`评阅工作台 - ${detail?.assignment?.student_name || ''}`">
-      <template v-if="detail">
+    <el-drawer v-model="detailVisible" size="min(720px, 100vw)" :title="`评阅工作台${detail?.assignment?.student_name ? ` - ${detail.assignment.student_name}` : ''}`">
+      <div v-if="detailFailed" role="status">评阅详情加载失败。<el-button link type="primary" @click="retry">重试</el-button></div>
+      <el-skeleton v-else-if="!detail" :rows="4" aria-label="正在加载评阅详情" aria-busy="true" />
+      <template v-else>
         <div class="meta-line">
           <el-tag size="small">{{ detail.session.stage_cn }}</el-tag>
           <span>{{ detail.session.starts_at?.replace('T', ' ').slice(0, 16) }}</span>
@@ -167,9 +178,9 @@ onMounted(load)
           <el-input v-model="comment" type="textarea" :rows="3" placeholder="结构化评语：说明评分理由与改进建议"
                     :disabled="detail.my_score?.status === 'SUBMITTED'" style="margin-top: 10px" />
           <div class="foot-actions" v-if="detail.my_score?.status !== 'SUBMITTED'">
-            <el-button :loading="savingDraft" @click="saveDraft">暂存草稿</el-button>
+            <el-button :loading="savingDraft" :disabled="submitting" @click="saveDraft">暂存草稿</el-button>
             <el-button type="primary" :loading="submitting"
-                       :disabled="!['IN_PROGRESS', 'FINISHED'].includes(detail.session.status)" @click="submit">正式提交(锁定)</el-button>
+                       :disabled="savingDraft || !['IN_PROGRESS', 'FINISHED'].includes(detail.session.status)" @click="submit">正式提交(锁定)</el-button>
           </div>
           <div v-else class="locked-tip">评分已提交锁定。如需修改，请申请管理员复核重开。</div>
         </template>

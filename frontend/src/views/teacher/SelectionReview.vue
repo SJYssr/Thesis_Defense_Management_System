@@ -22,17 +22,9 @@
         <!-- 筛选区 -->
         <div class="filter-card">
           <div class="filter-row">
-            <div class="filter-item">
-              <span class="filter-label">学生姓名</span>
-              <el-input v-model="query.keyword" placeholder="请输入学生姓名" clearable class="filter-input" @keyup.enter="onSearch" />
-            </div>
-            <div class="filter-item">
-              <span class="filter-label">学号</span>
-              <el-input v-model="query.studentNo" placeholder="请输入学号" clearable class="filter-input narrow" @keyup.enter="onSearch" />
-            </div>
             <div class="filter-item grow">
-              <span class="filter-label">题目名称</span>
-              <el-input v-model="query.topic" placeholder="请输入题目名称" clearable class="filter-input" @keyup.enter="onSearch" />
+              <span class="filter-label">关键词</span>
+              <el-input v-model="query.keyword" placeholder="学生姓名、学号或题目名称" clearable class="filter-input" @keyup.enter="onSearch" />
             </div>
             <div class="filter-item">
               <span class="filter-label">审核状态</span>
@@ -69,7 +61,7 @@
             </div>
           </div>
 
-          <el-table v-loading="loading" :data="items" class="sel-table" :element-loading-text="loadingText" empty-text="暂无符合条件的选题申请" @selection-change="onSelectionChange">
+          <el-table v-loading="loading" :data="items" class="sel-table" element-loading-text="加载中…" empty-text="暂无符合条件的选题申请" @selection-change="onSelectionChange">
             <el-table-column type="selection" width="40" />
             <el-table-column prop="index" label="序号" width="48" align="center" />
             <el-table-column label="学生姓名" width="90" align="center">
@@ -114,12 +106,12 @@
 
           <div class="pagination-bar">
             <span class="page-total">共 {{ total }} 条数据</span>
-            <el-select v-model="query.page_size" size="small" class="page-size" @change="onSearch">
+            <el-select v-model="pageSize" size="small" class="page-size" @change="onSearch">
               <el-option label="10条/页" :value="10" />
               <el-option label="20条/页" :value="20" />
             </el-select>
             <el-pagination
-              v-model:current-page="query.page" :page-size="query.page_size" :total="total"
+              v-model:current-page="page" :page-size="pageSize" :total="total"
               background layout="prev, pager, next, jumper" class="pager" @current-change="load"
             />
           </div>
@@ -129,7 +121,7 @@
     </div>
 
     <!-- 详情: 弹窗展示（不再常驻右侧占位） -->
-    <el-dialog v-model="detailVisible" title="选题审核详情" width="780px" append-to-body destroy-on-close class="detail-dialog" @closed="current = null">
+    <el-dialog v-model="detailVisible" title="选题审核详情" width="780px" append-to-body destroy-on-close class="detail-dialog">
       <template v-if="current">
           <div class="panel-body">
             <div class="sec-title"><i class="sec-icon blue" />基本信息</div>
@@ -170,23 +162,20 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Select, CloseBold } from '@element-plus/icons-vue'
-import { reviewList } from '@/utils/reviewList'
+import { useReviewList } from '@/utils/reviewList'
 import { selectionApi } from '@/api/business'
 
 const route = useRoute()
 const isAdmin = computed(() => route.meta.reviewer === 'admin')
-const listLoader = (params: Record<string, unknown>) =>
-  isAdmin.value ? selectionApi.adminList(params) : selectionApi.teacherList(params)
+const listLoader = (params: Record<string, unknown>, signal?: AbortSignal) =>
+  isAdmin.value ? selectionApi.adminList(params, signal) : selectionApi.teacherList(params, signal)
 
 const CHECK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L6.4 11.8l1.5-1.5 2.9 2.9 5.3-5.3 1.5 1.5-6.8 6.8z"/>'
 const CLOCK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.9V6.5h-2v6.4l5 2.9 1-1.7-4-2.3z"/>'
 const CROSS_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm3.5 13.1-1.4 1.4L12 14.4l-2.1 2.1-1.4-1.4 2.1-2.1-2.1-2.1 1.4-1.4 2.1 2.1 2.1-2.1 1.4 1.4-2.1 2.1 2.1 2.1z"/>'
 
-const items = ref<any[]>([])
-const total = ref(0)
-const loading = ref(false)
-const loadingText = ref('加载中…')
-const query = reactive({ page: 1, page_size: 10, status: '', keyword: '', studentNo: '', topic: '', dates: [] as string[] })
+const { query, rows, rowOffset, total, loading, page, pageSize, load, reload, search: onSearch, reset: onReset } =
+  useReviewList(listLoader)
 
 const counts = reactive<Record<string, number | null>>({ all: null, approved: null, pending: null, rejected: null })
 const statCards = computed(() => [
@@ -199,26 +188,18 @@ const statCards = computed(() => [
     ring: pct(counts.rejected, counts.all), ringColor: '#ef4444' },
 ])
 function pct(value: number | null, all: number | null) {
-  return value !== null && all ? Math.round((value / all) * 100) : 0
+  if (value === null || all === null) return undefined
+  return all ? Math.round((value / all) * 100) : 0
 }
 
 const STATUS_CN: Record<string, string> = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '未通过', CANCELLED: '已撤销' }
 const STATUS_CLASS: Record<string, string> = { PENDING: 's-pending', APPROVED: 's-passed', REJECTED: 's-failed', CANCELLED: 's-withdraw' }
 
-async function load() {
-  loading.value = true
-  try {
-    loadingText.value = '加载中…'
-    const result = await reviewList(listLoader, query)
-    items.value = result.items.map((row: any, i: number) => ({
-      ...row,
-      index: (query.page - 1) * query.page_size + i + 1,
-      statusCn: STATUS_CN[row.status] || row.status,
-      statusClass: STATUS_CLASS[row.status] || 's-withdraw',
-    }))
-    total.value = result.total
-  } finally { loading.value = false }
-}
+const items = computed(() => rows.value.map((row, index) => ({
+  ...row, index: rowOffset.value + index + 1,
+  statusCn: STATUS_CN[row.status] || row.status,
+  statusClass: STATUS_CLASS[row.status] || 's-withdraw',
+})))
 
 async function loadSummary() {
   const statuses = ['', 'APPROVED', 'PENDING', 'REJECTED']
@@ -229,13 +210,7 @@ async function loadSummary() {
   counts.rejected = results[3].data.total
 }
 
-async function refresh() { await Promise.all([load(), loadSummary()]) }
-
-function onSearch() { query.page = 1; load() }
-function onReset() {
-  Object.assign(query, { page: 1, status: '', keyword: '', studentNo: '', topic: '', dates: [] })
-  load()
-}
+async function refresh() { await Promise.all([reload(), loadSummary()]) }
 
 const current = ref<any>(null)
 const detailVisible = ref(false)
@@ -245,7 +220,7 @@ const selected = ref<any[]>([])
 
 function onSelectionChange(sel: any[]) { selected.value = sel }
 
-async function openDetail(row: any) {
+function openDetail(row: any) {
   current.value = row
   comment.value = ''
   detailVisible.value = true
@@ -254,20 +229,21 @@ async function openDetail(row: any) {
 function fmt(value?: string | null) { return (value || '—').replace('T', ' ').slice(0, 16) }
 
 async function review(approve: boolean) {
+  const record = current.value
+  if (reviewing.value || !record) return
   if (!approve && !comment.value.trim()) { ElMessage.warning('请填写审核意见'); return }
   reviewing.value = true
   try {
     if (isAdmin.value) {
-      if (approve) await selectionApi.adminApprove(current.value.id, comment.value || undefined)
-      else await selectionApi.adminReject(current.value.id, comment.value)
+      if (approve) await selectionApi.adminApprove(record.id, comment.value || undefined)
+      else await selectionApi.adminReject(record.id, comment.value)
     } else if (approve) {
-      await selectionApi.approve(current.value.id, comment.value || undefined)
+      await selectionApi.approve(record.id, comment.value || undefined)
     } else {
-      await selectionApi.reject(current.value.id, comment.value)
+      await selectionApi.reject(record.id, comment.value)
     }
     ElMessage.success(approve ? '已通过' : '已驳回')
-    detailVisible.value = false
-    current.value = null
+    if (current.value === record) detailVisible.value = false
     await refresh()
   } catch {
     /* 已提示 */

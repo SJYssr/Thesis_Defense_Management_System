@@ -24,10 +24,10 @@ export const selectionApi = {
   apply: (data: { topic_id: number; reason: string }) => request.post('/student/selections', data),
   mine: () => request.get('/student/selections'),
   cancel: (id: number) => request.post(`/student/selections/${id}/cancel`),
-  teacherList: (params: Record<string, unknown>) => request.get('/teacher/selections', { params }),
+  teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/selections', { params, signal }),
   approve: (id: number, comment?: string) => request.post(`/teacher/selections/${id}/approve`, { comment }),
   reject: (id: number, comment?: string) => request.post(`/teacher/selections/${id}/reject`, { comment }),
-  adminList: (params: Record<string, unknown>) => request.get('/admin/selections', { params }),
+  adminList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/admin/selections', { params, signal }),
   adminApprove: (id: number, comment?: string) => request.post(`/admin/selections/${id}/approve`, { comment }),
   adminReject: (id: number, comment?: string) => request.post(`/admin/selections/${id}/reject`, { comment }),
 }
@@ -70,8 +70,8 @@ export const stageApi = {
   save: (stage: string, content: Record<string, string>) => request.post(STAGE_API[stage].studentBase, { content }),
   submit: (stage: string) => request.post(`${STAGE_API[stage].studentBase}/submit`),
   versions: (stage: string) => request.get(`${STAGE_API[stage].studentBase}/versions`),
-  teacherList: (stage: string, params: Record<string, unknown>) => request.get(STAGE_API[stage].teacherBase, { params }),
-  teacherDetail: (stage: string, id: number) => request.get(`${STAGE_API[stage].teacherBase}/${id}`),
+  teacherList: (stage: string, params: Record<string, unknown>, signal?: AbortSignal) => request.get(STAGE_API[stage].teacherBase, { params, signal }),
+  teacherDetail: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].teacherBase}/${id}`, { signal }),
   // 注意: score 参数已废弃 —— P1-A 起后端 materials/stages 审核不再写 FinalDefense.score，
   // 正式成绩唯一真源是 DefenseResult.score。这里只传 { comment, decision }。
   approve: (stage: string, id: number, comment?: string) =>
@@ -81,8 +81,8 @@ export const stageApi = {
     }),
   reject: (stage: string, id: number, comment?: string, decision: 'reject' | 'request_revision' = 'reject') =>
     request.post(`${STAGE_API[stage].teacherBase}/${id}/reject`, { comment, decision }),
-  adminList: (stage: string, params: Record<string, unknown>) => request.get(STAGE_API[stage].adminBase, { params }),
-  adminDetail: (stage: string, id: number) => request.get(`${STAGE_API[stage].adminBase}/${id}`),
+  adminList: (stage: string, params: Record<string, unknown>, signal?: AbortSignal) => request.get(STAGE_API[stage].adminBase, { params, signal }),
+  adminDetail: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].adminBase}/${id}`, { signal }),
   adminApprove: (stage: string, id: number, comment?: string) =>
     request.post(`${STAGE_API[stage].adminBase}/${id}/approve`, {
       comment,
@@ -106,8 +106,8 @@ export const materialApi = {
   },
   removeFile: (id: number) => request.delete(`/student/material/files/${id}`),
   submit: () => request.post('/student/material/submit'),
-  teacherList: (params: Record<string, unknown>) => request.get('/teacher/materials', { params }),
-  teacherDetail: (id: number) => request.get(`/teacher/materials/${id}`),
+  teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/materials', { params, signal }),
+  teacherDetail: (id: number, signal?: AbortSignal) => request.get(`/teacher/materials/${id}`, { signal }),
   approve: (id: number, comment?: string) => request.post(`/teacher/materials/${id}/approve`, { comment }),
   reject: (id: number, comment?: string) => request.post(`/teacher/materials/${id}/reject`, { comment }),
   adminList: (params: Record<string, unknown>) => request.get('/admin/materials', { params }),
