@@ -3,6 +3,7 @@ import json
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import PermissionDeniedException, ResourceNotFoundException
 from app.db.base import Base
 from app.models.defense import DefenseAssignment, DefenseExaminer
+from app.modules.defense import router
 from app.modules.defense.router import get_session, my_sessions
 from tests.test_defense_flow import _session, _setup
 
@@ -51,6 +53,32 @@ class StudentSessionPrivacyTest(unittest.TestCase):
         self.assertEqual(json.loads(my_sessions(self.student, self.db).body)["data"], [])
         with self.assertRaises(ResourceNotFoundException):
             get_session(1, self.student, self.db)
+
+    def test_cancelled_draft_stays_hidden_but_admin_keeps_record(self):
+        admin = SimpleNamespace(id=1, username="admin", role="ADMIN")
+        self.session.status = "DRAFT"
+        self.db.commit()
+        with patch.object(router, "_notify_session_members") as notify:
+            router.cancel_session(1, router.SessionCancel(change_reason="废弃草案"), admin, self.db)
+            notify.assert_not_called()
+        self.db.expire_all()
+        self.assertTrue(self.session.cancelled_as_draft)
+        self.assertEqual(json.loads(my_sessions(self.student, self.db).body)["data"], [])
+        with self.assertRaises(ResourceNotFoundException):
+            get_session(1, self.student, self.db)
+        self.assertEqual(json.loads(get_session(1, admin, self.db).body)["data"]["status"], "CANCELLED")
+
+    def test_cancelled_public_and_uncertain_historical_schedules_stay_visible(self):
+        admin = SimpleNamespace(id=1, username="admin", role="ADMIN")
+        with patch.object(router, "_notify_session_members") as notify:
+            router.cancel_session(1, router.SessionCancel(change_reason="已发布安排变更"), admin, self.db)
+            notify.assert_called_once()
+        self.db.expire_all()
+        self.assertFalse(self.session.cancelled_as_draft)
+        self.assertEqual(json.loads(my_sessions(self.student, self.db).body)["data"][0]["status"], "CANCELLED")
+        self.session.cancelled_as_draft = None
+        self.db.commit()
+        self.assertEqual(json.loads(get_session(1, self.student, self.db).body)["data"]["status"], "CANCELLED")
 
     def test_admin_and_assigned_examiner_keep_full_roster(self):
         for user in (SimpleNamespace(role="ADMIN"), SimpleNamespace(role="TEACHER", profile_id=1)):

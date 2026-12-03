@@ -560,8 +560,11 @@ def cancel_session(db: Session, session_id: int, actor, reason: str | None) -> D
                                         DefenseResult.status == ResultStatus.PUBLISHED.value).limit(1).with_for_update())
     if published_result is not None:
         raise BusinessException("本场次已有发布的正式成绩，请先撤回成绩", INVALID_TRANSITION)
+    was_draft = s.status == SessionStatus.DRAFT.value
     transition(db, SESSION, s, "cancel", actor, comment=reason)
+    s.cancelled_as_draft = was_draft
     s.revision = (s.revision or 0) + 1
+    db.flush()
     return s
 
 
