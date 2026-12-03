@@ -311,10 +311,12 @@ onMounted(async () => {
               <span v-if="s.changes?.length" class="changed">· 已改期 {{ s.changes.length }} 次</span>
             </div>
           </div>
-          <el-button size="small" text type="primary" @click.stop="validate(s)">校验</el-button>
-          <el-button v-if="s.allowed_actions.includes('publish')" size="small" type="primary" @click.stop="publish(s)">发布</el-button>
-          <el-button v-if="s.status === 'PUBLISHED'" size="small" type="success" @click.stop="startSession(s)">开始</el-button>
-          <el-button v-if="s.status === 'IN_PROGRESS'" size="small" @click.stop="finishSession(s)">结束</el-button>
+          <div class="session-actions">
+            <el-button size="small" text type="primary" @click.stop="validate(s)">校验</el-button>
+            <el-button v-if="s.allowed_actions.includes('publish')" size="small" type="primary" @click.stop="publish(s)">发布</el-button>
+            <el-button v-if="s.status === 'PUBLISHED'" size="small" type="success" @click.stop="startSession(s)">开始</el-button>
+            <el-button v-if="s.status === 'IN_PROGRESS'" size="small" @click.stop="finishSession(s)">结束</el-button>
+          </div>
         </div>
       </div>
     </div>
@@ -468,6 +470,8 @@ onMounted(async () => {
 .session-cards { display: flex; flex-direction: column; gap: 10px; }
 .session-item { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border: 1px solid #ebeef5; border-radius: 10px; cursor: pointer; }
 .session-item:hover { border-color: #1878fd; }
+.session-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.session-actions .el-button + .el-button { margin-left: 0; }
 .s-date { text-align: center; color: #1878fd; min-width: 52px; }
 .s-date .d { font-size: 16px; font-weight: 700; }
 .s-date .t { font-size: 12px; }
@@ -487,5 +491,11 @@ onMounted(async () => {
 .role-select { margin-top: 12px; }
 .drawer-actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 6px; }
 @media (max-width: 900px) { .stat-cards { grid-template-columns: repeat(3, 1fr); } }
-@media (max-width: 640px) { .stat-cards { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 640px) {
+  .stat-cards { grid-template-columns: repeat(2, 1fr); }
+  .session-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
+  .s-title { flex-wrap: wrap; }
+  .s-main { overflow-wrap: anywhere; }
+  .session-actions { grid-column: 1 / -1; justify-content: flex-end; }
+}
 </style>
