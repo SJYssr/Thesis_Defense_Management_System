@@ -44,6 +44,7 @@ onMounted(() => {
 })
 
 function switchRole(key: string) {
+  if (loading.value) return
   activeRole.value = key
   const role = ROLES.find((r) => r.key === key)
   if (role) {
@@ -83,7 +84,7 @@ async function handleLogin() {
     // P1-B: 首次登录/初始密码 → 明确提示并引导到改密页(不做强制拦截)
     if (res.data.user.must_change_password) {
       ElMessage.warning('当前账号仍在使用初始密码，请先修改密码')
-      router.push({ path: '/profile', query: { tab: 'password', from: 'login' } })
+      await router.push({ path: '/profile', query: { tab: 'password', from: 'login' } })
       return
     }
 
@@ -99,7 +100,7 @@ async function handleLogin() {
         target = resolved.fullPath
       }
     }
-    router.push(target)
+    await router.push(target)
   } catch {
     /* 错误提示由拦截器统一处理 */
   } finally {
@@ -114,21 +115,21 @@ async function handleLogin() {
     <header class="topbar">
       <div class="brand">
         <i class="brand-cap"><svg viewBox="0 0 24 24" fill="currentColor" v-html="CAP_ICON" /></i>
-        <span>{{ systemName }}</span>
+        <span :title="systemName">{{ systemName }}</span>
       </div>
       <nav class="top-links">
-        <a @click="ElMessage.info('帮助中心建设中')">帮助中心</a>
+        <button type="button" @click="ElMessage.info('帮助中心建设中')">帮助中心</button>
         <span class="sep" />
-        <a @click="ElMessage.info('使用手册建设中')">使用手册</a>
+        <button type="button" @click="ElMessage.info('使用手册建设中')">使用手册</button>
         <span class="sep" />
-        <a @click="ElMessage.info('联系方式：admin@school.edu.cn')">联系我们</a>
+        <button type="button" @click="ElMessage.info('联系方式：admin@school.edu.cn')">联系我们</button>
       </nav>
     </header>
 
     <!-- ===== 主体 ===== -->
     <main class="login-main">
       <!-- 右侧登录卡片 -->
-      <section class="login-card">
+      <form class="login-card" @submit.prevent="handleLogin">
         <div class="card-brand">
           <i class="card-cap"><svg viewBox="0 0 24 24" fill="currentColor" v-html="CAP_ICON" /></i>
           <div>
@@ -139,37 +140,37 @@ async function handleLogin() {
         </div>
 
         <div class="role-tabs">
-          <div
+          <button type="button" :disabled="loading" :aria-pressed="activeRole === r.key"
             v-for="r in ROLES" :key="r.key"
             class="role-tab" :class="{ active: activeRole === r.key }"
             @click="switchRole(r.key)"
           >
             <svg viewBox="0 0 24 24" fill="currentColor" v-html="USER_ICON" />
             <span>{{ r.label }}</span>
-          </div>
+          </button>
         </div>
 
         <div class="field">
           <i class="prefix"><svg viewBox="0 0 24 24" fill="currentColor" v-html="USER_ICON" /></i>
-          <input v-model="form.username" type="text" placeholder="请输入账号" autocomplete="username" @keyup.enter="handleLogin" />
+          <input v-model="form.username" type="text" placeholder="请输入账号" autocomplete="username" :disabled="loading" />
         </div>
         <div class="field">
           <i class="prefix"><svg viewBox="0 0 24 24" fill="currentColor" v-html="LOCK_ICON" /></i>
           <input
             v-model="form.password" :type="showPwd ? 'text' : 'password'"
-            placeholder="请输入密码" autocomplete="current-password" @keyup.enter="handleLogin"
+            placeholder="请输入密码" autocomplete="current-password" :disabled="loading"
           />
-          <i class="suffix" @click="showPwd = !showPwd">
+          <button type="button" class="suffix" :aria-label="showPwd ? '隐藏密码' : '显示密码'" :aria-pressed="showPwd" @click="showPwd = !showPwd">
             <svg viewBox="0 0 24 24" fill="currentColor" v-html="showPwd ? EYE_ICON : EYE_OFF_ICON" />
-          </i>
+          </button>
         </div>
 
         <div class="mid-row">
-          <el-checkbox v-model="remember" class="remember">记住我</el-checkbox>
-          <a class="forgot" @click="forgot">忘记密码?</a>
+          <el-checkbox v-model="remember" :disabled="loading" class="remember">记住我</el-checkbox>
+          <button type="button" class="forgot" @click="forgot">忘记密码?</button>
         </div>
 
-        <button class="login-btn" :disabled="loading" @click="handleLogin">
+        <button type="submit" class="login-btn" :disabled="loading">
           <span v-if="!loading">登 录</span>
           <span v-else>登录中…</span>
         </button>
@@ -177,16 +178,16 @@ async function handleLogin() {
         <div class="divider"><span>其他登录方式</span></div>
 
         <div class="third-row">
-          <div class="third-item" @click="thirdParty('微信')">
+          <button type="button" class="third-item" @click="thirdParty('微信')">
             <i class="third-ic wechat"><svg viewBox="0 0 24 24" fill="currentColor" v-html="WECHAT_ICON" /></i>
             <span>微信登录</span>
-          </div>
-          <div class="third-item" @click="thirdParty('统一身份认证')">
+          </button>
+          <button type="button" class="third-item" @click="thirdParty('统一身份认证')">
             <i class="third-ic sso"><svg viewBox="0 0 24 24" fill="currentColor" v-html="BUILDING_ICON" /></i>
             <span>统一身份认证</span>
-          </div>
+          </button>
         </div>
-      </section>
+      </form>
     </main>
 
     <!-- ===== 底部 ===== -->
@@ -220,7 +221,10 @@ async function handleLogin() {
   font-weight: 700;
   color: #17293f;
 }
+.brand { min-width: 0; }
+.brand > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand-cap {
+  flex-shrink: 0;
   width: 34px;
   height: 34px;
   border-radius: 9px;
@@ -238,8 +242,9 @@ async function handleLogin() {
   font-size: 14px;
   color: #2c3e5d;
 }
-.top-links a { cursor: pointer; }
-.top-links a:hover { color: #1878fd; }
+.login-page button:not(.login-btn) { background: transparent; border: 0; font-family: inherit; }
+.top-links button { cursor: pointer; font-size: inherit; color: inherit; padding: 0; }
+.top-links button:hover { color: #1878fd; }
 .top-links .sep { width: 1px; height: 14px; background: #b9c9de; }
 
 /* ===== 主体 ===== */
@@ -286,7 +291,8 @@ async function handleLogin() {
   color: #97a3b4;
   text-align: center;
 }
-.card-brand > div { text-align: center; }
+.card-brand > div { text-align: center; min-width: 0; overflow-wrap: anywhere; }
+.card-cap { flex-shrink: 0; }
 
 /* 角色标签 */
 .role-tabs {
@@ -339,7 +345,7 @@ async function handleLogin() {
   flex-shrink: 0;
 }
 .prefix svg, .suffix svg { width: 17px; height: 17px; }
-.suffix { cursor: pointer; }
+.suffix { cursor: pointer; padding: 4px; }
 .suffix:hover { color: #1878fd; }
 .field input {
   flex: 1;
