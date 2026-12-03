@@ -24,7 +24,7 @@ from app.models.business import (
 from app.models.enums import ProcessStage
 from app.models.system import OperationLog, Reminder
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
-from app.shared.cycle import academic_year_for, formal_defense_snapshot
+from app.shared.cycle import academic_year_for, active_cycle_ids, formal_defense_snapshot
 from app.shared.events import push_notification
 from app.shared.progress import STAGE_LABELS, ProgressService
 from app.shared.query import paginate
@@ -146,7 +146,9 @@ def teacher_students_progress(risk_level: str | None = None, stage: str | None =
     student_ids = PermissionService.teacher_student_ids(db, user.profile_id)
     if not student_ids:
         return ResponseUtil.page([], 0, page, page_size)
-    conds = [GraduationProcess.student_id.in_(student_ids)]
+    year_cycles = select(GraduationCycle.id).where(GraduationCycle.academic_year == academic_year_for(db),
+                                                   GraduationCycle.id.in_(active_cycle_ids()))
+    conds = [GraduationProcess.student_id.in_(student_ids), GraduationProcess.cycle_id.in_(year_cycles)]
     if risk_level:
         conds.append(GraduationProcess.risk_level == risk_level)
     if stage:
@@ -159,16 +161,15 @@ def teacher_students_progress(risk_level: str | None = None, stage: str | None =
             .join(SysUser, SysUser.id == StudentProfile.user_id)
             .where(or_(SysUser.real_name.icontains(text), StudentProfile.student_no.icontains(text)))
         ))
-    total = db.execute(select(func.count(GraduationProcess.id)).where(*conds)).scalar()
     risk_order = case(
         (GraduationProcess.risk_level == "HIGH", 0),
         (GraduationProcess.risk_level == "WARNING", 1),
         else_=2,
     )
-    processes = db.execute(
-        select(GraduationProcess).where(*conds).order_by(risk_order, GraduationProcess.progress_percent)
-        .offset((page - 1) * page_size).limit(page_size)
-    ).scalars().all()
+    processes, total = paginate(
+        db, select(GraduationProcess).order_by(risk_order, GraduationProcess.progress_percent, GraduationProcess.id),
+        filters=conds, page=page, size=page_size,
+    )
     items = [_progress_item(db, p, p.student_id) for p in processes]
     return ResponseUtil.page(items, total, page, page_size)
 

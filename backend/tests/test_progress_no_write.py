@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.permissions import CurrentUser
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
-from app.models.business import GraduationCycle, GraduationProcess, GraduationSchedule
+from app.models.business import GraduationCycle, GraduationProcess, GraduationSchedule, TopicSelection
 from app.models.system import Notification, OperationLog
 from app.models.user import StudentProfile, SysUser
 from app.modules.progress import router as progress_router
@@ -68,6 +68,30 @@ class D71ReadOnlyGetTest(unittest.TestCase):
             self.assertEqual(first["progress_percent"], second["progress_percent"])
             self.assertEqual(len(db.new), 0)
             self.assertEqual(len(db.dirty), 0)
+        engine.dispose()
+
+    def test_teacher_progress_only_lists_the_current_supervised_cycle(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            self._fixture(db)
+            db.get(GraduationCycle, 31).status = "COMPLETED"
+            db.add(GraduationCycle(id=32, academic_year="2026-2027", student_id=21, teacher_id=10, status="ACTIVE"))
+            db.add_all([
+                TopicSelection(id=1, cycle_id=31, student_id=21, teacher_id=9, topic_id=1, status="APPROVED"),
+                TopicSelection(id=2, cycle_id=32, student_id=21, teacher_id=10, topic_id=2, status="APPROVED"),
+                GraduationProcess(id=42, student_id=21, teacher_id=10, cycle_id=32, current_stage="MIDTERM"),
+            ])
+            db.commit()
+            new_teacher = CurrentUser(id=3, username="t2", real_name="教师乙", role="TEACHER", profile_id=10)
+            past_year = _data(progress_router.teacher_students_progress(page=1, page_size=20, user=new_teacher, db=db))
+            self.assertEqual(past_year["total"], 0)
+            db.get(GraduationSchedule, 1).academic_year = "2026-2027"
+            db.commit()
+            for teacher, expected in ((TEACHER, []), (new_teacher, [32])):
+                data = _data(progress_router.teacher_students_progress(page=1, page_size=20, user=teacher, db=db))
+                self.assertEqual(data["total"], len(expected))
+                self.assertEqual([item["cycle_id"] for item in data["items"]], expected)
         engine.dispose()
 
     def test_teacher_detail_get_does_not_touch_process_row(self):
