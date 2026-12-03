@@ -10,7 +10,9 @@ from app.core.exceptions import (
     BusinessException,
     PermissionDeniedException,
     ResourceNotFoundException,
+    StageValidationException,
 )
+from app.core.permissions import CurrentUser
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
 from app.models.business import (
@@ -27,6 +29,8 @@ from app.models.enums import BusinessType, ProcessStage
 from app.models.system import ReviewRecord
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.final_defense.router import FINAL_CONFIG
+from app.modules.material.router import my_material
+from app.modules.midterm.router import MIDTERM_CONFIG
 from app.modules.opening.router import OPENING_CONFIG
 from app.modules.stages.engine import StageConfig, StageEngine
 from app.modules.stages.router_factory import ReviewRequest, make_admin_router
@@ -112,6 +116,30 @@ class DraftStateTest(unittest.TestCase):
                 engine.require_cycle(db, 2)
             self.assertIn("流程实例", str(ctx.exception))
             self.assertIsNone(engine.get_report(db, 2))
+
+
+class StudentPrerequisiteViewTest(unittest.TestCase):
+    def test_each_form_reports_the_same_prerequisite_as_its_write_action(self):
+        with new_session() as db:
+            seed(db)
+            for config, student_id in [(OPENING_CONFIG, 2), (MIDTERM_CONFIG, 1), (FINAL_CONFIG, 1)]:
+                with self.subTest(stage=config.stage):
+                    engine = StageEngine(config)
+                    with self.assertRaises(StageValidationException) as blocked:
+                        engine.student_save(db, student_id, {})
+                    view = engine.student_view(db, student_id)
+                    self.assertFalse(view["can_edit"])
+                    self.assertEqual(view["edit_block_reason"], blocked.exception.message)
+                    self.assertFalse(view["allowed_actions"])
+
+            user = CurrentUser(id=11, username="zhangsan", real_name="张三", role="STUDENT", profile_id=1)
+            view = json.loads(my_material(user=user, db=db).body)["data"]
+            self.assertFalse(view["can_edit"])
+            self.assertIn("终期", view["edit_block_reason"])
+            db.add(FinalDefense(id=30, cycle_id=1, student_id=1, topic_id=1, teacher_id=1, status="APPROVED"))
+            db.flush()
+            self.assertTrue(json.loads(my_material(user=user, db=db).body)["data"]["can_edit"])
+            self.assertTrue(StageEngine(OPENING_CONFIG).student_view(db, 1)["can_edit"])
 
 
 class SubmitFlowTest(unittest.TestCase):

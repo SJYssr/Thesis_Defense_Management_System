@@ -14,9 +14,9 @@ defineEmits<{ retryVersions: [] }>()
 
       <h4>编辑权限</h4>
       <span class="prereq" :class="view?.can_edit === false ? 'locked' : 'ok'">
-        {{ view.can_edit === false
+        {{ view.edit_block_reason || (view.can_edit === false
           ? (view?.status === 'APPROVED' ? '该阶段已审核通过，不可编辑' : '材料已提交，等待审核')
-          : '当前材料可编辑' }}
+          : '当前材料可编辑') }}
       </span>
 
       <template v-if="versions">

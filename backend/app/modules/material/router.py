@@ -5,7 +5,7 @@
 import logging
 from datetime import date, time, timedelta
 from datetime import datetime as dt
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.ai.rag.practice_sources import FILE_TYPES
-from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
+from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_admin, require_student, require_teacher
 from app.core.response import ResponseUtil
 from app.db.session import get_db
@@ -33,7 +33,7 @@ from app.shared.progress import ProgressService
 from app.shared.query import paginate, time_range_conditions
 from app.shared.storage import read_upload, storage
 from app.shared.upload_policy import ensure_daily_quota, max_upload_size_mb, normalize_business
-from app.shared.workflow import GraduationWorkflowService
+from app.shared.workflow import GraduationWorkflowService, stage_edit_block_reason
 from app.tasks.dispatcher import index_uploaded_material
 
 router = APIRouter(prefix="/student/material", tags=["Material-Student"])
@@ -65,10 +65,12 @@ class ReviewRequest(BaseModel):
         default=None, description="审核结论: approve/reject/request_revision")
 
 
-def _get_or_create(db: Session, student_id: int) -> GraduationMaterial:
+def _get_or_create(db: Session, student_id: int, expected_cycle_id: int | None = None) -> GraduationMaterial:
     from app.shared.cycle import get_active_cycle
 
     cycle = get_active_cycle(db, student_id)
+    if expected_cycle_id is not None and (cycle is None or cycle.id != expected_cycle_id):
+        raise ConflictException("毕业材料已切换，请刷新页面后重试")
     m = db.execute(
         select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
     ).scalar_one_or_none() if cycle else None
@@ -183,7 +185,7 @@ def _material_items(db: Session, materials: list[GraduationMaterial]) -> list[di
             "url": f"/api/v1/files/{f.id}/download",
         })
     return [{
-        **items[m.id], "student_id": m.student_id, "teacher_id": m.teacher_id, "status": m.status,
+        **items[m.id], "cycle_id": m.cycle_id, "student_id": m.student_id, "teacher_id": m.teacher_id, "status": m.status,
         "status_cn": STATUS_CN.get(m.status, m.status), "review_comment": m.review_comment,
         "submitted_at": m.submitted_at.isoformat() if m.submitted_at else None,
         "reviewed_at": m.reviewed_at.isoformat() if m.reviewed_at else None,
@@ -222,8 +224,14 @@ def my_material(user: CurrentUser = Depends(require_student), db: Session = Depe
         select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
     ).scalar_one_or_none() if cycle else None
     if m is None:
-        return ResponseUtil.success({"status": "NOT_SUBMITTED", "status_cn": "未提交", "can_edit": True, "files": []})
-    return ResponseUtil.success(_material_item(db, m, with_history=True))
+        item = {"status": "NOT_SUBMITTED", "status_cn": "未提交", "can_edit": True,
+                "cycle_id": cycle.id if cycle else None, "files": []}
+    else:
+        item = _material_item(db, m, with_history=True)
+    if item["can_edit"]:
+        reason = stage_edit_block_reason(GraduationWorkflowService.require_can_submit_material, db, user.profile_id)
+        item.update(can_edit=reason is None, edit_block_reason=reason)
+    return ResponseUtil.success(item)
 
 
 @router.post("/files")
@@ -234,13 +242,14 @@ def upload_material_file(file: UploadFile,
                          business_id: int | None = Form(default=None, ge=1,
                                                         description="业务归属主键(可选, 材料记录 id)"),
                          user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
-                         background_tasks: BackgroundTasks = None):
+                         background_tasks: BackgroundTasks = None,
+                         expected_cycle_id: Annotated[int | None, Query(ge=1)] = None):
     try:
         MaterialType(material_type)
     except ValueError:
         raise BusinessException("材料类型错误")
     GraduationWorkflowService.require_can_submit_material(db, user.profile_id)
-    m = _get_or_create(db, user.profile_id)
+    m = _get_or_create(db, user.profile_id, expected_cycle_id)
     if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
         raise BusinessException("当前状态不允许修改材料")
     # 先做"只读校验"(读流 + 大小 + 配额), 再做有副作用的状态迁移与落盘:
@@ -300,6 +309,10 @@ def delete_material_file(mf_id: int, user: CurrentUser = Depends(require_student
     m = db.get(GraduationMaterial, mf.material_id)
     if m is None or m.student_id != user.profile_id:
         raise PermissionDeniedException("无权操作该材料")
+    cycle = GraduationWorkflowService.get_active_cycle(db, user.profile_id)
+    if cycle is None or m.cycle_id != cycle.id:
+        raise ConflictException("毕业材料已切换，请刷新页面查看当前学年的附件")
+    GraduationWorkflowService.require_can_submit_material(db, user.profile_id)
     if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
         raise BusinessException("当前状态不允许修改材料")
     db.delete(mf)
@@ -312,12 +325,13 @@ def delete_material_file(mf_id: int, user: CurrentUser = Depends(require_student
 
 
 @router.post("/submit")
-def submit_material(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+def submit_material(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
+                    expected_cycle_id: Annotated[int | None, Query(ge=1)] = None):
     from app.shared.task_policy import ensure_task_submission_open
 
     GraduationWorkflowService.require_can_submit_material(db, user.profile_id)
     ensure_task_submission_open(db, user.profile_id, "MATERIAL")
-    m = _get_or_create(db, user.profile_id)
+    m = _get_or_create(db, user.profile_id, expected_cycle_id)
     if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
         raise BusinessException("当前状态不允许提交")
     has_thesis = db.execute(

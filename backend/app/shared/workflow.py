@@ -6,6 +6,8 @@
 进度百分比不在这里写: 唯一真源是 `progress.compute()`, 本模块只做阶段编排后调 `recompute`
 (docs/refactor-plan.md §7, 缺陷 D4/D5)。
 """
+from collections.abc import Callable
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -40,6 +42,15 @@ NEXT_STAGE: dict[ProcessStage, ProcessStage | None] = {
     ProcessStage.MATERIAL: None,
     ProcessStage.COMPLETED: None,
 }
+
+
+def stage_edit_block_reason(check: Callable[[Session, int], object], db: Session, student_id: int) -> str | None:
+    """展示学生写入口实际使用的阶段前置条件。"""
+    try:
+        check(db, student_id)
+    except StageValidationException as exc:
+        return exc.message
+    return None
 
 
 def next_stage(stage: ProcessStage | str | None) -> ProcessStage | None:

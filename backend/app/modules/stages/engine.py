@@ -36,6 +36,7 @@ from app.models.system import ReviewRecord
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.shared import state_machine as sm
 from app.shared.query import paginate
+from app.shared.workflow import stage_edit_block_reason
 
 log = logging.getLogger("app.stages")
 
@@ -147,23 +148,24 @@ class StageEngine:
 
     def student_view(self, db: Session, student_id: int) -> dict:
         report = self.get_report(db, student_id)
+        status = report.status if report is not None else "NOT_SUBMITTED"
+        editable = status in EDITABLE_STATUSES
+        reason = stage_edit_block_reason(self.cfg.require_check, db, student_id) if editable else None
+        permissions = {"can_edit": editable and reason is None, "edit_block_reason": reason,
+                       "allowed_actions": [] if reason else sm.allowed_actions(self.entity, status)}
         if report is None:
-            return {"status": "NOT_SUBMITTED", "status_cn": STATUS_CN["NOT_SUBMITTED"], "can_edit": True,
-                    "can_submit": False, "content": {},
-                    "allowed_actions": sm.allowed_actions(self.entity, "NOT_SUBMITTED")}
+            return {"status": status, "status_cn": STATUS_CN[status], "can_submit": False, "content": {}, **permissions}
         data = {f: getattr(report, f) for f in self.cfg.fields}
         data["id"] = report.id
         data["title"] = getattr(report, "title", None)
-        editable = report.status in EDITABLE_STATUSES
         return {
             "id": report.id, "status": report.status, "status_cn": STATUS_CN.get(report.status, report.status),
-            "can_edit": editable, "can_submit": editable,
+            **permissions, "can_submit": permissions["can_edit"],
             "review_comment": report.review_comment,
             "submitted_at": report.submitted_at.isoformat() if report.submitted_at else None,
             "reviewed_at": report.reviewed_at.isoformat() if report.reviewed_at else None,
             "current_version": report.current_version,
             "content": data,
-            "allowed_actions": sm.allowed_actions(self.entity, report.status),
         }
 
     def _ensure_editable(self, report) -> None:
