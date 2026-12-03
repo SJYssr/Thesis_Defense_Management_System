@@ -3,15 +3,15 @@ import type { ApiEnvelope, OverdueScanResult } from '@/types/api'
 
 // ---------- 题目 ----------
 export const topicApi = {
-  list: (params: Record<string, unknown>) => request.get('/topics', { params }),
+  list: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/topics', { params, signal }),
   detail: (id: number) => request.get(`/topics/${id}`),
-  teacherList: (params: Record<string, unknown>) => request.get('/teacher/topics', { params }),
+  teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/topics', { params, signal }),
   create: (data: Record<string, unknown>) => request.post('/teacher/topics', data),
   update: (id: number, data: Record<string, unknown>) => request.put(`/teacher/topics/${id}`, data),
   remove: (id: number) => request.delete(`/teacher/topics/${id}`),
   publish: (id: number) => request.post(`/teacher/topics/${id}/publish`),
   close: (id: number) => request.post(`/teacher/topics/${id}/close`),
-  adminList: (params: Record<string, unknown>) => request.get('/admin/topics', { params }),
+  adminList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/admin/topics', { params, signal }),
   adminSummary: () => request.get('/admin/topics/summary'),
   adminCreate: (data: Record<string, unknown>) => request.post('/admin/topics', data),
   adminUpdate: (id: number, data: Record<string, unknown>) => request.put(`/admin/topics/${id}`, data),

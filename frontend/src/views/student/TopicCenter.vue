@@ -56,7 +56,7 @@
     <div class="pagination-bar">
       <span class="page-total">共 {{ total }} 个题目</span>
       <el-pagination
-        v-model:current-page="query.page" :page-size="query.page_size" :total="total"
+        v-model:current-page="page" :page-size="pageSize" :total="total"
         background layout="prev, pager, next, jumper" class="pager" @current-change="load"
       />
     </div>
@@ -97,39 +97,29 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { topicApi, selectionApi } from '@/api/business'
 import { userAdminApi } from '@/api/common'
+import { usePagedList } from '@/utils/usePagedList'
 
-const loading = ref(false)
-const items = ref<any[]>([])
 const majors = ref<{ id: number; name: string }[]>([])
-const total = ref(0)
 const topicType = ref('')
-const query = reactive({ page: 1, page_size: 12, keyword: '', difficulty: '', major_id: null as number | null })
+const query = reactive({ keyword: '', difficulty: '', major_id: null as number | null })
+const { page, pageSize, rows: items, total, loading, load, reload, search: onSearch } = usePagedList<any>(
+  topicApi.list,
+  () => ({
+    keyword: query.keyword || undefined,
+    difficulty: query.difficulty || undefined,
+    major_id: query.major_id || undefined,
+    topic_type: topicType.value || undefined,
+  }),
+  12,
+)
 
 const typeOptions = computed(() =>
   [...new Set(['软件开发', '算法研究', '应用研究', '硬件设计', ...items.value.map(t => t.topic_type || '').filter(Boolean)])])
 
-async function load() {
-  loading.value = true
-  try {
-    const res = await topicApi.list({
-      page: query.page, page_size: query.page_size,
-      keyword: query.keyword || undefined,
-      difficulty: query.difficulty || undefined,
-      major_id: query.major_id || undefined,
-      topic_type: topicType.value || undefined,
-    })
-    items.value = res.data.items
-    total.value = res.data.total
-  } finally {
-    loading.value = false
-  }
-}
-
-function onSearch() { query.page = 1; load() }
 function onReset() {
-  Object.assign(query, { page: 1, keyword: '', difficulty: '', major_id: null })
+  Object.assign(query, { keyword: '', difficulty: '', major_id: null })
   topicType.value = ''
-  load()
+  return onSearch()
 }
 
 const detailVisible = ref(false)
@@ -158,7 +148,7 @@ async function submitApply() {
     await selectionApi.apply({ ...applyForm })
     ElMessage.success('选题申请已提交，请等待教师审核')
     applyVisible.value = false
-    await load()
+    await reload()
   } catch {
     /* 拦截器已提示 */
   } finally {

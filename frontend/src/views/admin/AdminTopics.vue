@@ -25,7 +25,7 @@
       <div class="filter-row">
         <div class="filter-item grow">
           <span class="filter-label">题目名称</span>
-          <el-input v-model="query.keyword" placeholder="请输入题目名称" clearable class="filter-input" />
+          <el-input v-model="query.keyword" placeholder="请输入题目名称" clearable class="filter-input" @keyup.enter="onSearch" />
         </div>
         <div class="filter-item">
           <span class="filter-label">所属学院</span>
@@ -200,6 +200,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { STAT_ICONS } from '@/components/statIcons'
 import { topicApi } from '@/api/business'
+import { usePagedList } from '@/utils/usePagedList'
 import { userAdminApi } from '@/api/common'
 import { downloadBlob } from '@/utils/download'
 
@@ -220,21 +221,18 @@ const TYPE_CLASS: Record<string, string> = {
   软件开发: 't-blue', 硬件设计: 't-cyan', 算法研究: 't-green', 应用研究: 't-purple', 其他: 't-gray',
 }
 const typeOptions = computed(() => [...new Set([...Object.keys(TYPE_CLASS), ...rows.value.map(r => r.topic_type).filter((v): v is string => Boolean(v))])])
-const rows = ref<TopicItem[]>([])
 const collegeOptions = ref<CollegeOption[]>([])
 const majorOptions = ref<MajorOption[]>([])
 const teacherOptions = ref<TeacherOption[]>([])
 const summary = reactive({ total: 0, published: 0, draft: 0, teacher_count: 0, major_count: 0 })
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(10)
-const loading = ref(false)
 const saving = ref(false)
 const selected = ref<TopicRow[]>([])
 const query = reactive({
   keyword: '', college_id: null as number | null, major_id: null as number | null,
   teacher_name: '', topic_type: '', status: '', dateRange: null as [string, string] | null,
 })
+const { page, pageSize, rows, total, rowOffset, loading, load, reload, search: onSearch } =
+  usePagedList<TopicItem>(topicApi.adminList, filterParams, 10)
 const filteredMajors = computed(() => majorOptions.value.filter(m => !query.college_id || m.college_id === query.college_id))
 const statCards = computed(() => [
   { label: '题目总数', value: summary.total, icon: STAT_ICONS.doc, color: '#2563eb', bg: '#d7f0fe' },
@@ -244,7 +242,7 @@ const statCards = computed(() => [
   { label: '涉及专业数', value: summary.major_count, icon: STAT_ICONS.doc, color: '#8b5cf6', bg: '#edeafd' },
 ])
 const pagedRows = computed<TopicRow[]>(() => rows.value.map((r, i) => ({
-  ...r, index: (page.value - 1) * pageSize.value + i + 1,
+  ...r, index: rowOffset.value + i + 1,
   college: r.college_name || '—', major: r.major_name || '—',
   type: r.topic_type || '其他', teacher: r.teacher_name || '—',
   expect: r.max_students, chosen: r.approved_count,
@@ -266,20 +264,11 @@ function filterParams() {
       published_to: end ? end.toISOString().slice(0, 10) : undefined,
     }
 }
-async function load() {
-  loading.value = true
-  try {
-    const res = await topicApi.adminList({ page: page.value, page_size: pageSize.value, ...filterParams() })
-    rows.value = res.data.items
-    total.value = res.data.total
-  } finally { loading.value = false }
-}
 async function loadSummary() {
   const res = await topicApi.adminSummary()
   Object.assign(summary, res.data)
 }
-async function refresh() { await Promise.all([load(), loadSummary()]) }
-function onSearch() { page.value = 1; load() }
+async function refresh() { await Promise.all([reload(), loadSummary()]) }
 function onReset() {
   Object.assign(query, { keyword: '', college_id: null, major_id: null, teacher_name: '',
                          topic_type: '', status: '', dateRange: null })
@@ -373,14 +362,11 @@ async function loadTeachers() {
   }
   return teachers
 }
-onMounted(async () => {
-  const [colleges, majors] = await Promise.all([
-    userAdminApi.colleges(), userAdminApi.majors(),
-  ])
-  collegeOptions.value = colleges.data
-  majorOptions.value = majors.data
-  await refresh()
-})
+onMounted(() => Promise.all([
+  refresh(),
+  userAdminApi.colleges().then(({ data }) => { collegeOptions.value = data }),
+  userAdminApi.majors().then(({ data }) => { majorOptions.value = data }),
+]))
 </script>
 
 <style scoped>
