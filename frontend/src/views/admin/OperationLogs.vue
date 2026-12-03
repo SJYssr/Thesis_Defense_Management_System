@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import { onMounted, reactive, ref } from 'vue'
 import { operationLogApi } from '@/api/common'
 
@@ -62,7 +63,7 @@ onMounted(load)
         <el-option label="题目管理" value="TOPIC" />
       </el-select>
       <el-input v-model="query.keyword" placeholder="账号、姓名或操作详情" clearable @keyup.enter="search" />
-      <el-date-picker v-model="query.dates" type="daterange" value-format="YYYY-MM-DD"
+      <ResponsiveDateRangePicker v-model="query.dates" type="daterange" value-format="YYYY-MM-DD"
         start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" />
       <el-button type="primary" @click="search">查询</el-button>
       <el-button @click="reset">重置</el-button>
