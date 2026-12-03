@@ -44,7 +44,7 @@
 # 1. 部署(仓库根目录)
 cp .env.prod.example .env.prod && 修改密钥
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml exec backend python seed.py   # 首次初始化
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec backend python bootstrap_admin.py   # 首次初始化管理员
 
 # 2. 备份(口令从容器环境读取, 不落命令行)
 DRILL_DIR="$(mktemp -d /tmp/tdms-prod-restore.XXXXXX)"

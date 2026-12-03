@@ -203,10 +203,12 @@ nginx(前端静态+/api反代) ← backend(FastAPI×2) ← PostgreSQL 16 + redis
 
 ```bash
 cp .env.prod.example .env.prod    # 设置随机 SECRET_KEY 与数据库密码; AI 在管理端配置
-docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml exec backend python seed.py   # 首次初始化演示数据(可选)
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build --wait
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec backend python bootstrap_admin.py
 # 访问 http://localhost:8080
 ```
+
+迁移完成后，在终端按提示输入首位管理员的登录名、姓名和密码。命令仅在没有管理员记录时创建账号，重跑会跳过。登录后可在用户管理中创建其他账号。开发用演示数据请使用独立开发库。
 
 - 生产编排包含唯一的 Beat 和三个独立队列。文档解析、向量写入和补建走 `index`，每份答辩的逐轮评阅及报告生成走 `reports`，定时扫描和分发走 `maintenance`。可用 `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --scale worker-reports=2` 增加评阅消费者。开发机手动运行时可用单个 Worker 监听全部三个队列，另启动唯一 Beat。
 - 材料片段及嵌入提交到数据库时同步登记 Redis 写入与旧键清理作业。写入失败显示“向量待补建”，服务恢复后会按退避时间从已保存向量重试；首次投递失败和向量服务暂时不可用也会自动重试；无法解析的源文件需要更换后重新索引。Redis 数据卷丢失而数据库完整时，在后端容器执行 `python -m app.tasks.vector_repair --rebuild`，索引消费者将使用已保存的向量补建。此命令要求 Redis 索引维度与保存的向量一致。
