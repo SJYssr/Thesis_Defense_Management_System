@@ -61,7 +61,7 @@
         </div>
         <div class="filter-item">
           <span class="filter-label">发布时间</span>
-          <el-date-picker
+          <ResponsiveDateRangePicker
             v-model="query.dateRange" type="daterange" range-separator="至"
             start-placeholder="开始日期" end-placeholder="结束日期"
             value-format="YYYY-MM-DD" class="filter-date"
@@ -196,6 +196,7 @@
 </template>
 
 <script setup lang="ts">
+import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { STAT_ICONS } from '@/components/statIcons'

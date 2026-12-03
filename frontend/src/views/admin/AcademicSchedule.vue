@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '@/api/request'
@@ -189,7 +190,7 @@ onMounted(load)
 
     <el-dialog v-model="dialogVisible" :title="editingId === null ? '新建学年配置' : `编辑学年 ${form.academic_year}`"
       width="640px" destroy-on-close>
-      <el-form label-width="150px" label-position="left">
+      <el-form class="schedule-form" label-width="150px" label-position="left">
         <el-form-item label="学年" required>
           <el-input v-model="form.academic_year" placeholder="如 2025-2026" maxlength="32" style="max-width: 260px" />
           <div v-if="editingId !== null" class="field-hint">已有业务记录的学年保留原名称，换届请新建学年配置。</div>
@@ -199,7 +200,7 @@ onMounted(load)
           <div class="field-hint">激活后其他学年自动停用；选题提交将按本学年的选题时间窗校验</div>
         </el-form-item>
         <el-form-item v-for="s in STAGES" :key="s.key" :label="`${s.label}时间`">
-          <el-date-picker :model-value="ranges[s.key]" type="datetimerange"
+          <ResponsiveDateRangePicker :model-value="ranges[s.key]" type="datetimerange"
             value-format="YYYY-MM-DDTHH:mm:ss"
             start-placeholder="开始" end-placeholder="结束" range-separator="至"
             style="width: 100%"
@@ -221,5 +222,9 @@ onMounted(load)
 @media (max-width: 900px) {
   .schedule-page :deep(.el-table) { font-size: 12px; }
   .schedule-page :deep(.el-dialog) { width: 94vw; }
+}
+@media (max-width: 600px) {
+  .schedule-form :deep(.el-form-item) { flex-direction: column; align-items: stretch; }
+  .schedule-form :deep(.el-form-item__label) { width: auto !important; height: auto; justify-content: flex-start; line-height: 1.5; margin-bottom: 5px; }
 }
 </style>
