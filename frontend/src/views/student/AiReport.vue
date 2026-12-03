@@ -27,6 +27,11 @@ function selectReport(id: number) {
   void router.push({ query: { ...route.query, session: String(id) } })
 }
 const report = ref<PracticeReadyReport | null>(null)
+// 折叠面板默认也会渲染插槽，只为读过的轮次创建 Markdown、要点和来源。
+const openedTurns = ref(new Set<number>())
+function rememberOpened(turns: (string | number)[]) {
+  for (const turn of turns) openedTurns.value.add(Number(turn))
+}
 const reportStatus = ref<'pending' | 'failed' | null>(null)
 const requeueFailed = ref(false)
 const requeueBusy = ref(false)
@@ -49,6 +54,7 @@ function stopReport() {
 async function loadReport() {
   stopReport()
   const sessionId = selected.value
+  openedTurns.value.clear()
   report.value = reportStatus.value = null
   loadFailed.value = requeueFailed.value = requeueBusy.value = observationsPending.value = false
   loading.value = Boolean(sessionId)
@@ -163,13 +169,15 @@ onBeforeUnmount(stopReport)
     </section>
     <section class="page-card review-turns">
       <h3 class="block-title">逐轮回顾</h3>
-      <el-collapse>
-        <el-collapse-item v-for="t in report.turns" :key="t.turn_no" :title="`第 ${t.turn_no} 轮 · ${t.is_follow_up ? '追问 · ' : ''}${t.question}`">
-          <b>你的回答</b><p class="answer">{{ t.student_answer }}</p>
-          <b>本轮反馈<span v-if="t.total_score != null"> · {{ t.total_score }} 分</span></b>
-          <PracticeAssessment :assessment="t.assessment" :sources="t.sources" />
-          <MarkdownViewer :content="t.ai_feedback || ''" />
-          <PracticeSources :sources="t.sources" />
+      <el-collapse @change="rememberOpened">
+        <el-collapse-item v-for="t in report.turns" :key="t.turn_no" :name="t.turn_no" :title="`第 ${t.turn_no} 轮 · ${t.is_follow_up ? '追问 · ' : ''}${t.question}`">
+          <template v-if="openedTurns.has(t.turn_no)">
+            <b>你的回答</b><p class="answer">{{ t.student_answer }}</p>
+            <b>本轮反馈<span v-if="t.total_score != null"> · {{ t.total_score }} 分</span></b>
+            <PracticeAssessment :assessment="t.assessment" :sources="t.sources" />
+            <MarkdownViewer :content="t.ai_feedback || ''" />
+            <PracticeSources :sources="t.sources" />
+          </template>
         </el-collapse-item>
       </el-collapse>
     </section>
@@ -197,6 +205,7 @@ onBeforeUnmount(stopReport)
 </template>
 <style scoped>
 .report-heading { display: flex; justify-content: space-between; gap: 20px; }
+.report-top, .report-bottom { overflow-wrap: anywhere; }
 .report-top { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 22px; margin-bottom: 22px; }
 .score-card .score-basis { text-align: center; }
 .score-card strong { font-size: 64px; color: #1878fd; display: block; text-align: center; margin-top: 25px; }
@@ -206,7 +215,7 @@ onBeforeUnmount(stopReport)
 .dimension .el-progress { flex: 1; }
 .dimension em { font-style: normal; font-size: 13px; color: #586478; width: 26px; text-align: right; }
 .report-summary { color: #8a93a5; font-size: 12px; line-height: 1.8; }
-.report-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.report-bottom { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
 .advice { background: #f8f9fc; padding: 16px; margin-bottom: 14px; font-size: 13px; }
 .advice p { color: #949baa; font-size: 12px; line-height: 1.8; margin-bottom: 0; }
 .report-action { margin-top: 24px; }
@@ -214,10 +223,12 @@ onBeforeUnmount(stopReport)
 .observation-counts { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 12px 0; }
 .observation-counts dt { font-size: 13px; color: #586478; }
 .observation-counts dd { margin: 4px 0 0; font-weight: 600; }
+.review-turns :deep(.el-collapse-item__title) { min-width: 0; line-height: 1.6; padding-block: 10px; }
+.review-turns :deep(.markdown-body pre) { overflow-x: auto; }
 .review-turns .answer { white-space: pre-wrap; }
 .report-heading { flex-wrap: wrap; }
 @media (max-width: 800px) {
-  .report-top, .report-bottom { grid-template-columns: 1fr; }
+  .report-top, .report-bottom { grid-template-columns: minmax(0, 1fr); }
   .dimension { flex-wrap: wrap; row-gap: 6px; gap: 8px; }
   .dimension > span { width: auto; flex-shrink: 0; }
   .dimension .el-progress { min-width: 120px; }
