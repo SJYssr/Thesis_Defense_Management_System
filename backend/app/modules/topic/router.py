@@ -208,8 +208,8 @@ class AdminTopicRequest(TopicCreateRequest):
     teacher_id: int
 
 
-def _admin_topic_or_404(db: Session, topic_id: int) -> GraduationTopic:
-    topic = db.get(GraduationTopic, topic_id)
+def _admin_topic_or_404(db: Session, topic_id: int, *, for_update: bool = False) -> GraduationTopic:
+    topic = db.get(GraduationTopic, topic_id, with_for_update=for_update)
     if topic is None or topic.deleted_at is not None:
         raise ResourceNotFoundException("题目不存在")
     return topic
@@ -282,12 +282,16 @@ def admin_create_topic(body: AdminTopicRequest, user: CurrentUser = Depends(requ
 @admin_router.put("/{topic_id}")
 def admin_update_topic(topic_id: int, body: AdminTopicRequest,
                        user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
-    topic = _admin_topic_or_404(db, topic_id)
+    topic = _admin_topic_or_404(db, topic_id, for_update=True)
     if topic.status == "CLOSED":
         raise BusinessException("已关闭题目不能修改")
     _validate_admin_topic_refs(db, body)
-    approved = db.execute(select(func.count(TopicSelection.id)).where(
-        TopicSelection.topic_id == topic_id, TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1)).scalar_one()
+    counts = dict(db.execute(select(TopicSelection.status, func.count(TopicSelection.id)).where(
+        TopicSelection.topic_id == topic_id, TopicSelection.status.in_(("PENDING", "APPROVED")),
+        TopicSelection.active_flag == 1).group_by(TopicSelection.status)).all())
+    if counts.get("PENDING") and body.teacher_id != topic.teacher_id:
+        raise BusinessException("题目有待审核选题申请，不能更换指导教师")
+    approved = counts.get("APPROVED", 0)
     if approved and (body.teacher_id != topic.teacher_id or body.major_id != topic.major_id or body.max_students < approved):
         raise BusinessException("已有学生选题，不能更换教师、专业或缩小人数上限")
     for field, value in body.model_dump().items():
