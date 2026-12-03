@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { userAdminApi } from '@/api/common'
+import { usePagedList } from '@/utils/usePagedList'
 import { STAT_ICONS } from '@/components/statIcons'
 
 type RoleKey = 'ADMIN' | 'TEACHER' | 'STUDENT'
@@ -16,6 +17,11 @@ interface OrgOption {
 
 const route = useRoute()
 const router = useRouter()
+const narrowViewport = window.matchMedia('(max-width: 700px)')
+const narrow = ref(narrowViewport.matches)
+function updateWidth() { narrow.value = narrowViewport.matches }
+narrowViewport.addEventListener('change', updateWidth)
+onScopeDispose(() => narrowViewport.removeEventListener('change', updateWidth))
 
 const ROLE_META: Record<RoleKey, { title: string; noun: string; searchPlaceholder: string }> = {
   ADMIN: { title: '管理员信息管理', noun: '管理员', searchPlaceholder: '搜索登录名 / 姓名' },
@@ -26,20 +32,26 @@ const ROLE_META: Record<RoleKey, { title: string; noun: string; searchPlaceholde
 const activeRole = ref<RoleKey>('STUDENT')
 const roleMeta = computed(() => ROLE_META[activeRole.value])
 
-const loading = ref(false)
-const items = ref<any[]>([])
-const total = ref(0)
-const summary = reactive({ total: 0, active: 0, disabled: 0 })
+const summary = ref<{ total: number; active: number; disabled: number } | null>(null)
+const summaryFailed = ref(false)
+let summaryRequest: AbortController | undefined
+onScopeDispose(() => summaryRequest?.abort())
 
 const query = reactive({
-  page: 1,
-  page_size: 10,
   keyword: '',
   status: '' as '' | number,
   college_id: '' as '' | number,
   major_id: '' as '' | number,
   class_id: '' as '' | number,
 })
+let applied: Record<string, unknown> = {}
+const list = usePagedList<any>(
+  ({ role, ...params }, signal) => userAdminApi.list(String(role), params, signal),
+  () => ({ ...applied, role: activeRole.value }), 10,
+)
+const { page, pageSize, rows: items, total, rowOffset, loading } = list
+const listFailed = ref(false)
+const orgState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 
 const colleges = ref<OrgOption[]>([])
 const majors = ref<OrgOption[]>([])
@@ -89,7 +101,8 @@ function resolveRoleFromRoute(): RoleKey {
 }
 
 async function loadOrgOptions() {
-  if (colleges.value.length) return
+  if (orgState.value === 'ready' || orgState.value === 'loading') return
+  orgState.value = 'loading'
   try {
     const [cRes, mRes, clRes] = await Promise.all([
       userAdminApi.colleges(),
@@ -99,70 +112,60 @@ async function loadOrgOptions() {
     colleges.value = cRes.data || []
     majors.value = mRes.data || []
     classes.value = clRes.data || []
+    orgState.value = 'ready'
   } catch {
-    /* 已提示 */
+    orgState.value = 'error'
   }
 }
 
 async function loadSummary() {
+  summaryRequest?.abort()
+  const controller = new AbortController()
+  summaryRequest = controller
+  summaryFailed.value = false
   try {
-    const [allRes, activeRes, disabledRes] = await Promise.all([
-      userAdminApi.list(activeRole.value, { page: 1, page_size: 1 }),
-      userAdminApi.list(activeRole.value, { page: 1, page_size: 1, status: 1 }),
-      userAdminApi.list(activeRole.value, { page: 1, page_size: 1, status: 0 }),
-    ])
-    summary.total = allRes.data?.total ?? 0
-    summary.active = activeRes.data?.total ?? 0
-    summary.disabled = disabledRes.data?.total ?? 0
+    const { data } = await userAdminApi.summary(activeRole.value, controller.signal)
+    if (!controller.signal.aborted) summary.value = data
   } catch {
-    /* 已提示 */
+    if (!controller.signal.aborted) summaryFailed.value = true
+  } finally {
+    if (controller === summaryRequest) summaryRequest = undefined
   }
 }
 
-async function load() {
-  loading.value = true
+async function readPage(requestPage = list.load) {
+  listFailed.value = false
   try {
-    const params: Record<string, unknown> = {
-      page: query.page,
-      page_size: query.page_size,
-      keyword: query.keyword.trim() || undefined,
-      status: query.status === '' ? undefined : query.status,
-    }
-    if (activeRole.value === 'STUDENT') {
-      params.college_id = query.college_id || undefined
-      params.major_id = query.major_id || undefined
-      params.class_id = query.class_id || undefined
-    }
-    const res = await userAdminApi.list(activeRole.value, params)
-    items.value = (res.data?.items || []).map((row: any, idx: number) => ({
-      ...row,
-      index: (query.page - 1) * query.page_size + idx + 1,
-    }))
-    total.value = res.data?.total ?? 0
+    await requestPage()
   } catch {
-    /* 已提示 */
-  } finally {
-    loading.value = false
+    listFailed.value = true
   }
 }
 
 async function refresh() {
-  await Promise.all([load(), loadSummary()])
+  await Promise.all([readPage(list.reload), loadSummary()])
 }
 
 function onSearch() {
-  query.page = 1
-  load()
+  applied = {
+    keyword: query.keyword.trim() || undefined,
+    status: query.status === '' ? undefined : query.status,
+  }
+  if (activeRole.value === 'STUDENT') Object.assign(applied, {
+    college_id: query.college_id || undefined,
+    major_id: query.major_id || undefined,
+    class_id: query.class_id || undefined,
+  })
+  return readPage(list.search)
+}
+
+function resetFilters() {
+  Object.assign(query, { keyword: '', status: '', college_id: '', major_id: '', class_id: '' })
 }
 
 function onReset() {
-  query.keyword = ''
-  query.status = ''
-  query.college_id = ''
-  query.major_id = ''
-  query.class_id = ''
-  query.page = 1
-  load()
+  resetFilters()
+  return onSearch()
 }
 
 function onCollegeFilterChange() {
@@ -234,6 +237,8 @@ function validateStrongPassword(pwd: string): string | null {
 }
 
 async function save() {
+  if (saving.value) return
+  const role = activeRole.value
   const realName = String(form.real_name || '').trim()
   const username = String(form.username || '').trim()
   const pwd = String(form.password || '').trim()
@@ -247,10 +252,10 @@ async function save() {
     const pwdErr = validateStrongPassword(pwd)
     if (pwdErr) return ElMessage.warning(pwdErr)
   }
-  if (activeRole.value === 'TEACHER' && !form.id && !String(form.teacher_no || '').trim()) {
+  if (role === 'TEACHER' && !form.id && !String(form.teacher_no || '').trim()) {
     return ElMessage.warning('请填写教师工号')
   }
-  if (activeRole.value === 'STUDENT' && !form.id && !String(form.student_no || '').trim()) {
+  if (role === 'STUDENT' && !form.id && !String(form.student_no || '').trim()) {
     return ElMessage.warning('请填写学生学号')
   }
 
@@ -264,48 +269,52 @@ async function save() {
         status: form.status,
       }
       if (pwd) payload.password = pwd
-      if (activeRole.value === 'TEACHER') {
+      if (role === 'ADMIN') {
+        payload.department = form.department || null
+      } else if (role === 'TEACHER') {
         payload.title = form.title || null
         payload.department = form.department || null
         payload.research_direction = form.research_direction || null
         payload.max_students = form.max_students
-      } else if (activeRole.value === 'STUDENT') {
+      } else if (role === 'STUDENT') {
         payload.college_id = form.college_id || null
         payload.major_id = form.major_id || null
         payload.class_id = form.class_id || null
         payload.grade = form.grade || null
       }
-      await userAdminApi.update(activeRole.value, form.id, payload)
+      await userAdminApi.update(role, form.id, payload)
       ElMessage.success(pwd ? '已保存并重置密码（旧会话已失效）' : '保存成功')
     } else {
       const payload: Record<string, unknown> = {
         username,
         password: pwd,
         real_name: realName,
-        role: activeRole.value,
+        role,
         phone: form.phone || null,
         email: form.email || null,
       }
-      if (activeRole.value === 'ADMIN') {
+      if (role === 'ADMIN') {
         payload.department = form.department || null
-      } else if (activeRole.value === 'TEACHER') {
+      } else if (role === 'TEACHER') {
         payload.teacher_no = String(form.teacher_no).trim()
         payload.title = form.title || null
         payload.department = form.department || null
         payload.research_direction = form.research_direction || null
         payload.max_students = form.max_students
-      } else if (activeRole.value === 'STUDENT') {
+      } else if (role === 'STUDENT') {
         payload.student_no = String(form.student_no).trim()
         payload.college_id = form.college_id || null
         payload.major_id = form.major_id || null
         payload.class_id = form.class_id || null
         payload.grade = form.grade || null
       }
-      await userAdminApi.create(activeRole.value, payload)
+      await userAdminApi.create(role, payload)
       ElMessage.success('新增成功（首次登录将提示修改初始密码）')
     }
-    editing.value = false
-    await refresh()
+    if (activeRole.value === role) {
+      editing.value = false
+      await refresh()
+    }
   } catch {
     /* 已提示 */
   } finally {
@@ -314,6 +323,7 @@ async function save() {
 }
 
 async function toggleStatus(row: any) {
+  const role = activeRole.value
   const nextStatus = row.status === 1 ? 0 : 1
   const actionLabel = nextStatus === 1 ? '启用' : '禁用'
   try {
@@ -323,11 +333,12 @@ async function toggleStatus(row: any) {
   } catch {
     return
   }
+  if (activeRole.value !== role) return
   togglingId.value = row.id
   try {
-    await userAdminApi.update(activeRole.value, row.id, { status: nextStatus })
+    await userAdminApi.update(role, row.id, { status: nextStatus })
     ElMessage.success(`已${actionLabel}`)
-    await refresh()
+    if (activeRole.value === role) await refresh()
   } catch {
     /* 已提示 */
   } finally {
@@ -336,6 +347,7 @@ async function toggleStatus(row: any) {
 }
 
 async function remove(row: any) {
+  const role = activeRole.value
   try {
     await ElMessageBox.confirm(`确定删除${roleMeta.value.noun}「${row.real_name}（${row.username}）」吗？删除后该账号立即失效。`, '删除用户', {
       type: 'error',
@@ -344,36 +356,29 @@ async function remove(row: any) {
     return
   }
   try {
-    await userAdminApi.remove(activeRole.value, row.id)
+    if (activeRole.value !== role) return
+    await userAdminApi.remove(role, row.id)
     ElMessage.success('已删除')
-    if (items.value.length === 1 && query.page > 1) query.page -= 1
+    if (activeRole.value !== role) return
+    if (items.value.length === 1 && page.value > 1) page.value -= 1
     await refresh()
   } catch {
     /* 已提示 */
   }
 }
 
-watch(
-  () => route.query.role,
-  async () => {
-    const next = resolveRoleFromRoute()
-    activeRole.value = next
-    query.page = 1
-    query.keyword = ''
-    query.status = ''
-    query.college_id = ''
-    query.major_id = ''
-    query.class_id = ''
-    if (next === 'STUDENT') await loadOrgOptions()
-    await refresh()
-  },
-)
-
-onMounted(async () => {
-  activeRole.value = resolveRoleFromRoute()
-  if (activeRole.value === 'STUDENT') await loadOrgOptions()
-  await refresh()
-})
+watch(resolveRoleFromRoute, role => {
+  activeRole.value = role
+  editing.value = false
+  resetFilters()
+  applied = {}
+  page.value = 1
+  items.value = []
+  total.value = 0
+  summary.value = null
+  if (role === 'STUDENT') void loadOrgOptions()
+  void refresh()
+}, { immediate: true })
 </script>
 
 <template>
@@ -385,7 +390,7 @@ onMounted(async () => {
         </div>
         <div class="stat-info">
           <div class="stat-label">{{ roleMeta.noun }}总数</div>
-          <div class="stat-num">{{ summary.total }}</div>
+          <div class="stat-num">{{ summary?.total ?? '—' }}</div>
         </div>
       </div>
       <div class="stat-card">
@@ -394,7 +399,7 @@ onMounted(async () => {
         </div>
         <div class="stat-info">
           <div class="stat-label">启用中</div>
-          <div class="stat-num">{{ summary.active }}</div>
+          <div class="stat-num">{{ summary?.active ?? '—' }}</div>
         </div>
       </div>
       <div class="stat-card">
@@ -403,12 +408,19 @@ onMounted(async () => {
         </div>
         <div class="stat-info">
           <div class="stat-label">已禁用</div>
-          <div class="stat-num">{{ summary.disabled }}</div>
+          <div class="stat-num">{{ summary?.disabled ?? '—' }}</div>
         </div>
       </div>
     </div>
 
+    <div v-if="summaryFailed" class="user-read-error" role="status">
+      账号统计读取失败。<el-button link type="primary" @click="loadSummary">重试统计</el-button>
+    </div>
+
     <div class="filter-card">
+      <div v-if="activeRole === 'STUDENT' && orgState === 'error'" class="user-read-error" role="status">
+        学院、专业和班级选项读取失败。<el-button link type="primary" @click="loadOrgOptions">重新读取选项</el-button>
+      </div>
       <div class="filter-grid">
         <label>
           <span>关键词</span>
@@ -465,8 +477,13 @@ onMounted(async () => {
         </div>
       </div>
 
-      <el-table v-loading="loading" :data="items" border>
-        <el-table-column prop="index" label="序号" width="60" align="center" />
+      <div v-if="listFailed" class="user-read-error" role="status">
+        用户列表读取失败。<el-button link type="primary" @click="readPage()">重新读取列表</el-button>
+      </div>
+      <el-table v-else v-loading="loading" :data="items" border :empty-text="loading ? '正在读取用户' : '暂无符合条件的账号'">
+        <el-table-column label="序号" width="60" align="center">
+          <template #default="{ $index }">{{ rowOffset + $index + 1 }}</template>
+        </el-table-column>
         <el-table-column prop="username" label="登录名" width="130" />
         <el-table-column prop="real_name" label="姓名" width="110" />
         <el-table-column v-if="activeRole === 'ADMIN'" prop="department" label="所属部门" min-width="140">
@@ -507,7 +524,7 @@ onMounted(async () => {
         <el-table-column label="最后登录" width="150">
           <template #default="{ row }">{{ row.last_login_time ? row.last_login_time.replace('T', ' ').slice(0, 16) : '未登录' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="175" fixed="right">
+        <el-table-column label="操作" width="175" :fixed="narrow ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button
@@ -525,16 +542,16 @@ onMounted(async () => {
       </el-table>
 
       <div class="pagination-bar">
-        <span class="page-total">共 {{ total }} 条数据</span>
+        <span v-if="!listFailed && (!loading || items.length)" class="page-total">共 {{ total }} 条数据</span>
         <el-pagination
-          v-model:current-page="query.page"
-          v-model:page-size="query.page_size"
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
           :page-sizes="[10, 20, 50]"
           :total="total"
           background
           layout="sizes, prev, pager, next"
-          @current-change="load"
-          @size-change="onSearch"
+          @current-change="readPage()"
+          @size-change="readPage(list.search)"
         />
       </div>
     </div>
@@ -542,12 +559,12 @@ onMounted(async () => {
     <el-dialog v-model="editing" :title="form.id ? `编辑${roleMeta.noun}` : `新增${roleMeta.noun}`" width="600px" destroy-on-close>
       <el-form label-width="92px">
         <el-row :gutter="12">
-          <el-col :span="12">
+          <el-col :span="12" :xs="24">
             <el-form-item label="登录名" required>
               <el-input v-model="form.username" :disabled="!!form.id" placeholder="请输入登录名" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :span="12" :xs="24">
             <el-form-item label="姓名" required>
               <el-input v-model="form.real_name" placeholder="请输入真实姓名" />
             </el-form-item>
@@ -570,24 +587,24 @@ onMounted(async () => {
 
         <template v-if="activeRole === 'TEACHER'">
           <el-row :gutter="12">
-            <el-col :span="12">
+            <el-col :span="12" :xs="24">
               <el-form-item label="工号" required>
                 <el-input v-model="form.teacher_no" :disabled="!!form.id" placeholder="请输入教师工号" />
               </el-form-item>
             </el-col>
-            <el-col :span="12">
+            <el-col :span="12" :xs="24">
               <el-form-item label="职称">
                 <el-input v-model="form.title" placeholder="例如：教授 / 副教授 / 讲师" />
               </el-form-item>
             </el-col>
           </el-row>
           <el-row :gutter="12">
-            <el-col :span="12">
+            <el-col :span="12" :xs="24">
               <el-form-item label="院系/部门">
                 <el-input v-model="form.department" placeholder="请输入所属院系" />
               </el-form-item>
             </el-col>
-            <el-col :span="12">
+            <el-col :span="12" :xs="24">
               <el-form-item label="指导上限">
                 <el-input-number v-model="form.max_students" :min="1" :max="50" style="width: 100%" />
               </el-form-item>
@@ -600,26 +617,26 @@ onMounted(async () => {
 
         <template v-if="activeRole === 'STUDENT'">
           <el-row :gutter="12">
-            <el-col :span="12">
+            <el-col :span="12" :xs="24">
               <el-form-item label="学号" required>
                 <el-input v-model="form.student_no" :disabled="!!form.id" placeholder="请输入学生学号" />
               </el-form-item>
             </el-col>
-            <el-col :span="12">
+            <el-col :span="12" :xs="24">
               <el-form-item label="年级">
                 <el-input v-model="form.grade" placeholder="例如：2026" />
               </el-form-item>
             </el-col>
           </el-row>
           <el-row :gutter="12">
-            <el-col :span="12">
+            <el-col :span="12" :xs="24">
               <el-form-item label="学院">
                 <el-select v-model="form.college_id" placeholder="选择学院" clearable style="width: 100%" @change="form.major_id = null; form.class_id = null">
                   <el-option v-for="c in colleges" :key="c.id" :label="c.name" :value="c.id" />
                 </el-select>
               </el-form-item>
             </el-col>
-            <el-col :span="12">
+            <el-col :span="12" :xs="24">
               <el-form-item label="专业">
                 <el-select v-model="form.major_id" placeholder="选择专业" clearable style="width: 100%" @change="form.class_id = null">
                   <el-option v-for="m in formMajors" :key="m.id" :label="m.name" :value="m.id" />
@@ -635,12 +652,12 @@ onMounted(async () => {
         </template>
 
         <el-row :gutter="12">
-          <el-col :span="12">
+          <el-col :span="12" :xs="24">
             <el-form-item label="手机号">
               <el-input v-model="form.phone" maxlength="20" placeholder="选填" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :span="12" :xs="24">
             <el-form-item label="邮箱">
               <el-input v-model="form.email" maxlength="128" placeholder="选填" />
             </el-form-item>
@@ -660,6 +677,7 @@ onMounted(async () => {
 
 <style scoped>
 .users-page { min-width: 0; }
+.user-read-error { padding: 10px 0; font-size: 14px; color: #606675; }
 .stat-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
 .stat-card { display: flex; align-items: center; gap: 14px; background: #fff; border-radius: 8px; padding: 16px 20px; min-width: 0; }
 .stat-icon { width: 48px; height: 48px; border-radius: 10px; flex-shrink: 0; display: grid; place-items: center; }

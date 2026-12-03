@@ -116,7 +116,9 @@ export const notificationApi = {
 }
 
 export const userAdminApi = {
-  list: (role: string, params: Record<string, unknown>) => request.get(`/admin/users/${role}`, { params }),
+  list: (role: string, params: Record<string, unknown>, signal?: AbortSignal) =>
+    request.get(`/admin/users/${role}`, { params, signal }),
+  summary: (role: string, signal?: AbortSignal) => request.get(`/admin/users/${role}/summary`, { signal }),
   create: (role: string, data: Record<string, unknown>) => request.post(`/admin/users/${role}`, data),
   update: (role: string, id: number, data: Record<string, unknown>) => request.put(`/admin/users/${role}/${id}`, data),
   remove: (role: string, id: number) => request.delete(`/admin/users/${role}/${id}`),
