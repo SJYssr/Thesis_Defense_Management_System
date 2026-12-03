@@ -256,7 +256,9 @@ def create_user(role: str, body: UserCreateRequest, request: Request,
 @router.put("/{role}/{user_id}")
 def update_user(role: str, user_id: int, body: UserUpdateRequest, request: Request,
                 current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
-    user = db.get(SysUser, user_id, with_for_update=True)
+    if role == "ADMIN" and body.status == 0:
+        _protect_last_admin(db, user_id, current, request, "UPDATE_USER")
+    user = db.get(SysUser, user_id, with_for_update=True, populate_existing=True)
     if user is None or user.role != role or user.deleted_at is not None:
         audit.record(db, current, "USER", "UPDATE_USER", audit.RESULT_FAIL, request=request,
                      detail={"user_id": user_id, "role": role, "reason": "用户不存在"})
@@ -310,6 +312,19 @@ def update_user(role: str, user_id: int, body: UserUpdateRequest, request: Reque
     return ResponseUtil.success(message="更新成功")
 
 
+def _protect_last_admin(db: Session, user_id: int, actor: CurrentUser, request: Request, action: str) -> None:
+    # Acquire the same ordered row locks before locking the target of either operation.
+    # Under PostgreSQL READ COMMITTED a waiting request then sees the committed survivors.
+    active = db.scalars(select(SysUser.id).where(
+        SysUser.role == "ADMIN", SysUser.status == 1, SysUser.deleted_at.is_(None)
+    ).order_by(SysUser.id).with_for_update()).all()
+    if active == [user_id]:
+        reason = "系统必须至少保留一位启用的管理员"
+        audit.record(db, actor, "USER", action, audit.RESULT_FAIL, request=request,
+                     detail={"user_id": user_id, "role": "ADMIN", "reason": reason})
+        raise ConflictException(reason)
+
+
 @router.delete("/{role}/{user_id}")
 def delete_user(role: str, user_id: int, request: Request,
                 current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
@@ -317,7 +332,9 @@ def delete_user(role: str, user_id: int, request: Request,
         audit.record(db, current, "USER", "DELETE_USER", audit.RESULT_FAIL, request=request,
                      detail={"user_id": user_id, "reason": "不能删除自己"})
         raise BusinessException("不能删除自己")
-    user = db.get(SysUser, user_id)
+    if role == "ADMIN":
+        _protect_last_admin(db, user_id, current, request, "DELETE_USER")
+    user = db.get(SysUser, user_id, with_for_update=True, populate_existing=True)
     if user is None or user.role != role or user.deleted_at is not None:
         audit.record(db, current, "USER", "DELETE_USER", audit.RESULT_FAIL, request=request,
                      detail={"user_id": user_id, "role": role, "reason": "用户不存在"})

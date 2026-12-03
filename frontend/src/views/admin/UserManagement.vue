@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { userAdminApi } from '@/api/common'
 import { usePagedList } from '@/utils/usePagedList'
 import { STAT_ICONS } from '@/components/statIcons'
+import { useUserStore } from '@/stores/user'
 
 type RoleKey = 'ADMIN' | 'TEACHER' | 'STUDENT'
 
@@ -17,6 +18,7 @@ interface OrgOption {
 
 const route = useRoute()
 const router = useRouter()
+const userStore = useUserStore()
 const narrowViewport = window.matchMedia('(max-width: 700px)')
 const narrow = ref(narrowViewport.matches)
 function updateWidth() { narrow.value = narrowViewport.matches }
@@ -72,6 +74,7 @@ const formClasses = computed(() =>
 )
 
 const editing = ref(false)
+const originalStatus = ref(1)
 const saving = ref(false)
 const togglingId = ref<number | null>(null)
 const form = reactive<Record<string, any>>({
@@ -208,6 +211,7 @@ function openCreate() {
 }
 
 function openEdit(row: any) {
+  originalStatus.value = row.status ?? 1
   Object.assign(form, {
     id: row.id,
     username: row.username || '',
@@ -266,8 +270,8 @@ async function save() {
         real_name: realName,
         phone: form.phone || null,
         email: form.email || null,
-        status: form.status,
       }
+      if (form.status !== originalStatus.value) payload.status = form.status
       if (pwd) payload.password = pwd
       if (role === 'ADMIN') {
         payload.department = form.department || null
@@ -320,6 +324,10 @@ async function save() {
   } finally {
     saving.value = false
   }
+}
+
+function lastEnabledAdmin(status: number) {
+  return activeRole.value === 'ADMIN' && status === 1 && summary.value?.active === 1
 }
 
 async function toggleStatus(row: any) {
@@ -532,11 +540,14 @@ watch(resolveRoleFromRoute, role => {
               :type="row.status === 1 ? 'warning' : 'success'"
               size="small"
               :loading="togglingId === row.id"
+              :disabled="lastEnabledAdmin(row.status)"
+              :title="lastEnabledAdmin(row.status) ? '系统必须至少保留一位启用的管理员' : undefined"
               @click="toggleStatus(row)"
             >
               {{ row.status === 1 ? '禁用' : '启用' }}
             </el-button>
-            <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
+            <el-button link type="danger" size="small" :disabled="row.id === userStore.user?.id || lastEnabledAdmin(row.status)"
+                       :title="row.id === userStore.user?.id ? '不能删除自己' : undefined" @click="remove(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -664,7 +675,9 @@ watch(resolveRoleFromRoute, role => {
           </el-col>
         </el-row>
         <el-form-item v-if="form.id" label="状态">
-          <el-switch v-model="form.status" :active-value="1" :inactive-value="0" active-text="启用" inactive-text="禁用" />
+          <el-switch v-model="form.status" :active-value="1" :inactive-value="0" active-text="启用" inactive-text="禁用"
+                     :disabled="lastEnabledAdmin(originalStatus) && form.status === 1" />
+          <span v-if="lastEnabledAdmin(originalStatus)">系统必须至少保留一位启用的管理员</span>
         </el-form-item>
       </el-form>
       <template #footer>
