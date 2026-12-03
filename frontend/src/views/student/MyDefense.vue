@@ -42,12 +42,12 @@ async function ack(s: any) {
   if (ackingId.value) return
   ackingId.value = s.assignment.id
   try {
-    await defenseApi.acknowledge(s.assignment.id)
+    await defenseApi.acknowledge(s.assignment.id, s.revision)
     ElMessage.success('已确认')
-    await section.load()
   } catch {
-    /* 已提示 */
+    /* 请求层显示变更提示；重新读取后可确认最新安排。 */
   } finally {
+    await section.load()
     ackingId.value = null
   }
 }
@@ -132,7 +132,7 @@ async function ack(s: any) {
         <template v-else><strong>{{ SEAT_CN[s.assignment.seat_status] }}</strong></template>
       </div>
 
-      <div class="card-foot" v-if="s.status !== 'CANCELLED' && s.assignment.seat_status === 'SCHEDULED' && !s.assignment.acknowledged_at">
+      <div class="card-foot" v-if="['PUBLISHED', 'IN_PROGRESS'].includes(s.status) && s.assignment.seat_status === 'SCHEDULED' && !s.assignment.acknowledged_at">
         <el-button type="primary" size="small" :disabled="ackingId !== null" :loading="ackingId === s.assignment.id" @click="ack(s)">确认已读</el-button>
       </div>
       <div class="card-foot acknowledged" v-else-if="s.assignment.acknowledged_at">
