@@ -190,7 +190,12 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
 
   function stopProgressStream(studentId: number) {
     const ctrl = progressAborts.get(studentId)
-    ctrl?.abort()
+    if (!ctrl) return
+    progressAborts.delete(studentId)
+    ctrl.abort()
+    const task = progressTasks[studentId]
+    task.streaming = false
+    task.stageText = '已手动停止分析'
   }
 
   function clearAll() {
@@ -390,13 +395,15 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
   function startProgressStream(studentId: number, studentName?: string) {
     const task = ensureProgressTask(studentId, studentName)
     if (task.streaming) return
-    stopProgressStream(studentId)
 
     const controller = new AbortController()
     progressAborts.set(studentId, controller)
     task.streaming = true
     task.stageText = '正在核对规则引擎进度与阶段材料…'
     task.streamPreview = ''
+    task.snapshot = null
+    task.data = null
+    task.time = ''
     task.error = ''
     delete progressCompletedUnread[studentId]
 
@@ -407,7 +414,10 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
         })
+        let result: ProgressTaskState['data'] = null
+        let completed = false
         await consumeSseResponse(resp, (ev, data) => {
+          if (progressAborts.get(studentId) !== controller || controller.signal.aborted) return
           if (ev === 'stage' && data && typeof data === 'object') {
             task.stageText = String(data.message || '')
           } else if (ev === 'snapshot' && data && typeof data === 'object') {
@@ -415,14 +425,22 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
           } else if (ev === 'delta') {
             task.streamPreview += typeof data === 'string' ? data : String(data?.content ?? '')
           } else if (ev === 'result' && data && typeof data === 'object') {
-            task.data = data
-            task.time = nowShort()
+            result = data
+          } else if (ev === 'done') {
+            completed = data?.status === 'SUCCESS'
           } else if (ev === 'error') {
             task.error = typeof data === 'string' ? data : String(data?.message ?? 'AI 进度分析失败')
           }
         })
         if (progressAborts.get(studentId) !== controller || controller.signal.aborted) return
-        if (!task.error && currentRoutePath.value !== '/teacher/ai-progress') {
+        if (task.error) return
+        if (!result || !completed) {
+          task.error = '分析中断，未收到完整结果，请重试'
+          return
+        }
+        task.data = result
+        task.time = nowShort()
+        if (currentRoutePath.value !== '/teacher/ai-progress') {
           progressCompletedUnread[studentId] = true
           ElNotification({
             title: 'AI 进度分析已完成',
@@ -432,6 +450,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
           })
         }
       } catch (e: any) {
+        if (progressAborts.get(studentId) !== controller) return
         if (e?.name === 'AbortError') {
           task.stageText = '已手动停止分析'
           return

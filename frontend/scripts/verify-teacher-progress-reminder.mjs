@@ -3,25 +3,49 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { runInNewContext } from 'node:vm'
+import { createPinia, defineStore } from 'pinia'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 
 const source = readFileSync(new URL('../src/views/teacher/AiProgress.vue', import.meta.url), 'utf8')
 const setup = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
 const requests = []
 const sends = []
-const lifecycle = {}
+const notifications = []
 const studentA = { student_id: 101, student_name: '学生甲' }
 const studentB = { student_id: 102, student_name: '学生乙' }
+
+// 运行项目的 Pinia store 和 SSE 解析；仅把网络读写换为可按指定顺序到达的浏览器响应。
+const storeSource = readFileSync(new URL('../src/stores/aiTasks.ts', import.meta.url), 'utf8')
+const storeSetup = stripTypeScriptTypes(storeSource).replace(/^import .*$/gm, '').replace(/^export /gm, '')
+const createTaskStore = runInNewContext(storeSetup + ';useAiTasksStore', {
+  computed, ref, reactive, defineStore, AbortController, TextDecoder, clearTimeout, setTimeout,
+  ElNotification: notification => notifications.push(notification),
+  authorizedFetch: (url, options) => {
+    const studentId = Number(url.match(/student\/(\d+)\//)[1])
+    const body = new ReadableStream({
+      start(controller) {
+        requests.push({
+          studentId, signal: options.signal,
+          event(name, data) {
+            controller.enqueue(new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`))
+          },
+          close() { controller.close() },
+        })
+      },
+    })
+    return Promise.resolve(new Response(body))
+  },
+})
+const pinia = createPinia()
+const store = createTaskStore(pinia)
+store.syncOwner(1)
+store.setCurrentRoute('/teacher/ai-progress')
 const view = runInNewContext(stripTypeScriptTypes(setup) + `
-  ;({ students, selectedId, analyse, analysis, analysisTime, busy, suggestedReminder,
+  ;({ students, selectedId, analyse, stopAnalyse, analysis, analysisTime, busy, suggestedReminder,
      useSuggestion, remind, reminderVisible, remindTarget, reminderForm, sendReminder })
 `, {
-  ref, computed, watch, reactive, nextTick,
-  onMounted: () => {},
-  onBeforeUnmount: handler => { lifecycle.unmount = handler },
-  aiApi: {
-    analyseProgress: studentId => new Promise((resolve, reject) => { requests.push({ studentId, resolve, reject }) }),
-  },
+  ref, computed, watch, reactive, nextTick, usePageCharts: () => () => {}, onMounted() {},
+  useAiTasksStore: () => store,
   progressApi: {
     sendReminder: (studentId, payload) => new Promise(resolve => { sends.push({ studentId, payload, resolve }) }),
   },
@@ -29,70 +53,95 @@ const view = runInNewContext(stripTypeScriptTypes(setup) + `
 })
 view.students.value = [studentA, studentB]
 
-function resolve(index, reminder) {
-  requests[index].resolve({ data: { summary: reminder, suggestions: ['模拟建议'], recommended_reminder: reminder } })
+function start(studentId) {
+  const count = requests.length
+  view.analyse(studentId)
+  assert.equal(requests.length, count + 1)
+  assert.equal(requests[count].studentId, studentId)
+  return requests[count]
 }
 
-const first = view.analyse(101)
-resolve(0, '仅发给学生甲')
-await first
+function finish(request, reminder) {
+  request.event('result', { summary: reminder, suggestions: ['模拟建议'], recommended_reminder: reminder })
+  request.event('done', { status: 'SUCCESS' })
+  request.close()
+}
+
+async function settle() {
+  await new Promise(resolve => setImmediate(resolve))
+  await nextTick()
+}
+
+finish(start(101), '甲的上一次建议')
+await settle()
 assert.ok(view.analysisTime.value)
-assert.equal(view.suggestedReminder.value, '仅发给学生甲')
-view.selectedId.value = 102
-assert.equal(view.analysis.value, undefined)
-assert.equal(view.analysisTime.value, undefined)
+assert.equal(view.suggestedReminder.value, '甲的上一次建议')
+const failed = start(101)
+assert.equal(view.suggestedReminder.value, '', '重跑时上一轮建议不得继续显示')
+assert.equal(view.analysisTime.value, '')
+failed.event('error', { message: '模拟重新分析失败' })
+failed.event('done', { status: 'FAILED' })
+failed.close()
+await settle()
+assert.ok(store.progressTasks[101].error)
+view.useSuggestion()
+assert.equal(view.reminderVisible.value, false, '同一学生重试失败不能继续使用旧建议')
+
+const lateA = start(101)
+const freshB = start(102)
+view.analyse(102)
+assert.equal(requests.at(-1), freshB)
+finish(lateA, '后台保存的甲建议')
+await settle()
 assert.equal(view.suggestedReminder.value, '')
-view.useSuggestion()
-assert.equal(view.reminderVisible.value, false, '切换学生后，即使旧按钮尚未重渲染也不能打开串人弹窗')
-
-const failedB = view.analyse()
-requests[1].reject(new Error('模拟 B 分析失败'))
-await failedB
-view.useSuggestion()
-assert.equal(view.reminderVisible.value, false)
-
-const lateA = view.analyse(101)
-const freshB = view.analyse(102)
-resolve(2, '晚回来的甲文案')
-await lateA
-assert.equal(view.analysis.value, undefined)
-assert.equal(view.busy.value, true, '甲旧请求不能清空乙新请求的加载状态')
-resolve(3, '仅发给学生乙')
-await freshB
+assert.equal(view.busy.value, true, '甲的完成不能影响乙正在加载的界面')
+finish(freshB, '仅发给学生乙')
+await settle()
 assert.equal(view.busy.value, false)
 view.useSuggestion()
 assert.equal(view.remindTarget.value.student_id, 102)
 assert.equal(view.reminderForm.content, '仅发给学生乙')
 
 view.selectedId.value = 101
+assert.equal(view.suggestedReminder.value, '后台保存的甲建议')
 const sending = view.sendReminder()
 await view.sendReminder()
 view.remind(studentA)
 assert.equal(sends.length, 1)
-assert.equal(sends[0].studentId, 102, '弹窗打开后，已确认的草稿与收件人保持绑定')
+assert.equal(sends[0].studentId, 102, '切换选中学生不改变已打开草稿的收件人')
 assert.equal(sends[0].payload.content, '仅发给学生乙')
-assert.equal(view.remindTarget.value.student_id, 102, '发送中不能切换同一弹窗的收件人')
+assert.equal(view.remindTarget.value.student_id, 102)
 sends[0].resolve()
 await sending
 assert.equal(view.reminderVisible.value, false)
 
-const obsoleteA = view.analyse(101)
-view.selectedId.value = 102
-view.selectedId.value = 101
-const freshA = view.analyse()
-resolve(5, '甲的新文案')
-await freshA
-resolve(4, '甲的旧文案')
-await obsoleteA
-assert.equal(view.suggestedReminder.value, '甲的新文案', 'A → B → A 的旧请求也不能覆盖新分析')
+const stopped = start(101)
+view.stopAnalyse()
+assert.equal(stopped.signal.aborted, true)
+const retry = start(101)
+finish(retry, '停止后重试的新建议')
+await settle()
+finish(stopped, '已取消的旧建议')
+await settle()
+assert.equal(view.suggestedReminder.value, '停止后重试的新建议')
 
-const unmounted = view.analyse(102)
-lifecycle.unmount()
-resolve(6, '页面已关闭')
-await unmounted
-assert.equal(view.suggestedReminder.value, '')
-assert.equal(view.busy.value, false)
-console.log('教师 AI 进度分析：切换、失败、乱序、回切、卸载和收件人绑定回归通过')
+store.setCurrentRoute('/teacher/home')
+const interrupted = start(102)
+interrupted.event('snapshot', { rule_risk: 'NORMAL' })
+interrupted.close()
+await settle()
+assert.ok(store.progressTasks[102].error)
+assert.equal(notifications.length, 0, '未收到完整结果时不能通知分析成功')
+finish(start(102), '切页后完成')
+await settle()
+assert.equal(notifications.length, 1, '离开页面后后台任务继续完成')
+const oldOwner = start(101)
+store.syncOwner(2)
+finish(oldOwner, '已退出账号的建议')
+await settle()
+assert.equal(Object.keys(store.progressTasks).length, 0)
+assert.equal(notifications.length, 1)
+console.log('教师 AI 进度分析：真实 Pinia 与流式响应的切换、重试、停止、换账号和提醒收件人回归通过')
 
 const detailSource = readFileSync(new URL('../src/views/teacher/StudentProgress.vue', import.meta.url), 'utf8')
 const detailSetup = detailSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
