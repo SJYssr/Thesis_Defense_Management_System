@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import echarts, { type ECharts } from '@/utils/echarts'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { usePageCharts } from '@/utils/usePageCharts'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { progressApi } from '@/api/business'
 import { materialApi } from '@/api/business'
@@ -52,31 +52,20 @@ const sending = ref(false)
 const stageChartRef = ref<HTMLElement>()
 const distChartRef = ref<HTMLElement>()
 const trendChartRef = ref<HTMLElement>()
-let charts: ECharts[] = []
-function drawCharts() {
-  charts.forEach(chart => chart.dispose()); charts = []
-  if (stageChartRef.value) {
-    const chart = echarts.init(stageChartRef.value); charts.push(chart)
-    chart.setOption({ grid: { left: 38, right: 10, top: 22, bottom: 38 }, tooltip: { trigger: 'axis' },
-      xAxis: { type: 'category', data: summary.value.stages.map((s: any) => s.name), axisLabel: { fontSize: 10 } },
-      yAxis: { type: 'value', minInterval: 1 },
-      series: [{ type: 'bar', barMaxWidth: 24, data: summary.value.stages.map((s: any, i: number) => ({
-        value: s.value, itemStyle: { color: ['#2e97fe', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6'][i], borderRadius: [4, 4, 0, 0] } })) }] })
-  }
-  if (distChartRef.value) {
-    const chart = echarts.init(distChartRef.value); charts.push(chart)
-    chart.setOption({ tooltip: { trigger: 'item' }, series: [{ type: 'pie', radius: ['55%', '78%'],
-      label: { show: false }, data: distribution.value.map(d => ({ name: d.name, value: d.value, itemStyle: { color: d.color } })) }] })
-  }
-  if (trendChartRef.value) {
-    const chart = echarts.init(trendChartRef.value); charts.push(chart)
-    chart.setOption({ grid: { left: 35, right: 10, top: 22, bottom: 38 }, tooltip: { trigger: 'axis' },
-      xAxis: { type: 'category', data: summary.value.trend.map((d: any) => d.date.slice(5)), axisLabel: { fontSize: 10 } },
-      yAxis: { type: 'value', minInterval: 1 },
-      series: [{ type: 'line', smooth: true, data: summary.value.trend.map((d: any) => d.value),
-        itemStyle: { color: '#2e97fe' }, areaStyle: { color: 'rgba(46,151,254,.12)' } }] })
-  }
-}
+const drawCharts = usePageCharts(chartOn => {
+  chartOn(stageChartRef.value)?.setOption({ grid: { left: 38, right: 10, top: 22, bottom: 38 }, tooltip: { trigger: 'axis' },
+    xAxis: { type: 'category', data: summary.value.stages.map((s: any) => s.name), axisLabel: { fontSize: 10 } },
+    yAxis: { type: 'value', minInterval: 1 },
+    series: [{ type: 'bar', barMaxWidth: 24, data: summary.value.stages.map((s: any, i: number) => ({
+      value: s.value, itemStyle: { color: ['#2e97fe', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6'][i], borderRadius: [4, 4, 0, 0] } })) }] })
+  chartOn(distChartRef.value)?.setOption({ tooltip: { trigger: 'item' }, series: [{ type: 'pie', radius: ['55%', '78%'],
+    label: { show: false }, data: distribution.value.map(d => ({ name: d.name, value: d.value, itemStyle: { color: d.color } })) }] })
+  chartOn(trendChartRef.value)?.setOption({ grid: { left: 35, right: 10, top: 22, bottom: 38 }, tooltip: { trigger: 'axis' },
+    xAxis: { type: 'category', data: summary.value.trend.map((d: any) => d.date.slice(5)), axisLabel: { fontSize: 10 } },
+    yAxis: { type: 'value', minInterval: 1 },
+    series: [{ type: 'line', smooth: true, data: summary.value.trend.map((d: any) => d.value),
+      itemStyle: { color: '#2e97fe' }, areaStyle: { color: 'rgba(46,151,254,.12)' } }] })
+})
 function params(extra: Record<string, unknown> = {}) {
   return { page: page.value, page_size: pageSize.value, academic_year: applied.value.year || undefined,
     college_id: applied.value.collegeId, major_id: applied.value.majorId, teacher_id: applied.value.teacherId,
@@ -91,7 +80,8 @@ async function loadSummary() {
   // P7-B: 不传 academic_year 时后端按当前学年(academic_year_for)统计, 不再全学年累计
   const res = await progressApi.adminSummary(query.year || undefined)
   summary.value = res.data
-  await nextTick(); drawCharts()
+  await nextTick()
+  await drawCharts()
 }
 async function search() {
   applied.value = { ...query }
@@ -169,12 +159,15 @@ async function exportCsv() {
     statusLabel(row), row.updated_at].map(csvCell).join(','))
   downloadBlob(new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), '毕业设计进度.csv')
 }
-function resizeCharts() { charts.forEach(chart => chart.resize()) }
-onMounted(async () => { try { const res = await materialApi.adminFilters(); filters.value = res.data
-  query.year = filters.value.years[0] || ''; applied.value = { ...query }
-  await Promise.all([load(), loadSummary()]) } catch { /* 请求层展示错误 */ }
-  window.addEventListener('resize', resizeCharts) })
-onBeforeUnmount(() => { window.removeEventListener('resize', resizeCharts); charts.forEach(chart => chart.dispose()); charts = [] })
+onMounted(async () => {
+  try {
+    const res = await materialApi.adminFilters()
+    filters.value = res.data
+    query.year = filters.value.years[0] || ''
+    applied.value = { ...query }
+    await Promise.all([load(), loadSummary()])
+  } catch { /* 请求层展示错误 */ }
+})
 </script>
 
 <template>

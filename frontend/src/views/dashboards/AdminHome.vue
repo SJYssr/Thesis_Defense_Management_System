@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import echarts, { type ECharts } from '@/utils/echarts'
+import { usePageCharts } from '@/utils/usePageCharts'
 import { STAT_ICONS } from '@/components/statIcons'
 import { dashboardApi } from '@/api/common'
 import { scopeLabel, scopeLabelWithYear } from '@/utils/dashboardScope'
@@ -93,14 +93,7 @@ const statCards = computed(() => [
 const barRef = ref<HTMLElement>()
 const lineRef = ref<HTMLElement>()
 const pieRef = ref<HTMLElement>()
-let charts: ECharts[] = []
-function makeChart(el: HTMLElement | undefined) {
-  if (!el) return null
-  const chart = echarts.init(el)
-  charts.push(chart)
-  return chart
-}
-function renderCharts() {
+const renderCharts = usePageCharts(makeChart => {
   const names = stageDistribution.value.map(item => item.name)
   const values = stageDistribution.value.map(item => item.value)
   makeChart(barRef.value)?.setOption({
@@ -143,8 +136,7 @@ function renderCharts() {
       data: stageDistribution.value.map((item, i) => ({ ...item,
         itemStyle: { color: palette[i % palette.length] } })) }],
   })
-}
-function resizeCharts() { charts.forEach(chart => chart.resize()) }
+})
 
 const ANN_TAG: Record<string, { label: string; color: string; bg: string }> = {
   IMPORTANT: { label: '重要', color: '#f0564d', bg: '#fdecec' },
@@ -165,10 +157,8 @@ const filteredTodos = computed(() => activeChip.value === '全部' ? todos.value
   todos.value.filter(todo => todo.cat === activeChip.value))
 function pickChip(label: string) { activeChip.value = label }
 
-onMounted(async () => {
-  const [home, analytics, distribution, activity] = await Promise.all([
-    dashboardApi.home(), dashboardApi.analytics(), dashboardApi.stats(), dashboardApi.adminActivity(),
-  ])
+async function loadStatistics() {
+  const [analytics, distribution] = await Promise.all([dashboardApi.analytics(), dashboardApi.stats()])
   Object.assign(cards, analytics.data.cards)
   passRates.value = analytics.data.pass_rates
   analyticsMeta.value = (analytics.data || {}) as DashboardScopeMeta
@@ -181,23 +171,29 @@ onMounted(async () => {
   yearTotals.selected_total = statsData.selected_total ?? cards.selected_count
   if (statsData.student_total != null) cards.student_count = statsData.student_total
   if (statsData.selected_total != null) cards.selected_count = statsData.selected_total
+  await nextTick()
+  await renderCharts()
+}
+
+async function loadAnnouncements() {
+  const home = await dashboardApi.home()
   announcements.value = home.data.announcements.map((item: any) => ({
     tag: item.priority || 'NORMAL', title: item.title, date: item.publish_time?.slice(0, 10) || '',
   }))
+}
+
+async function loadActivity() {
+  const activity = await dashboardApi.adminActivity()
   pendingCounts.value = activity.data.counts
   todos.value = activity.data.todos.map((item: Todo) => ({ ...item, dot: dotColors[item.cat] || '#8b5cf6' }))
   submissions.value = activity.data.submissions
-  await nextTick()
-  renderCharts()
-  window.addEventListener('resize', resizeCharts)
+}
+
+onMounted(() => {
   slideTimer = window.setInterval(() => { slideIndex.value = (slideIndex.value + 1) % slides.value.length }, 5000)
+  return Promise.allSettled([loadStatistics(), loadAnnouncements(), loadActivity()])
 })
-onUnmounted(() => {
-  window.removeEventListener('resize', resizeCharts)
-  if (slideTimer) window.clearInterval(slideTimer)
-  charts.forEach(chart => chart.dispose())
-  charts = []
-})
+onUnmounted(() => window.clearInterval(slideTimer))
 </script>
 
 <template>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import echarts, { type ECharts } from '@/utils/echarts'
+import { usePageCharts } from '@/utils/usePageCharts'
 import { useUserStore } from '@/stores/user'
 import { dashboardApi } from '@/api/common'
 import { systemName } from '@/stores/app'
@@ -68,7 +68,6 @@ const taskRows = computed<TaskRow[]>(() => activity.value.tasks[taskTab.value] |
 
 /* ===== 我的学生情况（环形图） ===== */
 const donutRef = ref<HTMLDivElement>()
-let chart: ECharts | null = null
 const STAGE_DATA = computed(() => [
   { name: '选题中', value: activity.value.student_stages.SELECTION || 0, color: '#4a9eff' },
   { name: '开题阶段', value: activity.value.student_stages.OPENING || 0, color: '#34c77b' },
@@ -77,10 +76,8 @@ const STAGE_DATA = computed(() => [
   { name: '已完成', value: activity.value.student_stages.COMPLETED || 0, color: '#c3cad6' },
 ])
 
-function renderDonut() {
-  if (!donutRef.value) return
-  if (!chart) chart = echarts.init(donutRef.value)
-  chart.setOption({
+const renderDonut = usePageCharts(chartOn => {
+  chartOn(donutRef.value)?.setOption({
     series: [
       {
         type: 'pie',
@@ -94,10 +91,7 @@ function renderDonut() {
       },
     ],
   })
-}
-function resizeChart() {
-  chart?.resize()
-}
+})
 
 /* ===== 系统公告 ===== */
 const ANNOUNCEMENTS = computed(() => (home.value.announcements || []).map((a: any) => ({
@@ -112,23 +106,10 @@ const SCHEDULES = computed(() => (activity.value.schedules || []).map((s: any) =
   time: `${s.starts_at.slice(11, 16)} - ${s.ends_at.slice(11, 16)}`, place: s.location,
 })))
 
-onMounted(async () => {
-  try {
-    const [homeResponse, activityResponse] = await Promise.all([dashboardApi.home(), dashboardApi.teacherActivity()])
-    home.value = homeResponse.data
-    activity.value = activityResponse.data
-  } catch {
-    /* 请求层展示错误，页面保留空状态 */
-  } finally {
-    renderDonut()
-  }
-  window.addEventListener('resize', resizeChart)
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', resizeChart)
-  chart?.dispose()
-  chart = null
-})
+onMounted(() => Promise.allSettled([
+  dashboardApi.home().then(response => { home.value = response.data }),
+  dashboardApi.teacherActivity().then(response => { activity.value = response.data }).finally(renderDonut),
+]))
 </script>
 
 <template>
