@@ -319,28 +319,53 @@ function toggleFullscreen() {
 }
 
 /* ---------- 通知中心 ---------- */
-const notifications = ref<any[]>([])
+interface Notice {
+  id: number
+  title: string
+  content: string
+  type: string
+  is_read: number
+  created_at: string | null
+}
+const notifications = ref<Notice[] | null>(null)
+const notificationFailed = ref(false)
+const expandedNotice = ref<number | null>(null)
+const markingIds = new Set<number>()
+let notificationRequest: AbortController | undefined
+let notificationsActive = true
 const unreadCount = ref(0)
 const markingAll = ref(false)
 let timer: number | undefined
 
-async function loadNotifications() {
+async function loadNotifications(replace = false) {
+  if (!notificationsActive || (notificationRequest && !replace)) return
+  notificationRequest?.abort()
+  const controller = new AbortController()
+  notificationRequest = controller
+  notificationFailed.value = false
   try {
-    const res = await notificationApi.list({ page: 1, page_size: 10 })
+    const res = await notificationApi.list({ page: 1, page_size: 10 }, controller.signal)
+    if (controller.signal.aborted) return
     notifications.value = res.data.items
     unreadCount.value = res.data.unread || 0
   } catch {
-    /* 忽略 */
+    if (!controller.signal.aborted) notificationFailed.value = true
+  } finally {
+    if (notificationRequest === controller) notificationRequest = undefined
   }
 }
 
-async function markRead(n: any) {
-  if (n.is_read) return
+async function openNotice(n: Notice) {
+  expandedNotice.value = expandedNotice.value === n.id ? null : n.id
+  if (n.is_read || markingAll.value || markingIds.has(n.id)) return
+  markingIds.add(n.id)
   try {
     await notificationApi.markRead(n.id)
-    await loadNotifications()
+    await loadNotifications(true)
   } catch {
-    /* 已提示 */
+    /* 请求层提示写入失败 */
+  } finally {
+    markingIds.delete(n.id)
   }
 }
 
@@ -349,7 +374,7 @@ async function markAllRead() {
   markingAll.value = true
   try {
     await notificationApi.markAllRead()
-    await loadNotifications()
+    await loadNotifications(true)
   } catch {
     /* 已提示 */
   } finally {
@@ -378,6 +403,8 @@ onUnmounted(() => {
   removeAfter()
   removeError()
   clearPendingRoute()
+  notificationsActive = false
+  notificationRequest?.abort()
   if (timer) window.clearInterval(timer)
 })
 </script>
@@ -523,29 +550,36 @@ onUnmounted(() => {
             trigger="click"
             :width="360"
             popper-style="max-width: calc(100vw - 24px)"
-            @show="loadNotifications"
+            @show="loadNotifications()"
           >
             <template #reference>
-              <el-badge :value="unreadCount" :hidden="!unreadCount" :max="99" class="tb-btn">
-                <el-icon :size="18"><Bell /></el-icon>
-              </el-badge>
+              <button type="button" class="tb-btn notification-button" aria-label="通知中心">
+                <el-badge :value="unreadCount" :hidden="!unreadCount" :max="99">
+                  <el-icon :size="18"><Bell /></el-icon>
+                </el-badge>
+              </button>
             </template>
             <div class="notif-header">
               <span>通知中心</span>
               <el-button link type="primary" size="small" :disabled="!unreadCount" :loading="markingAll" @click="markAllRead">全部已读</el-button>
             </div>
-            <el-empty v-if="!notifications.length" description="暂无通知" :image-size="60" />
-            <div v-else class="notif-list">
-              <div v-for="n in notifications" :key="n.id" class="notif-item" :class="{ unread: !n.is_read }" @click="markRead(n)">
-                <div class="notif-title">
+            <div v-if="notificationFailed" class="notif-status" role="status">
+              通知读取失败。<el-button link type="primary" @click="loadNotifications()">重试</el-button>
+            </div>
+            <el-skeleton v-else-if="!notifications" :rows="2" aria-label="正在读取通知" aria-busy="true" />
+            <el-empty v-else-if="!notifications.length" description="暂无通知" :image-size="60" />
+            <div v-if="notifications?.length" class="notif-list">
+              <button v-for="n in notifications" :key="n.id" type="button" class="notif-item"
+                :class="{ unread: !n.is_read }" :aria-expanded="expandedNotice === n.id" @click="openNotice(n)">
+                <span class="notif-title">
                   <el-tag size="small" :type="n.type === 'REVIEW_RESULT' ? 'success' : n.type === 'REMINDER' ? 'warning' : 'info'">
                     {{ n.type === 'REVIEW_RESULT' ? '审核' : n.type === 'REMINDER' ? '提醒' : '通知' }}
                   </el-tag>
                   {{ n.title }}
-                </div>
-                <div class="notif-content">{{ n.content }}</div>
-                <div class="notif-time">{{ (n.created_at || '').replace('T', ' ').slice(0, 16) }}</div>
-              </div>
+                </span>
+                <span class="notif-content">{{ n.content }}</span>
+                <span class="notif-time">{{ (n.created_at || '').replace('T', ' ').slice(0, 16) }}</span>
+              </button>
             </div>
           </el-popover>
 
@@ -604,7 +638,7 @@ onUnmounted(() => {
 }
 .backdrop-enter-active, .backdrop-leave-active { transition: opacity 180ms; }
 .backdrop-enter-from, .backdrop-leave-to { opacity: 0; }
-.sidebar-toggle { display: inline-flex; padding: 4px; border: 0; background: transparent; }
+.sidebar-toggle, .notification-button { display: inline-flex; padding: 4px; border: 0; background: transparent; }
 .route-loading {
   position: absolute; inset: auto 0 0; height: 2px; overflow: hidden; pointer-events: none;
   background: #e5efff;
@@ -882,11 +916,19 @@ onUnmounted(() => {
 }
 
 .notif-list {
-  max-height: 360px;
+  max-height: min(360px, calc(100dvh - 145px));
   overflow-y: auto;
 }
 
+.notif-status { margin: 8px 0; }
 .notif-item {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  font: inherit;
+  overflow-wrap: anywhere;
   padding: 8px;
   border-radius: 6px;
   cursor: pointer;
@@ -897,10 +939,12 @@ onUnmounted(() => {
 }
 
 .notif-item.unread .notif-title {
+  display: block;
   font-weight: 600;
 }
 
 .notif-title {
+  display: block;
   font-size: 13px;
   margin-bottom: 4px;
 }
@@ -928,7 +972,10 @@ onUnmounted(() => {
   font-size: 11px;
 }
 
+.notif-item[aria-expanded="true"] .notif-content { display: block; white-space: pre-wrap; }
+
 .notif-time {
+  display: block;
   font-size: 11px;
   color: #c0c4cc;
   margin-top: 2px;
