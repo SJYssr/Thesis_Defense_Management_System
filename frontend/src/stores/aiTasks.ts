@@ -83,31 +83,53 @@ async function consumeSseResponse(
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let pendingText = ''
+  let previewTimer: ReturnType<typeof setTimeout> | undefined
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const normalized = buffer.replace(/\r\n/g, '\n')
-    const events = normalized.split('\n\n')
-    buffer = events.pop() || ''
-    for (const evt of events) {
-      const lines = evt.split('\n')
-      let eventType = ''
-      let dataStr = ''
-      for (const line of lines) {
-        if (line.startsWith('event:')) eventType = line.slice(6).trim()
-        else if (line.startsWith('data:')) dataStr += line.slice(5).trim()
+  function flushText() {
+    clearTimeout(previewTimer)
+    previewTimer = undefined
+    if (!pendingText) return
+    onEvent('delta', pendingText)
+    pendingText = ''
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const normalized = buffer.replace(/\r\n/g, '\n')
+      const events = normalized.split('\n\n')
+      buffer = events.pop() || ''
+      for (const evt of events) {
+        const lines = evt.split('\n')
+        let eventType = ''
+        let dataStr = ''
+        for (const line of lines) {
+          if (line.startsWith('event:')) eventType = line.slice(6).trim()
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim()
+        }
+        if (!eventType) continue
+        let data: any
+        try {
+          data = JSON.parse(dataStr)
+        } catch {
+          continue
+        }
+        if (eventType === 'delta') {
+          pendingText += typeof data === 'string' ? data : String(data?.content ?? '')
+          // 合并短时间内的多个网络分片，避免长回答每收到一个词就重新解析整段 Markdown。
+          previewTimer ??= setTimeout(flushText, 50)
+        } else {
+          flushText()
+          onEvent(eventType, data)
+        }
       }
-      if (!eventType) continue
-      let data: any
-      try {
-        data = JSON.parse(dataStr)
-      } catch {
-        continue
-      }
-      onEvent(eventType, data)
     }
+  } finally {
+    flushText()
+    reader.releaseLock()
   }
 }
 
@@ -160,23 +182,22 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
 
   function stopChatStream() {
     chatAbort?.abort()
-    chatAbort = null
   }
 
   function stopPptStream() {
     pptAbort?.abort()
-    pptAbort = null
   }
 
   function stopProgressStream(studentId: number) {
     const ctrl = progressAborts.get(studentId)
     ctrl?.abort()
-    progressAborts.delete(studentId)
   }
 
   function clearAll() {
     stopChatStream()
     stopPptStream()
+    chatAbort = null
+    pptAbort = null
     for (const ctrl of progressAborts.values()) ctrl.abort()
     progressAborts.clear()
 
@@ -238,6 +259,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
           opts.onEvent(target, ev, data)
         })
         target.streaming = false
+        if (chatAbort !== controller || controller.signal.aborted) return
         if (currentRoutePath.value !== opts.routePath) {
           chat.completedUnread = true
           ElNotification({
@@ -299,6 +321,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
           signal: controller.signal,
         })
         await consumeSseResponse(resp, (ev, data) => {
+          if (pptAbort !== controller) return
           if (ev === 'stage' && data && typeof data === 'object') {
             ppt.stageText = String(data.message || '')
           } else if (ev === 'delta') {
@@ -318,6 +341,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
             ppt.error = typeof data === 'string' ? data : String(data?.message ?? 'PPT 大纲生成失败')
           }
         })
+        if (pptAbort !== controller || controller.signal.aborted) return
         if (!ppt.error && currentRoutePath.value !== '/student/ai-ppt') {
           pptCompletedUnread.value = true
           ElNotification({
@@ -328,6 +352,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
           })
         }
       } catch (e: any) {
+        if (pptAbort !== controller) return
         if (e?.name === 'AbortError') {
           ppt.stageText = '已手动停止生成'
           return
@@ -396,6 +421,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
             task.error = typeof data === 'string' ? data : String(data?.message ?? 'AI 进度分析失败')
           }
         })
+        if (progressAborts.get(studentId) !== controller || controller.signal.aborted) return
         if (!task.error && currentRoutePath.value !== '/teacher/ai-progress') {
           progressCompletedUnread[studentId] = true
           ElNotification({

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
@@ -43,6 +43,10 @@ const messages = computed(() => aiTasks.chat.messages)
 const input = ref('')
 const sending = computed(() => aiTasks.chat.sending)
 const listRef = ref<HTMLElement>()
+const conversationRef = ref<HTMLElement>()
+let followingLatest = true
+let lastScrollTop = 0
+let resizeObserver: ResizeObserver | undefined
 /** 多步检索开关: 默认开启, 关闭时请求体 agent=false 走单轮老路径 */
 const agentEnabled = ref(true)
 agentEnabled.value = aiTasks.chat.agentEnabled
@@ -113,6 +117,7 @@ async function send() {
   const q = input.value.trim()
   if (!q || sending.value) return
   input.value = ''
+  followingLatest = true
   const history = aiTasks.chat.messages
     .filter((m) => !m.streaming && m.role)
     .slice(-8)
@@ -122,7 +127,6 @@ async function send() {
   const assistantMsg = emptyAssistant()
   aiTasks.chat.messages.push(assistantMsg)
   const reactiveAssistant = aiTasks.chat.messages[aiTasks.chat.messages.length - 1]
-  scrollToBottom()
 
   const useStudentRoute = isStudent.value
   const studentBody = JSON.stringify({ query: q, history, agent: agentEnabled.value })
@@ -177,12 +181,10 @@ function handleEvent(msg: Message, eventType: string, data: any) {
         observation: typeof data.observation === 'string' ? data.observation : null,
         elapsed_ms: Number(data.elapsed_ms ?? 0),
       })
-      scrollToBottom()
       return
     }
     case 'delta': {
       msg.content += typeof data === 'string' ? data : String(data?.content ?? '')
-      scrollToBottom()
       return
     }
     case 'citations': {
@@ -212,12 +214,19 @@ function handleEvent(msg: Message, eventType: string, data: any) {
   }
 }
 
-function scrollToBottom() {
-  nextTick(() => {
-    if (listRef.value) {
-      listRef.value.scrollTop = listRef.value.scrollHeight
-    }
-  })
+function updateFollowing() {
+  const list = listRef.value
+  if (!list) return
+  if (list.scrollHeight - list.clientHeight - list.scrollTop <= 24) followingLatest = true
+  else if (list.scrollTop < lastScrollTop) followingLatest = false
+  lastScrollTop = list.scrollTop
+}
+
+function followLatest() {
+  const list = listRef.value
+  if (!list || !followingLatest) return
+  list.scrollTop = list.scrollHeight
+  lastScrollTop = list.scrollTop
 }
 
 /** 新路径来源(citations)优先; 没有 citations 时回落到旧路径 meta.sources */
@@ -233,7 +242,14 @@ function verificationVisible(m: Message): boolean {
 }
 
 onMounted(async () => {
-  scrollToBottom()
+  const list = listRef.value
+  const conversation = conversationRef.value
+  if (list && conversation) {
+    resizeObserver = new ResizeObserver(followLatest)
+    resizeObserver.observe(list)
+    resizeObserver.observe(conversation)
+    followLatest()
+  }
   const [healthRes, capRes] = await Promise.allSettled([
     healthApi.ai(),
     aiApi.superAgentCapabilities(),
@@ -248,14 +264,7 @@ onMounted(async () => {
   }
 })
 
-// 监听后台异步流更新，仅在当前页面挂载时自动滚到底部；卸载时不中止流
-watch(
-  () => {
-    const last = aiTasks.chat.messages[aiTasks.chat.messages.length - 1]
-    return `${aiTasks.chat.messages.length}:${last?.content.length ?? 0}:${last?.steps.length ?? 0}`
-  },
-  () => scrollToBottom(),
-)
+onBeforeUnmount(() => resizeObserver?.disconnect())
 
 const suggestions = [
   '我的系统为什么选择 Redis 做向量存储?',
@@ -305,88 +314,90 @@ const suggestions = [
       class="ai-notice"
     />
 
-    <div ref="listRef" class="chat-list">
-      <el-empty v-if="!hasMessages" :description="pageSubtitle" :image-size="90">
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 720px">
-          <el-button
-            v-for="item in quickPrompts"
-            :key="item.label"
-            size="small"
-            @click="input = item.query"
-          >
-            {{ item.label }}
-          </el-button>
-        </div>
-      </el-empty>
+    <div ref="listRef" class="chat-list" @scroll.passive="updateFollowing">
+      <div ref="conversationRef">
+        <el-empty v-if="!hasMessages" :description="pageSubtitle" :image-size="90">
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 720px">
+            <el-button
+              v-for="item in quickPrompts"
+              :key="item.label"
+              size="small"
+              @click="input = item.query"
+            >
+              {{ item.label }}
+            </el-button>
+          </div>
+        </el-empty>
 
-      <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
-        <div class="bubble">
-          <template v-if="m.role === 'user'">{{ m.content }}</template>
-          <template v-else>
-            <div v-if="m.specialistLabel" class="specialist-bar">
-              <el-tag size="small" type="primary" effect="light">{{ m.specialistLabel }}</el-tag>
-            </div>
-            <!-- 思考过程: 只有真的收到 step 事件才渲染, 单轮路径不出现空区块; 默认折叠 -->
-            <el-collapse v-if="m.steps.length" v-model="m.openSteps" class="step-collapse">
-              <el-collapse-item name="steps">
-                <template #title>
-                  <span class="step-title">
-                    <el-icon v-if="m.streaming" class="is-loading"><Loading /></el-icon>
-                    {{ stepTitle(m) }}
-                  </span>
-                </template>
-                <div class="step-list">
-                  <div v-for="step in m.steps" :key="step.index" class="step-row" :class="{ forced: step.kind === 'forced' }">
-                    <el-tag :type="stepKindMeta(step.kind).type" size="small" effect="light">
-                      {{ stepKindMeta(step.kind).label }}
-                    </el-tag>
-                    <span v-if="step.tool" class="step-tool">{{ step.tool }}</span>
-                    <span class="step-thought">{{ stepText(step) }}</span>
-                    <span class="step-meta">{{ stepMetaText(step) }}</span>
-                    <div v-if="observationOf(step)" class="step-observation">{{ observationOf(step) }}</div>
-                  </div>
-                </div>
-              </el-collapse-item>
-            </el-collapse>
-
-            <MarkdownViewer :content="m.content || '...'" />
-            <span v-if="m.streaming" class="cursor">▍</span>
-
-            <!-- 引用来源: 编号 + 类型 + section + 摘要 -->
-            <div v-if="!m.streaming && citationSources(m).length" class="citations">
-              <div class="citations-head">引用来源</div>
-              <div v-for="(s, idx) in citationSources(m)" :key="idx" class="citation-row">
-                <span class="citation-no">[{{ idx + 1 }}]</span>
-                <span class="citation-meta">{{ citationLine(s).meta }}</span>
-                <span class="citation-body">{{ citationLine(s).body }}</span>
+        <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
+          <div class="bubble">
+            <template v-if="m.role === 'user'">{{ m.content }}</template>
+            <template v-else>
+              <div v-if="m.specialistLabel" class="specialist-bar">
+                <el-tag size="small" type="primary" effect="light">{{ m.specialistLabel }}</el-tag>
               </div>
-            </div>
+              <!-- 思考过程: 只有真的收到 step 事件才渲染, 单轮路径不出现空区块; 默认折叠 -->
+              <el-collapse v-if="m.steps.length" v-model="m.openSteps" class="step-collapse">
+                <el-collapse-item name="steps">
+                  <template #title>
+                    <span class="step-title">
+                      <el-icon v-if="m.streaming" class="is-loading"><Loading /></el-icon>
+                      {{ stepTitle(m) }}
+                    </span>
+                  </template>
+                  <div class="step-list">
+                    <div v-for="step in m.steps" :key="step.index" class="step-row" :class="{ forced: step.kind === 'forced' }">
+                      <el-tag :type="stepKindMeta(step.kind).type" size="small" effect="light">
+                        {{ stepKindMeta(step.kind).label }}
+                      </el-tag>
+                      <span v-if="step.tool" class="step-tool">{{ step.tool }}</span>
+                      <span class="step-thought">{{ stepText(step) }}</span>
+                      <span class="step-meta">{{ stepMetaText(step) }}</span>
+                      <div v-if="observationOf(step)" class="step-observation">{{ observationOf(step) }}</div>
+                    </div>
+                  </div>
+                </el-collapse-item>
+              </el-collapse>
 
-            <!-- citations.checked=false 表示核验未执行: 不显示"重写/移除"提示, 但也不许静默 -->
-            <div v-if="!m.streaming && m.citations && !m.citations.checked" class="unverified-hint">
-              引用未核验: 本次回答未执行引用一致性校验
-            </div>
+              <MarkdownViewer :content="m.content || '...'" />
+              <span v-if="m.streaming" class="cursor">▍</span>
 
-            <!-- 核验提示: checked=false(未核验)时不显示 -->
-            <el-alert
-              v-if="!m.streaming && verificationVisible(m) && m.citations?.regenerated"
-              type="success"
-              :closable="false"
-              show-icon
-              class="verify-alert"
-              title="回答已按引用核验重写"
-            />
-            <el-alert
-              v-if="!m.streaming && verificationVisible(m) && m.citations && m.citations.invalid.length"
-              type="warning"
-              :closable="false"
-              show-icon
-              class="verify-alert"
-              :title="`已移除无法核验的引用 [${m.citations.invalid.join(', ')}]`"
-            />
+              <!-- 引用来源: 编号 + 类型 + section + 摘要 -->
+              <div v-if="!m.streaming && citationSources(m).length" class="citations">
+                <div class="citations-head">引用来源</div>
+                <div v-for="(s, idx) in citationSources(m)" :key="idx" class="citation-row">
+                  <span class="citation-no">[{{ idx + 1 }}]</span>
+                  <span class="citation-meta">{{ citationLine(s).meta }}</span>
+                  <span class="citation-body">{{ citationLine(s).body }}</span>
+                </div>
+              </div>
 
-            <div v-if="!m.streaming && m.degraded" class="degraded-hint">降级作答: 未经过多步检索</div>
-          </template>
+              <!-- citations.checked=false 表示核验未执行: 不显示"重写/移除"提示, 但也不许静默 -->
+              <div v-if="!m.streaming && m.citations && !m.citations.checked" class="unverified-hint">
+                引用未核验: 本次回答未执行引用一致性校验
+              </div>
+
+              <!-- 核验提示: checked=false(未核验)时不显示 -->
+              <el-alert
+                v-if="!m.streaming && verificationVisible(m) && m.citations?.regenerated"
+                type="success"
+                :closable="false"
+                show-icon
+                class="verify-alert"
+                title="回答已按引用核验重写"
+              />
+              <el-alert
+                v-if="!m.streaming && verificationVisible(m) && m.citations && m.citations.invalid.length"
+                type="warning"
+                :closable="false"
+                show-icon
+                class="verify-alert"
+                :title="`已移除无法核验的引用 [${m.citations.invalid.join(', ')}]`"
+              />
+
+              <div v-if="!m.streaming && m.degraded" class="degraded-hint">降级作答: 未经过多步检索</div>
+            </template>
+          </div>
         </div>
       </div>
     </div>
@@ -456,6 +467,7 @@ const suggestions = [
 .chat-list {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 8px 4px;
 }
 
