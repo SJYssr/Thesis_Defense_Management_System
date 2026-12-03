@@ -129,8 +129,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, nextTick, computed, reactive, ref } from 'vue'
-import echarts, { type ECharts } from '@/utils/echarts'
+import { onMounted, nextTick, computed, reactive, ref } from 'vue'
+import { usePageCharts } from '@/utils/usePageCharts'
 import { STAT_ICONS } from '@/components/statIcons'
 import { dashboardApi } from '@/api/common'
 import { scopeLabel, scopeLabelWithYear } from '@/utils/dashboardScope'
@@ -209,14 +209,7 @@ const passChartRef = ref<HTMLElement>()
 const typeChartRef = ref<HTMLElement>()
 const monthChartRef = ref<HTMLElement>()
 const defenseChartRef = ref<HTMLElement>()
-let charts: ECharts[] = []
-function chartOn(el: HTMLElement | undefined) {
-  if (!el) return null
-  const chart = echarts.init(el)
-  charts.push(chart)
-  return chart
-}
-function initCharts() {
+const initCharts = usePageCharts(chartOn => {
   chartOn(collegeChartRef.value)?.setOption({
     grid: { left: 46, right: 12, top: 30, bottom: 45 }, tooltip: { trigger: 'axis' },
     xAxis: { type: 'category', data: stats.colleges.map(c => c.name), axisLabel: { interval: 0, rotate: 20, fontSize: 10 } },
@@ -255,21 +248,14 @@ function initCharts() {
     series: [{ type: 'pie', radius: ['56%', '80%'], label: { show: false },
       data: stats.defense_results.map((d, i) => ({ ...d, itemStyle: { color: palette[i % palette.length] } })) }],
   })
-}
-function resizeCharts() { charts.forEach(chart => chart.resize()) }
+})
 onMounted(async () => {
   const [response, distribution] = await Promise.all([dashboardApi.analytics(), dashboardApi.stats()])
   Object.assign(stats, response.data)
   analyticsMeta.value = (response.data || {}) as DashboardScopeMeta
   passCounts.value = (distribution.data as DashboardStats)?.pass_counts ?? []
   await nextTick()
-  initCharts()
-  window.addEventListener('resize', resizeCharts)
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', resizeCharts)
-  charts.forEach(chart => chart.dispose())
-  charts = []
+  await initCharts()
 })
 </script>
 

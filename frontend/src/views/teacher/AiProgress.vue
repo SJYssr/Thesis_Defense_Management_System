@@ -199,8 +199,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import echarts, { type ECharts } from '@/utils/echarts'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { usePageCharts } from '@/utils/usePageCharts'
 import { ElMessage } from 'element-plus'
 import { Loading, MagicStick, Promotion } from '@element-plus/icons-vue'
 import { progressApi } from '@/api/business'
@@ -267,17 +267,10 @@ function riskClass(risk: string) {
 const stageBarRef = ref<HTMLElement>()
 const stagePieRef = ref<HTMLElement>()
 const riskPieRef = ref<HTMLElement>()
-let charts: ECharts[] = []
-let resizeHandler: (() => void) | undefined
-
-function renderCharts() {
-  charts.forEach(c => c.dispose())
-  charts = []
-  const init = (el: HTMLElement | undefined) => { if (el) charts.push(echarts.init(el)) }
-  init(stageBarRef.value)
-  init(stagePieRef.value)
-  init(riskPieRef.value)
-  const [bar, stagePie, riskPie] = charts
+const renderCharts = usePageCharts(chartOn => {
+  const bar = chartOn(stageBarRef.value)
+  const stagePie = chartOn(stagePieRef.value)
+  const riskPie = chartOn(riskPieRef.value)
 
   const stageNames = students.value.length
     ? [...new Set(students.value.map(s => STAGE_CN[s.current_stage]).filter(Boolean))]
@@ -310,9 +303,7 @@ function renderCharts() {
       label: { show: false } }],
   })
 
-  resizeHandler = () => charts.forEach(c => c.resize())
-  window.addEventListener('resize', resizeHandler)
-}
+})
 
 /* ---------- 数据加载 ---------- */
 async function load() {
@@ -323,7 +314,7 @@ async function load() {
   counts.warning = students.value.filter(s => s.risk_level === 'WARNING').length
   counts.high = students.value.filter(s => s.risk_level === 'HIGH').length
   await nextTick()
-  renderCharts()
+  await renderCharts()
 }
 
 /* ---------- AI 分析（跨页面/跨学生异步持久化，切页不取消） ---------- */
@@ -395,11 +386,6 @@ async function sendReminder() {
 }
 
 onMounted(load)
-onBeforeUnmount(() => {
-  // 切换页面不取消后台流式分析，仅清理当前页图表实例
-  if (resizeHandler) window.removeEventListener('resize', resizeHandler)
-  charts.forEach(c => c.dispose())
-})
 </script>
 
 <style scoped>
