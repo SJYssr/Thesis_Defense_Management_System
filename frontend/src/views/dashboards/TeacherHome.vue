@@ -25,11 +25,11 @@ const teacherName = computed(() => `${userStore.user?.real_name || ''}老师`)
 const home = usePageSection(async () => (await dashboardApi.home()).data)
 const activity = usePageSection(async () => (await dashboardApi.teacherActivity()).data)
 const statCards = computed(() => [
-  { key: 'topics', label: '我的题目', value: home.data?.cards.topic_count, icon: 'doc', tileBg: '#d7e9fd', iconColor: '#1878fd', sub: '已发布', detail: activity.data?.published_topics ?? '—' },
-  { key: 'students', label: '指导学生', value: home.data?.cards.student_count, icon: 'users', tileBg: '#ddf6e7', iconColor: '#34c77b', sub: '进行中', detail: activity.data?.task_counts.doing ?? '—' },
-  { key: 'pending', label: '待审核任务', value: activity.data?.task_counts.pending, icon: 'clipboard', tileBg: '#feefdc', iconColor: '#f59e0b', sub: '选题、材料待审核' },
-  { key: 'done', label: '已完成审核', value: activity.data?.task_counts.done, icon: 'check', tileBg: '#ece7fc', iconColor: '#8b5cf6', sub: '本人审核记录' },
-  { key: 'notice', label: '近期公告', value: home.data?.announcements.length, icon: 'bell', tileBg: '#fde3e3', iconColor: '#e83a3a', sub: '未读通知', detail: home.data?.unread ?? '—' },
+  { key: 'topics', label: '我的题目', value: home.data?.cards.topic_count, icon: 'doc', tileBg: '#eff6ff', iconColor: '#2563eb', sub: '已发布', detail: activity.data?.published_topics ?? '—' },
+  { key: 'students', label: '指导学生', value: home.data?.cards.student_count, icon: 'users', tileBg: '#ecfdf5', iconColor: '#059669', sub: '进行中', detail: activity.data?.task_counts.doing ?? '—' },
+  { key: 'pending', label: '待审核任务', value: activity.data?.task_counts.pending, icon: 'clipboard', tileBg: '#fffbeb', iconColor: '#d97706', sub: '选题、材料待审核' },
+  { key: 'done', label: '已完成审核', value: activity.data?.task_counts.done, icon: 'check', tileBg: '#f5f3ff', iconColor: '#6366f1', sub: '本人审核记录' },
+  { key: 'notice', label: '近期公告', value: home.data?.announcements.length, icon: 'bell', tileBg: '#fff1f2', iconColor: '#e11d48', sub: '未读通知', detail: home.data?.unread ?? '—' },
 ])
 const CARD_PATH: Record<string, string> = {
   topics: '/teacher/topics',
@@ -124,43 +124,19 @@ watch(() => activity.status, status => {
 
 <template>
   <div class="teacher-home">
-    <!-- ===== 欢迎横幅 ===== -->
+    <!-- ===== 顶部欢迎工作台 ===== -->
     <div class="banner">
+      <div class="banner-glow" aria-hidden="true" />
       <div class="banner-text">
-        <h1>{{ greeting }}，{{ teacherName }}!</h1>
-        <p>欢迎使用{{ systemName }}，祝您工作顺利！</p>
+        <div class="banner-eyebrow">{{ systemName }} · 导师工作台</div>
+        <h1>{{ greeting }}，{{ teacherName }}</h1>
+        <p>实时掌握指导学生毕设进度、待审核任务与答辩评阅日程。</p>
       </div>
-      <!-- 提示板插画 -->
-      <svg class="banner-illus" viewBox="0 0 420 130" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
-        <!-- 绿叶 -->
-        <g fill="#7fd6a4">
-          <ellipse cx="30" cy="112" rx="10" ry="22" transform="rotate(-28 30 112)" />
-          <ellipse cx="52" cy="118" rx="8" ry="18" transform="rotate(14 52 118)" />
-          <ellipse cx="398" cy="112" rx="10" ry="22" transform="rotate(24 398 112)" />
-        </g>
-        <g fill="#a9e3c4">
-          <ellipse cx="42" cy="104" rx="8" ry="18" transform="rotate(-8 42 104)" />
-          <ellipse cx="408" cy="100" rx="8" ry="18" transform="rotate(-16 408 100)" />
-        </g>
-        <!-- 白板 -->
-        <rect x="120" y="18" width="180" height="86" rx="8" fill="#ffffff" stroke="#cfe3fb" stroke-width="3" />
-        <rect x="200" y="104" width="20" height="14" fill="#9db9dd" />
-        <rect x="176" y="118" width="68" height="6" rx="3" fill="#b9d2ef" />
-        <!-- 白板内容：学士帽 + 文本行 -->
-        <path d="M172 40 210 30l38 10-38 10-38-10z" fill="#1878fd" />
-        <path d="M186 46v9c0 4 8 7 24 7s24-3 24-7v-9l-24 8-24-8z" fill="#4a9eff" />
-        <rect x="134" y="74" width="88" height="7" rx="3.5" fill="#d7e7fb" />
-        <rect x="134" y="88" width="60" height="7" rx="3.5" fill="#e4effc" />
-        <!-- 老师 -->
-        <circle cx="332" cy="42" r="13" fill="#f0c8a0" />
-        <path d="M318 38c0-9 7-14 14-14s14 5 14 14l-4-3c-3 2-8 3-10 3-3 0-6-1-8-3l-6 3z" fill="#3a4a5f" />
-        <path d="M310 96c2-22 12-32 22-32s20 10 22 32l-8 22h-28l-8-22z" fill="#2f6fd6" />
-        <path d="M322 66c4 6 16 6 20 0l4 30h-28l4-30z" fill="#ffffff" opacity=".92" />
-        <path d="M306 74c-6 6-8 14-6 22l8-4c-2-6 0-12 4-16l-6-2zM358 74c6 6 8 14 6 22l-8-4c2-6 0-12-4-16l6-2z" fill="#2f6fd6" />
-        <!-- 指向白板的手臂 -->
-        <path d="M312 68C296 62 280 56 268 54l-2 8c12 3 26 8 40 14l6-8z" fill="#2f6fd6" />
-        <circle cx="266" cy="56" r="5" fill="#f0c8a0" />
-      </svg>
+      <div class="banner-actions">
+        <el-button type="primary" @click="router.push('/teacher/ai-assistant')">Super-Agent 助手</el-button>
+        <el-button class="banner-ghost" @click="router.push('/teacher/ai-progress')">AI 进度分析</el-button>
+        <el-button class="banner-ghost" @click="router.push('/teacher/review-workbench')">评阅与答辩</el-button>
+      </div>
     </div>
 
     <!-- ===== 统计卡（5 张） ===== -->
@@ -311,33 +287,60 @@ watch(() => activity.status, status => {
 /* ===== 欢迎横幅 ===== */
 .banner {
   position: relative;
-  border-radius: 12px;
-  background: linear-gradient(96deg, #dcecfe 0%, #cfe6fd 55%, #c4ddfc 100%);
-  min-height: 120px;
-  padding: 26px 36px;
+  border-radius: 16px;
+  background: #0b1220;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  min-height: 112px;
+  padding: 24px 30px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
   overflow: hidden;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
+  box-shadow: 0 10px 28px -14px rgba(15, 23, 42, 0.35);
 }
-.banner-text { min-width: 0; width: 65%; overflow-wrap: anywhere; }
+.banner-glow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(480px circle at 88% 20%, rgba(37, 99, 235, 0.32), transparent 60%);
+  pointer-events: none;
+}
+.banner-text { position: relative; z-index: 1; min-width: 0; }
+.banner-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: #60a5fa;
+  margin-bottom: 6px;
+}
 .banner-text h1 {
-  font-size: 27px;
+  margin: 0;
+  font-size: 24px;
   font-weight: 700;
-  color: #17293f;
-  letter-spacing: 1px;
+  letter-spacing: -0.02em;
+  color: #ffffff;
 }
 .banner-text p {
-  margin-top: 10px;
-  font-size: 15px;
-  color: #5a6f8a;
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  color: #94a3b8;
 }
-.banner-illus {
-  position: absolute;
-  right: 26px;
-  bottom: 0;
-  height: 118px;
-  width: min(30%, 400px);
+.banner-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.banner-ghost {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border-color: rgba(148, 163, 184, 0.28) !important;
+  color: #f8fafc !important;
+}
+.banner-ghost:hover {
+  background: rgba(255, 255, 255, 0.16) !important;
 }
 
 /* ===== 统计卡（5 张） ===== */
@@ -345,30 +348,31 @@ watch(() => activity.status, status => {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 14px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 .stat-card {
-  font: inherit; text-align: left; border: 0;
+  font: inherit; text-align: left;
   background: #fff;
-  border-radius: 10px;
+  border: 1px solid #e6ebf2;
+  border-radius: 14px;
   padding: 16px 18px;
   display: flex;
   align-items: center;
   gap: 14px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
-  min-height: 104px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  min-height: 100px;
   cursor: pointer;
 }
 .stat-icon {
-  width: 54px;
-  height: 54px;
-  border-radius: 14px;
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
-.stat-icon svg { width: 28px; height: 28px; }
+.stat-icon svg { width: 22px; height: 22px; }
 .stat-info { flex: 1; min-width: 0; }
 .stat-info > span { display: block; }
 .stat-label {
@@ -408,9 +412,10 @@ watch(() => activity.status, status => {
 .card {
   min-width: 0;
   background: #fff;
-  border-radius: 10px;
-  padding: 14px 18px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  border: 1px solid #e6ebf2;
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 12px -4px rgba(15, 23, 42, 0.04);
 }
 .card-head {
   display: flex;

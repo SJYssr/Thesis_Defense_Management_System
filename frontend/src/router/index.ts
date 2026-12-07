@@ -42,7 +42,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'teacher/review-workbench', component: () => import('@/views/teacher/ReviewWorkbench.vue'), meta: { roles: ['TEACHER'], title: '毕业设计 / 评阅与答辩' } },
       // ===== 管理员 =====
       { path: 'admin/home', component: () => import('@/views/dashboards/AdminHome.vue'), meta: { roles: ['ADMIN'] } },
-      { path: 'admin/statistics', component: () => import('@/views/admin/AdminStatistics.vue'), meta: { roles: ['ADMIN'], pageBg: '#eff8fe' } },
+      { path: 'admin/statistics', component: () => import('@/views/admin/AdminStatistics.vue'), meta: { roles: ['ADMIN'] } },
       { path: 'admin/topics', component: () => import('@/views/admin/AdminTopics.vue'), meta: { roles: ['ADMIN'], title: '毕业设计管理 / 题目信息' } },
       { path: 'admin/selections', component: () => import('@/views/teacher/SelectionReview.vue'), meta: { roles: ['ADMIN'], reviewer: 'admin', title: '毕业设计管理 / 选题审核' } },
       { path: 'admin/opening', component: () => import('@/views/teacher/StageReview.vue'), meta: { roles: ['ADMIN'], reviewer: 'admin', stage: 'opening', title: '毕业设计管理 / 开题报告管理' } },
