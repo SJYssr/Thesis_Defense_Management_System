@@ -570,8 +570,8 @@ onMounted(() => { load(); loadCounts() })
   font-weight: 600;
   color: #1f2d3d;
 }
-.horn-icon { width: 18px; height: 18px; color: #1878fd; }
-.doc-icon { width: 17px; height: 17px; color: #1878fd; }
+.horn-icon { width: 18px; height: 18px; color: #1b5e4a; }
+.doc-icon { width: 17px; height: 17px; color: #1b5e4a; }
 .list-actions { display: flex; gap: 8px; }
 .ghost-btn { border: 1px solid #dcdfe6; color: #2c3e5d; }
 
@@ -600,12 +600,12 @@ onMounted(() => { load(); loadCounts() })
   font-size: 11px;
   line-height: 18px;
 }
-.s-published { color: #27ae60; background: #e4f7ec; }
-.s-draft { color: #e67e22; background: #fdf1e3; }
-.s-offline { color: #8a97ad; background: #eef1f5; }
-.p-normal { color: #5a6b80; background: #eef2f8; }
-.p-important { color: #1878fd; background: #e3effe; }
-.p-urgent { color: #ef4444; background: #fee7ed; }
+.s-published { color: #1b5e4a; background: #edf5f1; }
+.s-draft { color: #925b0a; background: #fdf6e7; }
+.s-offline { color: #71717a; background: #f3f3ef; }
+.p-normal { color: #52525b; background: #f3f3ef; }
+.p-important { color: #925b0a; background: #fdf6e7; }
+.p-urgent { color: #9f2831; background: #fceef0; }
 
 /* 分页 */
 .pagination-bar {
