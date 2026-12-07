@@ -58,17 +58,21 @@
           </div>
 
           <el-table v-loading="loading" :data="items" class="prog-table" empty-text="暂无指导学生进度数据">
-            <el-table-column prop="index" label="序号" width="48" align="center" />
-            <el-table-column label="学生姓名" width="90" align="center">
-              <template #default="{ row }"><span class="stu-name">{{ row.student_name || '—' }}</span></template>
+            <el-table-column prop="index" label="序号" width="44" align="center" />
+            <el-table-column label="学生" width="102">
+              <template #default="{ row }">
+                <div class="stu-cell">
+                  <span class="stu-name">{{ row.student_name || '—' }}</span>
+                  <span class="stu-no">{{ row.student_no || '—' }}</span>
+                </div>
+              </template>
             </el-table-column>
-            <el-table-column prop="student_no" label="学号" width="96" align="center" />
-            <el-table-column prop="topic_title" label="题目名称" min-width="170" show-overflow-tooltip>
+            <el-table-column prop="topic_title" label="题目名称" min-width="165">
               <template #default="{ row }">
                 <span class="topic-title">{{ row.topic_title || '暂未选题' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="7 阶段流程全景" min-width="290">
+            <el-table-column label="7 阶段流程全景" min-width="268">
               <template #default="{ row }">
                 <div v-if="row.lifecycle_steps?.length" class="matrix-trail">
                   <el-tooltip
@@ -83,32 +87,32 @@
                 <span v-else class="topic-title">{{ row.current_stage_cn || '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="当前卡点" min-width="130" show-overflow-tooltip>
+            <el-table-column label="当前卡点" min-width="108">
               <template #default="{ row }">
                 <span v-if="row.blockers?.length" class="blocker-text">{{ row.blockers[0] }}</span>
                 <span v-else class="blocker-ok">已达成</span>
               </template>
             </el-table-column>
-            <el-table-column label="总体进度" width="140" align="center">
+            <el-table-column label="总体进度" width="104" align="center">
               <template #default="{ row }">
                 <div class="bar-cell">
                   <el-progress
-                    :percentage="row.progress_percent || 0" :stroke-width="8" :show-text="false"
+                    :percentage="row.progress_percent || 0" :stroke-width="7" :show-text="false"
                     :color="barColor(row.risk_level)"
                   />
                   <span class="bar-num">{{ row.progress_percent || 0 }}%</span>
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="进度状态" width="92" align="center">
+            <el-table-column label="进度状态" width="84" align="center">
               <template #default="{ row }">
-                <span class="status-tag" :class="riskClass(row.risk_level)">{{ riskCn(row.risk_level) }}</span>
+                <div class="status-cell">
+                  <span class="status-tag" :class="riskClass(row.risk_level)">{{ riskCn(row.risk_level) }}</span>
+                  <span v-if="row.updated_at" class="cell-subdate">{{ fmtDate(row.updated_at).slice(5) }}</span>
+                </div>
               </template>
             </el-table-column>
-            <el-table-column label="最后更新时间" width="118" align="center">
-              <template #default="{ row }">{{ fmtDate(row.updated_at) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="104" align="center" fixed="right">
+            <el-table-column label="操作" width="84" align="center">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click="openDetail(row)">查看</el-button>
                 <el-button link type="warning" size="small" @click="remind(row)">提醒</el-button>
@@ -483,17 +487,22 @@ onMounted(refresh)
 .lg-high { background: #ef4444; }
 
 .prog-table :deep(thead th) {
-  background: #f0f6ff;
-  color: #3b4a5f;
+  background: #fafaf8;
+  color: #52525b;
   font-weight: 600;
   font-size: 12px;
-  padding: 7px 0;
+  padding: 8px 0;
 }
-.prog-table :deep(td) { font-size: 12px; color: #3b4a5f; padding: 8px 0; }
-.prog-table :deep(.cell) { white-space: nowrap; padding: 0 6px; }
+.prog-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
+.prog-table :deep(td) { font-size: 12px; color: #3f3f46; padding: 9px 0; }
+.prog-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .prog-table :deep(.el-button + .el-button) { margin-left: 6px; }
-.stu-name { color: #1f2d3d; font-weight: 600; }
-.topic-title { color: #1f2d3d; font-weight: 500; }
+.stu-cell { display: flex; flex-direction: column; gap: 1px; }
+.stu-name { color: #18181b; font-weight: 600; }
+.stu-no { font-size: 11px; color: #71717a; font-variant-numeric: tabular-nums; }
+.topic-title { color: #18181b; font-weight: 500; word-break: break-word; }
+.status-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.cell-subdate { font-size: 10.5px; color: #a1a1aa; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 进度节点 */
 .dot-trail { display: flex; align-items: center; }
@@ -603,12 +612,12 @@ onMounted(refresh)
 .matrix-trail {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
+  gap: 3px;
+  flex-wrap: wrap;
 }
 .mx-cell {
-  padding: 2px 6px;
-  border-radius: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
   font-size: 11px;
   line-height: 17px;
   white-space: nowrap;

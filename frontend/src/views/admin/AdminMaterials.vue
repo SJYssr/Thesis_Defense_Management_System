@@ -163,15 +163,22 @@ onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStat
     <div class="table-card">
       <div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button @click="exportCsv">导出数据</el-button><el-button @click="batchApprove">批量审核</el-button></div></div>
       <el-table v-loading="loading" :data="rows" class="mat-table" @selection-change="(value: MaterialRow[]) => selected = value" empty-text="暂无符合条件的材料记录">
-        <el-table-column type="selection" width="42" /><el-table-column type="index" label="序号" width="55" :index="(i: number) => (page - 1) * pageSize + i + 1" />
-        <el-table-column prop="student_name" label="学生姓名" min-width="90" /><el-table-column prop="student_no" label="学号" min-width="105" />
-        <el-table-column prop="college_name" label="学院" min-width="110" /><el-table-column prop="major_name" label="专业" min-width="130" />
-        <el-table-column label="材料类型" min-width="95"><template #default="{ row }">{{ row.files.map((f: MaterialFile) => f.material_type_cn).join('、') || '未上传' }}</template></el-table-column>
-        <el-table-column label="文件名称" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ row.files.map((f: MaterialFile) => f.original_name).join('、') || '—' }}</template></el-table-column>
-        <el-table-column label="提交时间" min-width="140"><template #default="{ row }">{{ row.submitted_at?.replace('T', ' ').slice(0, 16) || '—' }}</template></el-table-column>
-        <el-table-column label="审核状态" min-width="100"><template #default="{ row }"><span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending' : (row.status === 'DRAFT' || row.status === 'NOT_SUBMITTED') ? 's-missing' : 's-failed'">{{ row.status_cn }}</span></template></el-table-column>
-        <el-table-column prop="review_comment" label="评审意见" min-width="130" show-overflow-tooltip />
-        <el-table-column label="操作" width="150" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="detail = row; detailVisible = true">查看</el-button><el-button v-if="row.status === 'SUBMITTED'" link type="primary" @click="openReview(row)">审核</el-button></template></el-table-column>
+        <el-table-column type="selection" width="38" />
+        <el-table-column type="index" label="序号" width="44" align="center" :index="(i: number) => (page - 1) * pageSize + i + 1" />
+        <el-table-column label="学生" min-width="102">
+          <template #default="{ row }"><div class="cell-stack"><strong>{{ row.student_name }}</strong><small>{{ row.student_no }}</small></div></template>
+        </el-table-column>
+        <el-table-column label="学院 / 专业" min-width="130">
+          <template #default="{ row }"><div class="cell-stack"><span>{{ row.major_name || '—' }}</span><small>{{ row.college_name || '—' }}</small></div></template>
+        </el-table-column>
+        <el-table-column label="材料类型" width="90"><template #default="{ row }">{{ row.files.map((f: MaterialFile) => f.material_type_cn).join('、') || '未上传' }}</template></el-table-column>
+        <el-table-column label="文件名称" min-width="175"><template #default="{ row }"><span class="wrap-text">{{ row.files.map((f: MaterialFile) => f.original_name).join('、') || '—' }}</span></template></el-table-column>
+        <el-table-column label="提交时间" width="102" align="center"><template #default="{ row }"><div class="cell-stack center"><span>{{ row.submitted_at?.slice(0, 10) || '—' }}</span><small>{{ row.submitted_at?.replace('T', ' ').slice(11, 16) || '' }}</small></div></template></el-table-column>
+        <el-table-column label="审核状态" width="84" align="center"><template #default="{ row }"><span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending' : (row.status === 'DRAFT' || row.status === 'NOT_SUBMITTED') ? 's-missing' : 's-failed'">{{ row.status_cn }}</span></template></el-table-column>
+        <el-table-column prop="review_comment" label="评审意见" min-width="110">
+          <template #default="{ row }"><span class="wrap-text">{{ row.review_comment || '—' }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="86" align="center"><template #default="{ row }"><el-button link type="primary" size="small" @click="detail = row; detailVisible = true">查看</el-button><el-button v-if="row.status === 'SUBMITTED'" link type="primary" size="small" @click="openReview(row)">审核</el-button></template></el-table-column>
       </el-table>
       <div class="material-mobile-list">
         <div v-if="!rows.length" class="mobile-empty">暂无符合条件的材料记录</div>
@@ -213,8 +220,14 @@ onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStat
 .tab { border:0; background:transparent; white-space:nowrap; cursor:pointer; color:#5a6b80; padding:8px 2px 10px; }
 .tab.active { color:#1878fd; border-bottom:2px solid #1878fd; font-weight:600; }
 .tab-actions { display:flex; gap:8px; }
-.mat-table :deep(thead th) { background:#f0f6ff; color:#2c3e5d; font-size:12px; }
+.mat-table :deep(thead th) { background:#fafaf8; color:#52525b; font-size:12px; }
+.mat-table :deep(thead th .cell) { white-space:nowrap; padding:0 6px; }
 .mat-table :deep(td) { font-size:12px; }
+.mat-table :deep(td .cell) { white-space:normal; line-height:1.45; padding:0 6px; }
+.cell-stack { display:flex; flex-direction:column; gap:1px; }
+.cell-stack.center { align-items:center; }
+.cell-stack small { font-size:11px; color:#71717a; font-variant-numeric:tabular-nums; }
+.wrap-text { word-break:break-word; }
 .status-tag { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; white-space:nowrap; }
 .s-pending { color:#e67e22; background:#fdf1e3; }.s-passed { color:#27ae60; background:#e4f7ec; }.s-failed { color:#e74c3c; background:#fdeaea; }.s-missing { color:#8b5cf6; background:#ede9fe; }
 .pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; padding-top:12px; color:#8a97a8; font-size:12px; flex-wrap:wrap; }

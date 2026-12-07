@@ -59,35 +59,39 @@
           </div>
 
           <el-table v-loading="loading" :data="pagedRows" class="topic-table" empty-text="暂无符合条件的题目" @selection-change="onSelectionChange">
-            <el-table-column type="selection" width="40" />
-            <el-table-column prop="index" label="序号" width="48" align="center" />
-            <el-table-column prop="title" label="题目名称" min-width="220" show-overflow-tooltip>
+            <el-table-column type="selection" width="38" />
+            <el-table-column prop="index" label="序号" width="44" align="center" />
+            <el-table-column prop="title" label="题目名称" min-width="220">
               <template #default="{ row }">
                 <span class="topic-title">{{ row.title }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="topic_type" label="题目方向" width="120" align="center">
+            <el-table-column prop="topic_type" label="题目方向" width="96" align="center">
               <template #default="{ row }">
                 <span v-if="row.topic_type" class="type-tag" :class="row.typeClass">{{ row.topic_type }}</span>
                 <span v-else class="muted">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="选题人数" width="88" align="center">
+            <el-table-column label="选题人数" width="76" align="center">
               <template #default="{ row }">{{ row.approved_count }}/{{ row.max_students }}</template>
             </el-table-column>
-            <el-table-column label="待审申请" width="84" align="center">
+            <el-table-column label="待审申请" width="72" align="center">
               <template #default="{ row }">
                 <el-badge v-if="row.pending_count" :value="row.pending_count" type="warning" />
                 <span v-else class="muted">0</span>
               </template>
             </el-table-column>
-            <el-table-column label="发布状态" width="90" align="center">
+            <el-table-column label="发布状态" width="80" align="center">
               <template #default="{ row }">
                 <span class="status-tag" :class="row.statusClass">{{ row.statusCn }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="createdAt" label="创建时间" width="150" align="center" sortable sort-by="createdAt" />
-            <el-table-column label="操作" width="150" align="center" fixed="right">
+            <el-table-column prop="createdAt" label="创建时间" width="110" align="center" sortable sort-by="createdAt">
+              <template #default="{ row }">
+                <span class="date-cell" :title="row.createdAt">{{ (row.createdAt || '').slice(0, 10) || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="134" align="center">
               <template #default="{ row }">
                 <el-button v-if="row.status !== 'CLOSED'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
                 <el-button link type="primary" size="small" @click="viewDetail(row)">详情</el-button>
@@ -474,16 +478,18 @@ onMounted(refresh)
 .table-toolbar { display: flex; align-items: center; margin-bottom: 10px; }
 .toolbar-left { display: flex; gap: 8px; flex-wrap: wrap; }
 .topic-table :deep(thead th) {
-  background: #f0f6ff;
-  color: #3b4a5f;
+  background: #fafaf8;
+  color: #52525b;
   font-weight: 600;
   font-size: 12px;
-  padding: 7px 0;
+  padding: 8px 0;
 }
-.topic-table :deep(td) { font-size: 12px; color: #3b4a5f; padding: 5px 0; }
-.topic-table :deep(.cell) { white-space: nowrap; padding: 0 6px; }
+.topic-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
+.topic-table :deep(td) { font-size: 12.5px; color: #3f3f46; padding: 8px 0; }
+.topic-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .topic-table :deep(.el-button + .el-button) { margin-left: 6px; }
-.topic-title { color: #1f2d3d; font-weight: 500; }
+.topic-title { color: #18181b; font-weight: 500; word-break: break-word; }
+.date-cell { font-size: 12px; color: #71717a; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .muted { color: #c2cbd8; }
 .more-drop { margin-left: 6px; vertical-align: middle; }
 

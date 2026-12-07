@@ -146,24 +146,26 @@ onMounted(async () => {
 
       <el-empty v-if="!packages.length && !loading" description="暂无归档成果" />
       <el-table v-else v-loading="loading" :data="packages" class="mat-table">
-        <el-table-column prop="student_no" label="学号" width="90" />
-        <el-table-column prop="student_name" label="学生" width="80" />
-        <el-table-column prop="topic_title" label="课题" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="academic_year" label="学年" width="95" />
-        <el-table-column prop="major" label="专业" width="110" show-overflow-tooltip />
-        <el-table-column prop="teacher_name" label="导师" width="80" />
-        <el-table-column label="答辩成绩" width="90">
+        <el-table-column label="学生" width="102">
+          <template #default="{ row }"><div><strong>{{ row.student_name }}</strong><div style="font-size:11px;color:#71717a">{{ row.student_no }}</div></div></template>
+        </el-table-column>
+        <el-table-column prop="topic_title" label="课题" min-width="190" />
+        <el-table-column label="学年 / 专业" min-width="126">
+          <template #default="{ row }"><div>{{ row.major || '—' }}<div style="font-size:11px;color:#71717a">{{ row.academic_year || '—' }}</div></div></template>
+        </el-table-column>
+        <el-table-column prop="teacher_name" label="导师" width="76" />
+        <el-table-column label="答辩成绩" width="84" align="center">
           <template #default="{ row }">{{ row.result_score != null ? `${row.result_score} 分` : '—' }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="90">
+        <el-table-column label="状态" width="84" align="center">
           <template #default="{ row }"><el-tag size="small" :type="(STATUS_TYPE[row.status] as any)">{{ row.status_cn }}</el-tag></template>
         </el-table-column>
-        <el-table-column label="公开范围" width="110">
+        <el-table-column label="公开范围" width="94" align="center">
           <template #default="{ row }">
             <el-tag size="small" :type="row.visibility === 'PRIVATE' ? 'info' : 'warning'">{{ row.visibility_cn }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="160">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openDetail(row)">文件</el-button>
             <el-button v-if="row.status === 'PENDING'" size="small" text type="success" @click="approvePackage(row)">确认归档</el-button>

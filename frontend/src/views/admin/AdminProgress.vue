@@ -189,13 +189,24 @@ onMounted(async () => {
     <div class="table-card"><div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button :loading="scanning" @click="runOverdueScan">逾期扫描</el-button><el-button @click="exportCsv">导出数据</el-button><el-button @click="openRemind(selected.map(row => row.student_id))">批量提醒</el-button></div></div>
       <p class="scope-note">{{ query.year || '当前学年' }} · 已建立流程 {{ summary.process_total }} 条，未开始 {{ summary.not_started }} 人。未开始的学生尚无流程记录。</p>
       <el-table v-loading="loading" :data="rows" class="pg-table" empty-text="暂无符合条件的流程记录" @selection-change="(value: ProgressRow[]) => selected = value">
-        <el-table-column type="selection" width="42" /><el-table-column type="index" label="序号" width="55" :index="(i: number) => (page - 1) * pageSize + i + 1" />
-        <el-table-column prop="student_name" label="学生姓名" min-width="90" /><el-table-column prop="student_no" label="学号" min-width="105" /><el-table-column prop="college_name" label="学院" min-width="105" /><el-table-column prop="major_name" label="专业" min-width="125" />
-        <el-table-column prop="topic_title" label="题目名称" min-width="175" show-overflow-tooltip /><el-table-column prop="teacher_name" label="指导教师" min-width="90" /><el-table-column prop="current_stage_cn" label="当前阶段" min-width="100" />
-        <el-table-column label="进度" width="130"><template #default="{ row }"><el-progress :percentage="row.progress_percent || 0" :stroke-width="8" /></template></el-table-column>
-        <el-table-column label="进度状态" min-width="100"><template #default="{ row }"><span class="status-tag" :class="statusClass(row)">{{ statusLabel(row) }}</span></template></el-table-column>
-        <el-table-column label="更新时间" min-width="140"><template #default="{ row }">{{ row.updated_at?.replace('T', ' ').slice(0, 16) || '—' }}</template></el-table-column>
-        <el-table-column label="操作" width="125" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="detail = row; detailVisible = true">查看</el-button><el-button link type="primary" @click="openRemind([row.student_id])">提醒</el-button></template></el-table-column>
+        <el-table-column type="selection" width="38" />
+        <el-table-column type="index" label="序号" width="44" align="center" :index="(i: number) => (page - 1) * pageSize + i + 1" />
+        <el-table-column label="学生" min-width="102">
+          <template #default="{ row }"><div class="cell-stack"><strong>{{ row.student_name }}</strong><small>{{ row.student_no }}</small></div></template>
+        </el-table-column>
+        <el-table-column label="学院 / 专业" min-width="136">
+          <template #default="{ row }"><div class="cell-stack"><span>{{ row.major_name || '—' }}</span><small>{{ row.college_name || '—' }}</small></div></template>
+        </el-table-column>
+        <el-table-column prop="topic_title" label="题目名称" min-width="176">
+          <template #default="{ row }"><span class="wrap-text">{{ row.topic_title || '暂未选题' }}</span></template>
+        </el-table-column>
+        <el-table-column prop="teacher_name" label="指导教师" width="76" align="center" />
+        <el-table-column prop="current_stage_cn" label="当前阶段" width="84" align="center" />
+        <el-table-column label="进度" width="102" align="center"><template #default="{ row }"><el-progress :percentage="row.progress_percent || 0" :stroke-width="7" /></template></el-table-column>
+        <el-table-column label="状态" width="88" align="center">
+          <template #default="{ row }"><div class="cell-stack center"><span class="status-tag" :class="statusClass(row)">{{ statusLabel(row) }}</span><small>{{ row.updated_at?.slice(5, 10) || '' }}</small></div></template>
+        </el-table-column>
+        <el-table-column label="操作" width="86" align="center"><template #default="{ row }"><el-button link type="primary" size="small" @click="detail = row; detailVisible = true">查看</el-button><el-button link type="primary" size="small" @click="openRemind([row.student_id])">提醒</el-button></template></el-table-column>
       </el-table>
       <div class="progress-mobile-list"><div v-if="!rows.length" class="mobile-empty">暂无符合条件的流程记录</div><article v-for="row in rows" :key="row.student_id" class="progress-mobile-item"><div class="mobile-top"><el-checkbox :model-value="selected.some(item => item.student_id === row.student_id)" @change="(checked: string | number | boolean) => selectMobile(row, Boolean(checked))" /><strong>{{ row.student_name }} <small>{{ row.student_no }}</small></strong><span class="status-tag" :class="statusClass(row)">{{ statusLabel(row) }}</span></div><p>{{ row.topic_title || '尚未确定题目' }}</p><div class="mobile-meta">{{ row.current_stage_cn }} · {{ row.progress_percent }}% · {{ row.teacher_name || '待分配导师' }}</div><div class="mobile-actions"><el-button link type="primary" @click="detail = row; detailVisible = true">查看</el-button><el-button link type="primary" @click="openRemind([row.student_id])">提醒</el-button></div></article></div>
       <div class="pagination-bar"><span>共 {{ total }} 条流程记录</span><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[10, 20, 50]" layout="sizes, prev, pager, next" /></div>
@@ -212,7 +223,14 @@ onMounted(async () => {
 .chart-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-bottom:12px; }.chart-card { padding:16px; min-width:0; }.chart-card h3 { margin:0 0 8px; font-size:15px; }.chart-box { width:100%; height:220px; }
 .donut-wrap { display:flex; align-items:center; gap:12px; }.donut-box { width:55%; position:relative; min-width:0; }.donut-center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none; }.donut-center strong { font-size:26px; }.donut-center small { color:#8a97ad; }.donut-legend { flex:1; }.legend-row { display:flex; align-items:center; gap:6px; font-size:12px; padding:4px 0; }.legend-row i { width:8px; height:8px; border-radius:50%; }.legend-row span { flex:1; }.legend-row b { font-weight:600; }
 .filter-card { padding:18px; margin-bottom:12px; }.filter-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }.filter-grid label { display:grid; gap:7px; min-width:0; font-size:13px; color:#3b4a5f; }.filter-grid :deep(.el-select),.filter-grid :deep(.el-input) { width:100%; }.filter-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
-.table-card { padding:14px; min-width:0; }.tab-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; border-bottom:1px solid #ebeef5; }.tabs { display:flex; gap:18px; overflow-x:auto; }.tab { border:0; background:transparent; white-space:nowrap; cursor:pointer; color:#5a6b80; padding:8px 2px 10px; }.tab.active { color:#1878fd; border-bottom:2px solid #1878fd; font-weight:600; }.tab-actions { display:flex; gap:8px; }.scope-note { color:#8a97ad; font-size:12px; }.pg-table :deep(thead th) { background:#f0f6ff; color:#2c3e5d; font-size:12px; }.pg-table :deep(td) { font-size:12px; }
+.table-card { padding:14px; min-width:0; }.tab-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; border-bottom:1px solid #ebeef5; }.tabs { display:flex; gap:18px; overflow-x:auto; }.tab { border:0; background:transparent; white-space:nowrap; cursor:pointer; color:#5a6b80; padding:8px 2px 10px; }.tab.active { color:#1878fd; border-bottom:2px solid #1878fd; font-weight:600; }.tab-actions { display:flex; gap:8px; }.scope-note { color:#8a97ad; font-size:12px; }.pg-table :deep(thead th) { background:#fafaf8; color:#52525b; font-size:12px; }
+.pg-table :deep(thead th .cell) { white-space:nowrap; padding:0 6px; }
+.pg-table :deep(td) { font-size:12px; }
+.pg-table :deep(td .cell) { white-space:normal; line-height:1.45; padding:0 6px; }
+.cell-stack { display:flex; flex-direction:column; gap:1px; }
+.cell-stack.center { align-items:center; }
+.cell-stack small { font-size:11px; color:#71717a; font-variant-numeric:tabular-nums; }
+.wrap-text { word-break:break-word; }
 .status-tag { display:inline-block; padding:2px 8px; border-radius:10px; white-space:nowrap; font-size:11px; }.s-normal { color:#178b69; background:#e4f7ec; }.s-pending { color:#e67e22; background:#fdf1e3; }.s-failed { color:#e74c3c; background:#fdeaea; }.s-done { color:#8b5cf6; background:#ede9fe; }
 .pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; padding-top:12px; font-size:12px; color:#8a97ad; }.progress-mobile-list { display:none; }.remind-content { margin-top:12px; }
 @media (max-width:1200px) { .stat-cards { grid-template-columns:repeat(2,minmax(0,1fr)); }.chart-grid { grid-template-columns:1fr; }.filter-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }

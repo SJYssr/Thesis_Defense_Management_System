@@ -67,6 +67,10 @@ const bindingSaving = ref(false)
 const masterSaving = ref(false)
 /** 行级动作(刷新模型/启停/删除)共用一个 loading, 避免整页转圈 */
 const busyProviderId = ref<number | null>(null)
+const expandedProviderModels = ref<Record<number, boolean>>({})
+function toggleProviderModels(id: number): void {
+  expandedProviderModels.value[id] = !expandedProviderModels.value[id]
+}
 
 /** AI 功能总开关: 与后端 ai_defense_enabled 同源, 只经 PUT /admin/ai/bindings 写 */
 const aiEnabled = ref(true)
@@ -531,9 +535,21 @@ onMounted(async () => {
             <div class="provider-url">{{ row.base_url }}</div>
             <div class="provider-meta">
               <span>模型 {{ row.models.length }} 个</span>
-              <span v-if="row.models.length" class="provider-models">{{ truncate(row.models.join(', '), 60) }}</span>
               <span>密钥 {{ row.has_key ? (row.key_hint || '已保存') : '未配置' }}</span>
               <span v-if="row.last_probe_at">最近探测 {{ row.last_probe_at }}</span>
+            </div>
+            <div v-if="row.models.length" class="provider-model-chips">
+              <span
+                v-for="m in (expandedProviderModels[row.id] ? row.models : row.models.slice(0, 5))"
+                :key="m"
+                class="model-chip"
+              >{{ m }}</span>
+              <button
+                v-if="row.models.length > 5"
+                type="button"
+                class="model-more-btn"
+                @click="toggleProviderModels(row.id)"
+              >{{ expandedProviderModels[row.id] ? '收起' : `展开其余 ${row.models.length - 5} 个模型` }}</button>
             </div>
             <div v-if="row.last_detail" class="provider-detail">{{ truncate(row.last_detail, 140) }}</div>
           </div>
@@ -744,8 +760,28 @@ onMounted(async () => {
 .provider-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .provider-name { font-size: 14px; color: #2c3e50; font-weight: 500; }
 .provider-url { margin-top: 6px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: #5b6577; word-break: break-all; }
-.provider-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; font-size: 12px; color: #9aa2b0; }
-.provider-models { color: #b0b7c3; }
+.provider-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; font-size: 12px; color: #71717a; }
+.provider-model-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.model-chip {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: #3f3f46;
+  background: #f3f3ef;
+  border: 1px solid #e6e6e1;
+  border-radius: 5px;
+  padding: 2px 7px;
+  word-break: break-all;
+}
+.model-more-btn {
+  border: 0;
+  background: transparent;
+  color: #1b5e4a;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.model-more-btn:hover { text-decoration: underline; }
 .provider-detail { margin-top: 4px; font-size: 12px; color: #8a93a5; word-break: break-word; }
 .provider-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
 .binding-list { display: flex; flex-direction: column; gap: 10px; }

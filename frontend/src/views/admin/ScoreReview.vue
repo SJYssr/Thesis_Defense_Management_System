@@ -189,21 +189,22 @@ onMounted(async () => {
         <div class="result-main">
           <el-empty v-if="!rows.length" description="该场次暂无汇总记录" :image-size="70" />
           <el-table v-else :data="rows" class="mat-table">
-            <el-table-column prop="student_no" label="学号" width="90" />
-            <el-table-column prop="student_name" label="学生" width="80" />
-            <el-table-column prop="topic_title" label="课题" min-width="160" show-overflow-tooltip />
-            <el-table-column prop="seat_status_cn" label="席位" width="80" />
-            <el-table-column label="评分进度" width="90">
+            <el-table-column label="学生" width="100">
+              <template #default="{ row }"><div><strong>{{ row.student_name }}</strong><div style="font-size:11px;color:#71717a">{{ row.student_no }}</div></div></template>
+            </el-table-column>
+            <el-table-column prop="topic_title" label="课题" min-width="170" />
+            <el-table-column prop="seat_status_cn" label="席位" width="72" />
+            <el-table-column label="评分" width="70" align="center">
               <template #default="{ row }">{{ row.score_count }} 份</template>
             </el-table-column>
-            <el-table-column label="结论状态" width="100">
+            <el-table-column label="结论状态" width="88" align="center">
               <template #default="{ row }">
                 <el-tag v-if="row.result" size="small" :type="(RESULT_TYPE[row.result.status] as any)">{{ row.result.status_cn }}</el-tag>
                 <span v-else class="muted">未生成</span>
               </template>
             </el-table-column>
-            <el-table-column prop="result.score" label="成绩" width="70" />
-            <el-table-column label="操作" width="300" fixed="right">
+            <el-table-column prop="result.score" label="成绩" width="64" align="center" />
+            <el-table-column label="操作" min-width="180">
               <template #default="{ row }">
                 <el-button size="small" text type="primary" :disabled="!row.result && !row.score_count" @click="doPreview(row)">{{ row.result ? '复算预览' : '生成汇总' }}</el-button>
                 <el-button v-if="row.result && ['PENDING', 'WITHDRAWN'].includes(row.result.status)" size="small" text type="warning" @click="calculate(row)">复算结论</el-button>

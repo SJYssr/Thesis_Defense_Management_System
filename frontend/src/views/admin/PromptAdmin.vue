@@ -128,27 +128,27 @@ onMounted(load)
           <div class="scene-code">{{ row.code }}</div>
         </template>
       </el-table-column>
-      <el-table-column prop="description" label="说明" min-width="220" show-overflow-tooltip />
-      <el-table-column label="来源" width="90">
+      <el-table-column prop="description" label="说明" min-width="220" />
+      <el-table-column label="来源" width="80">
         <template #default="{ row }">
           <el-tag :type="row.source === 'DB' ? 'primary' : 'info'" size="small" effect="plain">
             {{ row.source === 'DB' ? '自定义' : '内置' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="自定义生效" width="110">
+      <el-table-column label="自定义生效" width="96" align="center">
         <template #default="{ row }">
           <el-switch :model-value="row.enabled" :disabled="!row.customized"
             @change="(v: any) => toggleStatus(row, !!v)" />
         </template>
       </el-table-column>
-      <el-table-column label="版本" width="70" align="center">
+      <el-table-column label="版本" width="60" align="center">
         <template #default="{ row }">{{ row.customized ? `v${row.version}` : '-' }}</template>
       </el-table-column>
-      <el-table-column label="更新时间" min-width="150">
+      <el-table-column label="更新时间" width="128">
         <template #default="{ row }">{{ row.customized ? fmtTime(row.updated_at) : '-' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="156">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="primary" @click="openHistory(row)">历史</el-button>

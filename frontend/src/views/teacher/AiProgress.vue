@@ -153,7 +153,7 @@
         <el-table-column prop="index" label="序号" width="56" align="center" />
         <el-table-column prop="student_name" label="学生姓名" width="96" align="center" />
         <el-table-column prop="student_no" label="学号" width="104" align="center" />
-        <el-table-column prop="topic_title" label="题目名称" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="topic_title" label="题目名称" min-width="200" />
         <el-table-column prop="current_stage_cn" label="当前阶段" width="96" align="center" />
         <el-table-column label="进度" width="150" align="center">
           <template #default="{ row }">
@@ -569,7 +569,8 @@ onMounted(load)
   border-bottom: 1px solid #e6e6e1;
 }
 .risk-table :deep(td) { font-size: 12.5px; color: #3f3f46; padding: 7px 0; }
-.risk-table :deep(.cell) { white-space: nowrap; padding: 0 6px; }
+.risk-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
+.risk-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .risk-table :deep(.el-button + .el-button) { margin-left: 6px; }
 .bar-cell { display: flex; align-items: center; gap: 8px; }
 .bar-cell :deep(.el-progress) { flex: 1; }

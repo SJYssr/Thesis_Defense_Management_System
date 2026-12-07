@@ -438,7 +438,7 @@ const blockers = computed<string[]>(() => progress.data?.blockers || [])
 
 .ann-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   padding: 11px 6px;
@@ -459,15 +459,16 @@ const blockers = computed<string[]>(() => progress.data?.blockers || [])
 .ann-title {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  word-break: break-word;
   color: #27272a;
 }
 
 .ann-date {
   flex-shrink: 0;
+  margin-top: 2px;
   font-size: 12px;
+  white-space: nowrap;
   color: #a1a1aa;
 }
 

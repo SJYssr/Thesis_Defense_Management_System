@@ -349,8 +349,8 @@ h4 { font-size: 13.5px; font-weight: 600; color: #18181b; margin: 20px 0 10px; }
   padding: 9px 12px;
   font-size: 12.5px;
 }
-.r-date { color: #a1a1aa; flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.r-text { color: #3f3f46; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r-date { color: #a1a1aa; flex-shrink: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.r-text { color: #3f3f46; line-height: 1.55; word-break: break-word; }
 .reminder-empty { color: #a1a1aa; font-size: 12.5px; margin: 0; }
 .load-error { color: #71717a; font-size: 13.5px; }
 

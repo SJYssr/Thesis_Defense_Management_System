@@ -77,7 +77,7 @@ onMounted(load)
       </el-table-column>
       <el-table-column prop="module" label="模块" min-width="100" />
       <el-table-column prop="action" label="操作" min-width="160" />
-      <el-table-column prop="detail" label="详情" min-width="280" show-overflow-tooltip />
+      <el-table-column prop="detail" label="详情" min-width="280" />
       <el-table-column label="结果" width="90">
         <template #default="{ row }"><el-tag size="small" :type="row.result === 'FAIL' ? 'danger' : 'success'">{{ row.result === 'FAIL' ? '失败' : '成功' }}</el-tag></template>
       </el-table-column>
