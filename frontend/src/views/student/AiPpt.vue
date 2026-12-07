@@ -132,38 +132,40 @@ async function downloadPptx() {
 </template>
 
 <style scoped>
-.stream-banner { margin-bottom: 16px; border: 1px solid #bfdbfe; background: #f8fbff; }
+.stream-banner { margin-bottom: 16px; border: 1px solid #cfe3d9; background: #f6faf8; }
 .stream-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.stream-status { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; color: #1d4ed8; font-size: 13px; }
-.stream-status small { color: #64748b; font-weight: 400; }
+.stream-status { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; color: #1b5e4a; font-size: 13px; }
+.stream-status small { color: #71717a; font-weight: 400; }
 .stream-preview {
   margin: 12px 0 0;
   padding: 12px;
   max-height: 200px;
   overflow-y: auto;
-  background: #0f172a;
-  color: #e2e8f0;
-  border-radius: 6px;
+  background: #fafaf8;
+  border: 1px solid #e6e6e1;
+  color: #27272a;
+  border-radius: 7px;
   font-family: ui-monospace, Menlo, monospace;
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
 }
-.ppt-layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 22px; }
-.ppt-layout > .page-card { min-height: 650px; }
-.ppt-nav { display: block; width: 100%; padding: 13px; text-align: left; border: 1px solid #eef0f5; background: #f8f9fc; border-radius: 5px; margin-bottom: 10px; color: #586478; font-size: 12px; cursor: pointer; }
-.ppt-nav.active { color: #1878fd; background: #edf4ff; border-color: #81b8ff; }
-.ppt-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.ppt-layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; }
+.ppt-layout > .page-card { min-height: 620px; }
+.ppt-nav { display: block; width: 100%; padding: 11px 13px; text-align: left; border: 1px solid #e6e6e1; background: #fafaf8; border-radius: 7px; margin-bottom: 8px; color: #3f3f46; font-size: 12.5px; cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease; }
+.ppt-nav:hover { border-color: #d4d4cd; color: #18181b; }
+.ppt-nav.active { color: #1b5e4a; background: #edf5f1; border-color: #cfe3d9; font-weight: 600; }
+.ppt-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .ppt-title-row { display: flex; align-items: center; gap: 12px; }
-.ppt-content h2 { font-size: 21px; margin: 0 0 18px; }
-.ppt-content h4 { margin: 26px 0 14px; font-size: 14px; }
-.ppt-content > p { font-size: 13px; color: #9aa2af; }
-.ppt-hints { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
-.ppt-hints > div { background: #edf4ff; padding: 18px; border-radius: 6px; }
-.ppt-hints > div + div { background: #f1edff; }
-.ppt-hints strong { color: #488cef; font-size: 13px; }
-.ppt-hints p { color: #8a96a8; font-size: 12px; line-height: 1.8; }
+.ppt-content h2 { font-size: 20px; font-weight: 600; color: #18181b; margin: 0 0 18px; }
+.ppt-content h4 { margin: 24px 0 12px; font-size: 13.5px; color: #18181b; }
+.ppt-content > p { font-size: 13.5px; color: #52525b; }
+.ppt-hints { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; }
+.ppt-hints > div { background: #fafaf8; border: 1px solid #e6e6e1; padding: 16px; border-radius: 8px; }
+.ppt-hints > div + div { background: #f6faf8; border-color: #dbe9e2; }
+.ppt-hints strong { color: #1b5e4a; font-size: 13px; }
+.ppt-hints p { color: #52525b; font-size: 12.5px; line-height: 1.75; margin: 6px 0 0; }
 .ppt-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
 @media (max-width: 800px) { .ppt-layout { grid-template-columns: 1fr; } .ppt-layout > .page-card { min-height: 0; } .ppt-hints { grid-template-columns: 1fr; } }
 </style>

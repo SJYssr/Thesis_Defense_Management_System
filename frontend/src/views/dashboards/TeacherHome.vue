@@ -25,11 +25,11 @@ const teacherName = computed(() => `${userStore.user?.real_name || ''}老师`)
 const home = usePageSection(async () => (await dashboardApi.home()).data)
 const activity = usePageSection(async () => (await dashboardApi.teacherActivity()).data)
 const statCards = computed(() => [
-  { key: 'topics', label: '我的题目', value: home.data?.cards.topic_count, icon: 'doc', tileBg: '#eff6ff', iconColor: '#2563eb', sub: '已发布', detail: activity.data?.published_topics ?? '—' },
-  { key: 'students', label: '指导学生', value: home.data?.cards.student_count, icon: 'users', tileBg: '#ecfdf5', iconColor: '#059669', sub: '进行中', detail: activity.data?.task_counts.doing ?? '—' },
-  { key: 'pending', label: '待审核任务', value: activity.data?.task_counts.pending, icon: 'clipboard', tileBg: '#fffbeb', iconColor: '#d97706', sub: '选题、材料待审核' },
-  { key: 'done', label: '已完成审核', value: activity.data?.task_counts.done, icon: 'check', tileBg: '#f5f3ff', iconColor: '#6366f1', sub: '本人审核记录' },
-  { key: 'notice', label: '近期公告', value: home.data?.announcements.length, icon: 'bell', tileBg: '#fff1f2', iconColor: '#e11d48', sub: '未读通知', detail: home.data?.unread ?? '—' },
+  { key: 'topics', label: '我的题目', value: home.data?.cards.topic_count, icon: 'doc', tileBg: '#edf5f1', iconColor: '#1b5e4a', sub: '已发布', detail: activity.data?.published_topics ?? '—' },
+  { key: 'students', label: '指导学生', value: home.data?.cards.student_count, icon: 'users', tileBg: '#f3f3ef', iconColor: '#3f3f46', sub: '进行中', detail: activity.data?.task_counts.doing ?? '—' },
+  { key: 'pending', label: '待审核任务', value: activity.data?.task_counts.pending, icon: 'clipboard', tileBg: '#fdf6e7', iconColor: '#925b0a', sub: '选题、材料待审核' },
+  { key: 'done', label: '已完成审核', value: activity.data?.task_counts.done, icon: 'check', tileBg: '#eef2f4', iconColor: '#3b5e73', sub: '本人审核记录' },
+  { key: 'notice', label: '近期公告', value: home.data?.announcements.length, icon: 'bell', tileBg: '#fceef0', iconColor: '#9f2831', sub: '未读通知', detail: home.data?.unread ?? '—' },
 ])
 const CARD_PATH: Record<string, string> = {
   topics: '/teacher/topics',
@@ -80,11 +80,11 @@ const taskRows = computed<TaskRow[]>(() => activity.data?.tasks[taskTab.value] |
 /* ===== 我的学生情况（环形图） ===== */
 const donutRef = ref<HTMLDivElement>()
 const STAGE_DATA = computed(() => [
-  { name: '选题中', value: activity.data?.student_stages.SELECTION || 0, color: '#4a9eff' },
-  { name: '开题阶段', value: activity.data?.student_stages.OPENING || 0, color: '#34c77b' },
-  { name: '中期阶段', value: activity.data?.student_stages.MIDTERM || 0, color: '#f5a623' },
-  { name: '终期及材料', value: (activity.data?.student_stages.FINAL || 0) + (activity.data?.student_stages.MATERIAL || 0), color: '#b18cf5' },
-  { name: '已完成', value: activity.data?.student_stages.COMPLETED || 0, color: '#c3cad6' },
+  { name: '选题中', value: activity.data?.student_stages.SELECTION || 0, color: '#4a6b82' },
+  { name: '开题阶段', value: activity.data?.student_stages.OPENING || 0, color: '#1b5e4a' },
+  { name: '中期阶段', value: activity.data?.student_stages.MIDTERM || 0, color: '#c08a34' },
+  { name: '终期及材料', value: (activity.data?.student_stages.FINAL || 0) + (activity.data?.student_stages.MATERIAL || 0), color: '#71717a' },
+  { name: '已完成', value: activity.data?.student_stages.COMPLETED || 0, color: '#d4d4cd' },
 ])
 
 const renderDonut = usePageCharts(chartOn => {
@@ -124,20 +124,18 @@ watch(() => activity.status, status => {
 
 <template>
   <div class="teacher-home">
-    <!-- ===== 顶部欢迎工作台 ===== -->
-    <div class="banner">
-      <div class="banner-glow" aria-hidden="true" />
-      <div class="banner-text">
-        <div class="banner-eyebrow">{{ systemName }} · 导师工作台</div>
+    <!-- ===== 顶部简洁文档式页眉 ===== -->
+    <header class="editorial-head">
+      <div>
         <h1>{{ greeting }}，{{ teacherName }}</h1>
-        <p>实时掌握指导学生毕设进度、待审核任务与答辩评阅日程。</p>
+        <p>{{ systemName }} · 实时掌握指导学生毕设进度、待审核任务与答辩评阅日程。</p>
       </div>
-      <div class="banner-actions">
-        <el-button type="primary" @click="router.push('/teacher/ai-assistant')">Super-Agent 助手</el-button>
-        <el-button class="banner-ghost" @click="router.push('/teacher/ai-progress')">AI 进度分析</el-button>
-        <el-button class="banner-ghost" @click="router.push('/teacher/review-workbench')">评阅与答辩</el-button>
+      <div class="head-actions">
+        <el-button type="primary" @click="router.push('/teacher/ai-assistant')">智能指导助手</el-button>
+        <el-button @click="router.push('/teacher/ai-progress')">进度分析</el-button>
+        <el-button @click="router.push('/teacher/review-workbench')">评阅与答辩</el-button>
       </div>
-    </div>
+    </header>
 
     <!-- ===== 统计卡（5 张） ===== -->
     <div class="stat-cards">
@@ -283,124 +281,100 @@ watch(() => activity.status, status => {
 
 <style scoped>
 .teacher-home { container-type: inline-size; }
-.home-empty { padding: 24px 12px; color: #8a97ad; text-align: center; font-size: 13px; }
-/* ===== 欢迎横幅 ===== */
-.banner {
-  position: relative;
-  border-radius: 16px;
-  background: #0b1220;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  min-height: 112px;
-  padding: 24px 30px;
+.home-empty { padding: 24px 12px; color: #71717a; text-align: center; font-size: 13px; }
+
+/* ===== 顶部文档式页眉 ===== */
+.editorial-head {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
   flex-wrap: wrap;
-  overflow: hidden;
-  margin-bottom: 16px;
-  box-shadow: 0 10px 28px -14px rgba(15, 23, 42, 0.35);
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #e6e6e1;
 }
-.banner-glow {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(480px circle at 88% 20%, rgba(37, 99, 235, 0.32), transparent 60%);
-  pointer-events: none;
-}
-.banner-text { position: relative; z-index: 1; min-width: 0; }
-.banner-eyebrow {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  color: #60a5fa;
-  margin-bottom: 6px;
-}
-.banner-text h1 {
+.editorial-head h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 22px;
+  font-weight: 600;
   letter-spacing: -0.02em;
-  color: #ffffff;
+  color: #18181b;
 }
-.banner-text p {
-  margin: 6px 0 0;
+.editorial-head p {
+  margin: 5px 0 0;
   font-size: 13.5px;
-  color: #94a3b8;
+  color: #71717a;
 }
-.banner-actions {
-  position: relative;
-  z-index: 1;
+.head-actions {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-}
-.banner-ghost {
-  background: rgba(255, 255, 255, 0.08) !important;
-  border-color: rgba(148, 163, 184, 0.28) !important;
-  color: #f8fafc !important;
-}
-.banner-ghost:hover {
-  background: rgba(255, 255, 255, 0.16) !important;
 }
 
 /* ===== 统计卡（5 张） ===== */
 .stat-cards {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  gap: 14px;
+  gap: 12px;
   margin-bottom: 16px;
 }
 .stat-card {
-  font: inherit; text-align: left;
-  background: #fff;
-  border: 1px solid #e6ebf2;
-  border-radius: 14px;
-  padding: 16px 18px;
+  font: inherit;
+  text-align: left;
+  background: #ffffff;
+  border: 1px solid #e6e6e1;
+  border-radius: 10px;
+  padding: 15px 16px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-  min-height: 100px;
+  gap: 13px;
+  min-height: 94px;
   cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.stat-card:hover {
+  border-color: #d4d4cd;
+  background: #fafaf8;
 }
 .stat-icon {
-  width: 46px;
-  height: 46px;
-  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
-.stat-icon svg { width: 22px; height: 22px; }
+.stat-icon svg { width: 20px; height: 20px; }
 .stat-info { flex: 1; min-width: 0; }
 .stat-info > span { display: block; }
 .stat-label {
-  font-size: 14px;
-  color: #5a6f8a;
+  font-size: 13px;
+  color: #71717a;
 }
 .stat-num {
-  font-size: 28px;
-  font-weight: 700;
-  color: #1f2d3d;
-  font-family: 'DIN Alternate', 'Helvetica Neue', sans-serif;
-  line-height: 1.15;
+  font-size: 26px;
+  font-weight: 600;
+  color: #18181b;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.18;
   margin-top: 3px;
 }
 .stat-sub {
-  font-size: 12.5px;
-  color: #8a97ad;
+  font-size: 12px;
+  color: #71717a;
   margin-top: 4px;
   white-space: nowrap;
 }
-.stat-sub b { font-weight: 600; color: #3b4a5f; }
-.stat-sub b.students { color: #27ae60; }
-.stat-sub b.notice { color: #e83a3a; }
+.stat-sub b { font-weight: 600; color: #3f3f46; }
+.stat-sub b.students { color: #1b5e4a; }
+.stat-sub b.notice { color: #9f2831; }
 
 /* ===== 卡片通用 ===== */
 .mid-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 460px;
+  grid-template-columns: minmax(0, 1fr) 440px;
   gap: 14px;
   margin-bottom: 14px;
 }
@@ -411,32 +385,31 @@ watch(() => activity.status, status => {
 }
 .card {
   min-width: 0;
-  background: #fff;
-  border: 1px solid #e6ebf2;
-  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #e6e6e1;
+  border-radius: 10px;
   padding: 18px 20px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 12px -4px rgba(15, 23, 42, 0.04);
 }
 .card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .card-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 15.5px;
-  font-weight: 700;
-  color: #1f2d3d;
+  font-size: 15px;
+  font-weight: 600;
+  color: #18181b;
 }
 .head-ic {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 6px;
-  background: #1878fd;
-  color: #fff;
+  background: #f3f3ef;
+  color: #3f3f46;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -447,66 +420,70 @@ watch(() => activity.status, status => {
   align-items: center;
   gap: 2px;
   font-size: 13px;
-  color: #1878fd;
+  color: #1b5e4a;
   cursor: pointer;
 }
+.more-link:hover { opacity: 0.78; }
 
 /* ===== 我的任务 ===== */
 .task-tabs {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 12px;
 }
 .task-tab {
-  border: none;
-
+  border: 1px solid transparent;
   cursor: pointer;
-  padding: 7px 16px;
-  border-radius: 6px;
-  font-size: 13.5px;
-  background: #f3f5f8;
-  color: #5a6f8a;
+  padding: 6px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  background: #f3f3ef;
+  color: #52525b;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
-.stat-card:focus-visible, .task-tab:focus-visible { outline: 2px solid #1878fd; outline-offset: 2px; }
+.task-tab:hover { color: #18181b; }
+.stat-card:focus-visible, .task-tab:focus-visible { outline: 2px solid #1b5e4a; outline-offset: 2px; }
 .task-tab.active {
-  background: #e8f1fd;
-  color: #1878fd;
+  background: #edf5f1;
+  border-color: #cfe3d9;
+  color: #1b5e4a;
   font-weight: 600;
 }
 .task-table :deep(thead th) {
-  background: #eaf3fe;
-  color: #2c3e5d;
+  background: #fafaf8;
+  color: #52525b;
   font-weight: 600;
-  font-size: 13px;
-  padding: 8px 0;
-  border-bottom: none;
+  font-size: 12.5px;
+  padding: 9px 0;
+  border-bottom: 1px solid #e6e6e1;
 }
 .task-table :deep(thead th .cell) { white-space: nowrap; }
 .task-table :deep(td .cell) { white-space: nowrap; }
 .task-table :deep(td) {
   font-size: 13px;
-  color: #3b4a5f;
-  padding: 8.5px 0;
+  color: #3f3f46;
+  padding: 9px 0;
 }
 .task-table :deep(.cell) { padding: 0 8px; }
 .task-table :deep(.el-button.is-link) { font-size: 13px; }
 .task-mobile-list { display: none; }
 .topic-text {
-  color: #8a97ad;
+  color: #52525b;
   overflow: hidden;
   text-overflow: ellipsis;
   display: block;
 }
 .status-tag {
   display: inline-block;
-  padding: 3px 10px;
-  border-radius: 12px;
+  padding: 2px 9px;
+  border-radius: 6px;
   font-size: 12px;
   line-height: 18px;
+  font-weight: 500;
 }
-.s-pending { color: #e67e22; background: #fdf1e3; }
-.s-doing { color: #1878fd; background: #e3effe; }
-.s-done { color: #27ae60; background: #e4f7ec; }
+.s-pending { color: #925b0a; background: #fdf6e7; }
+.s-doing { color: #3b5e73; background: #eef2f4; }
+.s-done { color: #1b5e4a; background: #edf5f1; }
 
 /* ===== 我的学生情况 ===== */
 .donut-wrap {
@@ -517,8 +494,8 @@ watch(() => activity.status, status => {
 }
 .donut-box {
   position: relative;
-  width: 210px;
-  height: 210px;
+  width: 200px;
+  height: 200px;
   flex-shrink: 0;
 }
 .donut-chart { width: 100%; height: 100%; }
@@ -532,28 +509,28 @@ watch(() => activity.status, status => {
   pointer-events: none;
 }
 .donut-num {
-  font-size: 34px;
-  font-weight: 700;
-  color: #1f2d3d;
-  font-family: 'DIN Alternate', 'Helvetica Neue', sans-serif;
+  font-size: 30px;
+  font-weight: 600;
+  color: #18181b;
+  font-variant-numeric: tabular-nums;
   line-height: 1.1;
 }
 .donut-label {
-  font-size: 12.5px;
-  color: #8a97ad;
+  font-size: 12px;
+  color: #71717a;
   margin-top: 4px;
 }
-.donut-legend { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+.donut-legend { flex: 1; display: flex; flex-direction: column; gap: 14px; }
 .legend-row {
   display: flex;
   align-items: center;
   gap: 9px;
-  font-size: 13.5px;
-  color: #3b4a5f;
+  font-size: 13px;
+  color: #3f3f46;
 }
-.legend-row .dot { width: 9px; height: 9px; border-radius: 50%; }
+.legend-row .dot { width: 8px; height: 8px; border-radius: 50%; }
 .legend-name { flex: 1; }
-.legend-val { font-weight: 600; color: #1f2d3d; }
+.legend-val { font-weight: 600; color: #18181b; font-variant-numeric: tabular-nums; }
 
 /* ===== 系统公告 ===== */
 .ann-list { display: flex; flex-direction: column; }
@@ -561,35 +538,37 @@ watch(() => activity.status, status => {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 13.5px 2px;
+  padding: 12px 2px;
 }
-.ann-row + .ann-row { border-top: 1px solid #f2f5f9; }
-.horn-ic { color: #1878fd; display: inline-flex; }
-.horn-ic svg { width: 16px; height: 16px; }
+.ann-row + .ann-row { border-top: 1px solid #efefe9; }
+.horn-ic { color: #71717a; display: inline-flex; }
+.horn-ic svg { width: 15px; height: 15px; }
 .ann-title {
   flex: 1;
   font-size: 13.5px;
-  color: #2c3e5d;
+  color: #18181b;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ann-tag {
   flex-shrink: 0;
-  padding: 2px 10px;
-  border-radius: 10px;
-  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
   line-height: 18px;
+  font-weight: 500;
 }
-.t-important { color: #e74c3c; background: #fdeaea; }
-.t-notice { color: #1878fd; background: #e3effe; }
-.t-general { color: #27ae60; background: #e4f7ec; }
+.t-important { color: #9f2831; background: #fceef0; }
+.t-notice { color: #1b5e4a; background: #edf5f1; }
+.t-general { color: #52525b; background: #f3f3ef; }
 .ann-date {
   flex-shrink: 0;
   width: 86px;
   text-align: right;
-  font-size: 12.5px;
-  color: #97a3b4;
+  font-size: 12px;
+  color: #71717a;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ===== 近期日程 ===== */
@@ -604,19 +583,21 @@ watch(() => activity.status, status => {
 .date-box {
   width: 64px;
   flex-shrink: 0;
-  background: #f2f6fc;
-  border-radius: 8px;
+  background: #fafaf8;
+  border: 1px solid #e6e6e1;
+  border-radius: 7px;
   text-align: center;
-  padding: 7px 0;
+  padding: 6px 0;
 }
 .date-box .d1 {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: #1f2d3d;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #18181b;
+  font-variant-numeric: tabular-nums;
 }
 .date-box .d2 {
-  font-size: 11.5px;
-  color: #8a97ad;
+  font-size: 11px;
+  color: #71717a;
   margin-top: 2px;
 }
 .tl {
@@ -628,11 +609,11 @@ watch(() => activity.status, status => {
   justify-content: center;
 }
 .tl-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: #1878fd;
-  margin-top: 4px;
+  background: #1b5e4a;
+  margin-top: 5px;
   position: relative;
   z-index: 1;
 }
@@ -640,8 +621,8 @@ watch(() => activity.status, status => {
   position: absolute;
   top: 14px;
   bottom: -14px;
-  width: 2px;
-  background: #e3ebf5;
+  width: 1.5px;
+  background: #e6e6e1;
 }
 .sched-title {
   width: 150px;
@@ -650,7 +631,7 @@ watch(() => activity.status, status => {
   flex-shrink: 0;
   font-size: 13.5px;
   font-weight: 600;
-  color: #2c3e5d;
+  color: #18181b;
 }
 .sched-meta {
   display: flex;
@@ -659,23 +640,21 @@ watch(() => activity.status, status => {
   align-items: center;
   gap: 5px;
   font-size: 12.5px;
-  color: #8a97ad;
+  color: #71717a;
 }
 @container (max-width: 1220px) {
   .mid-row { grid-template-columns: minmax(0, 1fr); }
-  .stat-card { padding: 14px; gap: 8px; }
-  .stat-icon { width: 40px; height: 40px; }
+  .stat-card { padding: 13px; gap: 10px; }
+  .stat-icon { width: 36px; height: 36px; }
 }
 @media (max-width: 700px) {
-  .banner-illus { display: none; }
-  .banner-text { width: 100%; }
   .task-tabs { flex-wrap: wrap; }
   .task-table { display: none; }
   .task-mobile-list { display: grid; gap: 10px; }
-  .task-mobile-item { padding: 12px; border: 1px solid #e7edf5; border-radius: 8px; min-width: 0; }
+  .task-mobile-item { padding: 12px; border: 1px solid #e6e6e1; border-radius: 8px; min-width: 0; }
   .task-mobile-top, .task-mobile-bottom { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-  .task-mobile-item p { line-height: 1.5; overflow-wrap: anywhere; color: #52647f; }
-  .task-mobile-bottom time { color: #8a97ad; font-size: 12px; }
+  .task-mobile-item p { line-height: 1.5; overflow-wrap: anywhere; color: #3f3f46; }
+  .task-mobile-bottom time { color: #71717a; font-size: 12px; }
   .donut-wrap { flex-wrap: wrap; justify-content: center; }
   .donut-legend { min-width: 100%; }
   .sched-title { width: auto; flex: 1; }

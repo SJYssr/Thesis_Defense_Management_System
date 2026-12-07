@@ -215,13 +215,13 @@ onBeforeUnmount(() => {
 <style scoped>
 .practice-uploads { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0 18px; }
 .load-status { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
-.knowledge-panel { min-height: 650px; }
-.knowledge-info { margin-top: 40px; }
-.knowledge-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.knowledge-grid > div { background: #f8fafc; border: 1px solid #e6ebf2; padding: 16px; border-radius: 10px; }
-.knowledge-grid span { display: block; color: #64748b; font-size: 12px; margin-bottom: 6px; }
-.knowledge-grid strong { font-size: 13.5px; font-weight: 600; color: #0f172a; }
-.knowledge-note { color: #9aa2b0; font-size: 12px; margin-top: 18px; }
-.knowledge-actions { display: flex; justify-content: flex-end; margin-top: 28px; }
+.knowledge-panel { min-height: 620px; }
+.knowledge-info { margin-top: 36px; }
+.knowledge-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.knowledge-grid > div { background: #fafaf8; border: 1px solid #e6e6e1; padding: 14px 16px; border-radius: 8px; }
+.knowledge-grid span { display: block; color: #71717a; font-size: 12px; margin-bottom: 6px; }
+.knowledge-grid strong { font-size: 13.5px; font-weight: 600; color: #18181b; }
+.knowledge-note { color: #71717a; font-size: 12px; margin-top: 16px; }
+.knowledge-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 26px; }
 @media (max-width: 800px) { .knowledge-grid { grid-template-columns: 1fr; } .knowledge-actions { flex-wrap: wrap; } }
 </style>
