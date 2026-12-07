@@ -14,7 +14,8 @@ import { usePageSection } from '@/utils/usePageSection'
 const router = useRouter()
 const route = useRoute()
 const user = useUserStore()
-const materials = usePageSection(async () => (await listKnowledgeMaterials()).filter(d => d.practice_eligible).length)
+const readyDocs = usePageSection(async () => (await listKnowledgeMaterials()).filter(d => d.practice_eligible))
+const readyCount = computed(() => readyDocs.data?.length ?? 0)
 const history = usePageSection<PracticeSession[]>(async () => (await aiApi.sessions()).data)
 const deviceError = ref('')
 const observe = ref(false)
@@ -269,9 +270,16 @@ onBeforeUnmount(() => {
     <div class="lobby-icon" aria-hidden="true"><el-icon><VideoCamera /></el-icon></div>
     <h2>视频答辩</h2>
     <p>听完老师提问就可以回答。讲完后停顿两到三秒，系统会自动转写并继续。</p>
-    <SectionContent :status="materials.status" label="练习材料" :rows="1" @retry="materials.load">
-      <p v-if="materials.data">已就绪 {{ materials.data }} 份本课题材料。题目和评分依据取自本人的报告与源码。</p>
-      <p v-else>请先在知识准备中上传报告或源码，等待索引完成。<el-button link type="primary" @click="materials.load">刷新材料</el-button></p>
+    <SectionContent :status="readyDocs.status" label="练习材料" :rows="1" @retry="readyDocs.load">
+      <template v-if="readyCount">
+        <p>已就绪 <strong>{{ readyCount }}</strong> 份本人材料（严格按个人隔离，仅使用下方本人已索引材料出题与评分）：</p>
+        <div class="ready-doc-list">
+          <span v-for="doc in readyDocs.data" :key="doc.id" class="ready-doc-chip">
+            {{ doc.document_name }}<small>（{{ doc.chunk_count }} 片段）</small>
+          </span>
+        </div>
+      </template>
+      <p v-else>请先在「AI 知识准备」上传本人的报告或源码并等待索引完成。<el-button link type="primary" @click="readyDocs.load">刷新材料</el-button></p>
     </SectionContent>
     <details class="environment">
       <summary>设备与数据使用</summary>
@@ -282,7 +290,7 @@ onBeforeUnmount(() => {
     <div class="lobby-actions">
       <el-button v-if="requestedSession?.status === 'FINISHED'" type="primary" @click="openReport(requestedSession.id)">查看练习报告</el-button>
       <el-button v-else-if="requestedSession" type="primary" @click="enter(requestedSession.id)">继续视频答辩</el-button>
-      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="materials.status !== 'ready' || !materials.data" @click="enter()">开始视频答辩</el-button>
+      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="readyDocs.status !== 'ready' || !readyCount" @click="enter()">开始视频答辩</el-button>
       <el-button v-else-if="unavailable" type="primary" @click="router.replace({ query: {} })">返回练习列表</el-button>
       <el-button @click="router.push('/student/ai-knowledge')">管理练习材料</el-button>
     </div>
@@ -324,7 +332,19 @@ onBeforeUnmount(() => {
 <style scoped>
 :global(body:has(dialog.oral-room[open]) #app) { visibility: hidden; }
 .lobby, .history { padding: clamp(18px, 3vw, 32px); }
-.lobby-icon { color: #146cb3; font-size: 30px; }
+.lobby-icon { color: #1b5e4a; font-size: 28px; }
+.ready-doc-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+.ready-doc-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: #edf5f1;
+  border: 1px solid #cfe3d9;
+  color: #1b5e4a;
+  font-size: 12.5px;
+}
+.ready-doc-chip small { color: #52525b; margin-left: 2px; }
 .lobby h2, .history h2 { margin: 10px 0; font-size: 20px; }
 .lobby p, .session-row { color: #455a70; line-height: 1.6; }
 .lobby .lobby-error { color: #a93c23; }

@@ -627,7 +627,7 @@ onMounted(async () => {
           <el-form-item label="调用频率上限">
             <el-input-number v-model="form.ai_rate_limit_per_minute" :min="1" :max="999" />
             <span class="unit">次 / 分钟 / 用户</span>
-            <div class="field-hint">AI 总开关在上方状态带; 关闭后学生端 AI 模拟答辩、知识问答、PPT 大纲等接口统一停用</div>
+            <div class="field-hint">AI 总开关在上方状态带; 关闭后学生端 AI 模拟答辩、知识问答等接口统一停用</div>
           </el-form-item>
         </el-form>
       </section>

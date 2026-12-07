@@ -152,7 +152,6 @@ onBeforeUnmount(stopReport)
         <h3 class="block-title">建议再练的问题</h3>
         <div v-for="(text, i) in report.risky_questions" :key="i" class="muted-row">{{ Number(i) + 1 }}. {{ text }}</div>
         <el-button type="primary" class="report-action" @click="$router.push('/student/ai-defense')">继续模拟答辩</el-button>
-        <el-button @click="$router.push('/student/ai-ppt')">生成 PPT 大纲</el-button>
       </section>
     </div>
     <section v-if="report.observation_counts || observationsPending" class="page-card review-turns">

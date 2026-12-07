@@ -1,4 +1,4 @@
-"""PPT 大纲与教师 AI 进度分析 SSE 流式接口单测."""
+"""教师 AI 进度分析 SSE 流式接口单测."""
 import json
 import unittest
 from unittest import mock
@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.ai.llm.factory import LLMFactory
-from app.ai.rag.retriever import HybridRetriever
 from app.core.permissions import CurrentUser, require_student, require_teacher_or_admin
 from app.db.base import Base
 from app.db.session import get_db
@@ -107,41 +106,6 @@ class AIStreamingEndpointsTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
-
-    def test_ppt_outline_stream_emits_stage_delta_result_done(self):
-        payload = json.dumps({
-            "title": "基于 Agent-RAG 的答辩系统",
-            "pages": [
-                {"page": 1, "title": "选题背景", "goal": "说明意义",
-                 "key_points": ["痛点", "目标"], "speaker_notes": "开场", "recommended_visual": "对比图"}
-            ],
-        }, ensure_ascii=False)
-        with mock.patch.object(ai_router_module, "_check_ai_rate"), \
-                mock.patch("app.db.session.SessionLocal", side_effect=lambda: self.Session()), \
-                mock.patch.object(HybridRetriever, "retrieve", return_value=[]), \
-                mock.patch.object(LLMFactory, "get", return_value=FakeStreamLLM(payload)):
-            resp = self.client.post("/api/v1/ai/ppt-outline/stream")
-        self.assertEqual(resp.status_code, 200)
-        events = _parse_sse(resp.text)
-        names = [e["event"] for e in events]
-        self.assertEqual(names[0], "stage")
-        self.assertIn("delta", names)
-        self.assertEqual(names[-2:], ["result", "done"])
-        result = events[-2]["data"]
-        self.assertEqual(result["title"], "基于 Agent-RAG 的答辩系统")
-        self.assertEqual(len(result["pages"]), 1)
-        self.assertEqual(events[-1]["data"]["status"], "SUCCESS")
-
-    def test_ppt_outline_stream_non_json_falls_back_cleanly(self):
-        with mock.patch.object(ai_router_module, "_check_ai_rate"), \
-                mock.patch("app.db.session.SessionLocal", side_effect=lambda: self.Session()), \
-                mock.patch.object(HybridRetriever, "retrieve", return_value=[]), \
-                mock.patch.object(LLMFactory, "get", return_value=FakeStreamLLM("不是合法 JSON 输出")):
-            resp = self.client.post("/api/v1/ai/ppt-outline/stream")
-        self.assertEqual(resp.status_code, 200)
-        events = _parse_sse(resp.text)
-        result = next(e["data"] for e in events if e["event"] == "result")
-        self.assertGreaterEqual(len(result["pages"]), 6)
 
     def test_progress_analyse_stream_emits_snapshot_delta_result_done(self):
         payload = json.dumps({

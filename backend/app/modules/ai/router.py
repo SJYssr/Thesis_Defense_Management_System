@@ -1,4 +1,4 @@
-"""AI 模块路由: 文档索引/RAG检索/AI模拟答辩/PPT大纲/进度分析/SSE流式问答(roadmap 六十五章)."""
+"""AI 模块路由: 文档索引/RAG检索/AI模拟答辩/进度分析/SSE流式问答(roadmap 六十五章)."""
 import asyncio
 import json
 import logging
@@ -100,14 +100,15 @@ def list_documents(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=10
     from app.shared.query import paginate
 
     ids, total = paginate(db, select(AIDocument.id).order_by(AIDocument.id.desc()),
-                          filters=[AIDocument.student_id == user.profile_id], page=page, size=size)
+                          filters=[AIDocument.student_id == user.profile_id, AIDocument.scope == "STUDENT"],
+                          page=page, size=size)
     if not ids:
         return ResponseUtil.page([], total, page, size)
     practice_upload = practice_upload_filter(user.id, AIDocument.cycle_id)
     rows = db.execute(
         select(AIDocument, SysFile.size, practice_upload).options(defer(AIDocument.content_text))
         .outerjoin(SysFile, AIDocument.file_id == SysFile.id)
-        .where(AIDocument.id.in_(ids), AIDocument.student_id == user.profile_id)
+        .where(AIDocument.id.in_(ids), AIDocument.student_id == user.profile_id, AIDocument.scope == "STUDENT")
         .order_by(AIDocument.id.desc())
     ).all()
     ready = {doc.id for doc in RAGService(db).practice_documents(user.profile_id)}
@@ -140,7 +141,7 @@ def rag_config(_: CurrentUser = Depends(require_student)):
 def index_document(document_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     _check_ai_rate(user, db)
     doc = db.get(AIDocument, document_id)
-    if doc is None or (user.role == "STUDENT" and doc.student_id != user.profile_id):
+    if doc is None or (user.role == "STUDENT" and (doc.student_id != user.profile_id or doc.scope != "STUDENT")):
         raise BusinessException("文档不存在")
     from app.tasks.dispatcher import dispatch_index_task
 
@@ -165,7 +166,7 @@ def index_document(document_id: int, user: CurrentUser = Depends(require_student
 @router.get("/documents/{document_id}/status")
 def document_status(document_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     doc = db.get(AIDocument, document_id)
-    if doc is None or (user.role == "STUDENT" and doc.student_id != user.profile_id):
+    if doc is None or (user.role == "STUDENT" and (doc.student_id != user.profile_id or doc.scope != "STUDENT")):
         raise BusinessException("文档不存在")
     return ResponseUtil.success({"id": doc.id, "index_status": doc.index_status,
                                  "status_cn": STATUS_CN.get(doc.index_status, doc.index_status),
@@ -574,66 +575,6 @@ def retry_live_report(session_id: int, background: BackgroundTasks, user: Curren
     result = DefenseService(db).retry_live_report(user.profile_id, session_id,
                                                   on_report_pending=partial(background.add_task, notify_pending_report))
     return ResponseUtil.success(result)
-
-
-# ---------- PPT 大纲 ----------
-
-@router.post("/ppt-outline/generate")
-def generate_ppt_outline(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-    _check_ai_rate(user, db)
-    return ResponseUtil.success(DefenseService(db).generate_ppt_outline(user.profile_id, user.id))
-
-
-@router.post("/ppt-outline/stream")
-def generate_ppt_outline_stream(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-    """流式生成答辩 PPT 大纲(SSE): stage -> delta* -> result -> done."""
-    _check_ai_rate(user, db)
-
-    def event_stream():
-        from app.db.session import SessionLocal
-
-        local_db = SessionLocal()
-        try:
-            for event in DefenseService(local_db).generate_ppt_outline_stream(user.profile_id, user.id):
-                yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
-        finally:
-            local_db.close()
-
-    return StreamingResponse(event_stream(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-
-
-class PptOutlinePage(BaseModel):
-    page: int | str | None = None
-    title: str = ""
-    goal: str | None = None
-    key_points: list[str] = Field(default_factory=list, max_length=10)
-    speaker_notes: str | None = None
-    recommended_visual: str | None = None
-
-
-class PptOutlineExportRequest(BaseModel):
-    title: str | None = None
-    pages: list[PptOutlinePage] = Field(min_length=1, max_length=30)
-
-
-@router.post("/ppt-outline/export")
-def export_ppt_outline(body: PptOutlineExportRequest, _: CurrentUser = Depends(require_student)):
-    """把当前大纲导出为真实 .pptx(roadmap 四十八章); 纯内存生成不调 LLM."""
-    from urllib.parse import quote
-
-    from fastapi.responses import Response
-
-    from app.ai.defense.pptx_export import build_pptx
-
-    try:
-        content = build_pptx(body.model_dump())
-    except ValueError as exc:
-        raise BusinessException(str(exc), 40001)
-    filename = quote("答辩PPT大纲.pptx")
-    return Response(content=content,
-                    media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"})
 
 
 # ---------- 教师进度分析 ----------
