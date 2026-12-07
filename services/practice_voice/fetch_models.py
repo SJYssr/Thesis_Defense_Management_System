@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import ssl
-import tarfile
 import tempfile
 import time
 import urllib.error
@@ -68,8 +67,6 @@ FILES = {
     "LICENSE": "88a50e5a02bbc2a5c2f084dc19da751aa97b1690f5fda76cd8005c8634d1ca70",
     "README.md": "ae6e44dead53dfdbd5b4a77106226f3118eb910222b46cb5533a3860773fc6c7",
 }
-KOKORO = "kokoro-int8-multi-lang-v1_1"
-KOKORO_ARCHIVE_SHA256 = "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c"
 VOSK = "vosk-model-small-cn-0.22"
 VOSK_SHA256 = "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba"
 
@@ -143,32 +140,12 @@ def install_chaowen(directory: Path) -> None:
                 os.replace(output / name, dest / name)
 
 
-def install_kokoro(directory: Path) -> None:
-    dest = directory / KOKORO
-    marker = dest / ".source-sha256"
-    if marker.is_file() and marker.read_text().strip() == KOKORO_ARCHIVE_SHA256:
-        return
-    if dest.exists():
-        raise FileExistsError(f"{dest} exists without the expected source marker")
-    with tempfile.TemporaryDirectory(dir=directory) as staging:
-        archive = Path(staging) / (KOKORO + ".tar.bz2")
-        fetch(f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{archive.name}",
-              archive, KOKORO_ARCHIVE_SHA256)
-        with tarfile.open(archive, "r:bz2") as model:
-            model.extractall(staging, filter="data")
-        extracted = Path(staging) / KOKORO
-        (extracted / marker.name).write_text(KOKORO_ARCHIVE_SHA256)
-        extracted.rename(dest)
-
-
-def install(directory: Path, *, kokoro: bool = False) -> None:
+def install(directory: Path) -> None:
     target = directory / "neural-model"
     target.mkdir(parents=True, exist_ok=True)
     for name, checksum in FILES.items():
         fetch(f"{MELO}/{name}", target / name, checksum)
     install_chaowen(directory)
-    if kokoro:
-        install_kokoro(directory)
     marker = directory / VOSK / ".source-sha256"
     if marker.is_file() and marker.read_text().strip() == VOSK_SHA256:
         return
@@ -188,6 +165,5 @@ def install(directory: Path, *, kokoro: bool = False) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--kokoro", action="store_true", help="also install the 24 kHz Mandarin Kokoro voice")
     args = parser.parse_args()
-    install(args.directory, kokoro=args.kokoro)
+    install(args.directory)
