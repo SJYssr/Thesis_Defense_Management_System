@@ -110,24 +110,26 @@ onMounted(load)
       <el-button @click="reset">重置</el-button>
     </div>
 
-    <el-table v-loading="loading" :data="rows" empty-text="暂无符合条件的调用记录">
-      <el-table-column label="时间" min-width="170">
-        <template #default="{ row }">{{ row.created_at?.replace('T', ' ') || '未记录' }}</template>
+    <el-table v-loading="loading" :data="rows" class="usage-table" empty-text="暂无符合条件的调用记录">
+      <el-table-column label="时间" width="156">
+        <template #default="{ row }">{{ row.created_at?.replace('T', ' ').slice(0, 19) || '未记录' }}</template>
       </el-table-column>
-      <el-table-column label="用户" min-width="140">
+      <el-table-column label="用户" min-width="136">
         <template #default="{ row }">{{ row.real_name || row.username || `用户 #${row.user_id || '未知'}` }}<small v-if="row.username && row.real_name"> ({{ row.username }})</small></template>
       </el-table-column>
-      <el-table-column label="场景" min-width="110">
+      <el-table-column label="场景" width="104">
         <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.scene_label || row.scene || '-' }}</el-tag></template>
       </el-table-column>
-      <el-table-column prop="model" label="模型" min-width="130" show-overflow-tooltip />
-      <el-table-column label="输入 Token" min-width="100" align="right">
+      <el-table-column prop="model" label="模型" min-width="200">
+        <template #default="{ row }"><span class="model-cell">{{ row.model || '—' }}</span></template>
+      </el-table-column>
+      <el-table-column label="输入 Token" width="96" align="right">
         <template #default="{ row }">{{ row.input_tokens }}</template>
       </el-table-column>
-      <el-table-column label="输出 Token" min-width="100" align="right">
+      <el-table-column label="输出 Token" width="96" align="right">
         <template #default="{ row }">{{ row.output_tokens }}</template>
       </el-table-column>
-      <el-table-column label="耗时" min-width="90" align="right">
+      <el-table-column label="耗时" width="84" align="right">
         <template #default="{ row }">{{ row.latency_ms }} ms</template>
       </el-table-column>
     </el-table>
@@ -139,12 +141,15 @@ onMounted(load)
 </template>
 
 <style scoped>
-.hint { color: #718096; font-size: 13px; margin: 6px 0 0; }
-.summary-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 20px 0; }
-.summary-card { background: linear-gradient(135deg, #f4f9ff, #fff); border: 1px solid #e3eefb; border-radius: 10px; padding: 16px 18px; }
-.s-value { font-size: 26px; font-weight: 700; color: #0f2b52; line-height: 1.2; }
-.s-label { font-size: 13px; color: #6b7a90; margin-top: 4px; }
-.s-extra { display: block; font-size: 12px; color: #93a1b4; margin-top: 2px; }
+.hint { color: #71717a; font-size: 13px; margin: 6px 0 0; }
+.summary-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 18px 0; }
+.summary-card { background: #fafaf8; border: 1px solid #e6e6e1; border-radius: 10px; padding: 16px 18px; }
+.s-value { font-size: 25px; font-weight: 600; color: #18181b; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.s-label { font-size: 13px; color: #52525b; margin-top: 4px; }
+.s-extra { display: block; font-size: 12px; color: #71717a; margin-top: 2px; }
+.usage-table :deep(thead th .cell) { white-space: nowrap; }
+.usage-table :deep(td .cell) { white-space: normal; line-height: 1.45; }
+.model-cell { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; color: #27272a; word-break: break-all; }
 .log-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 20px; }
 .log-filters .el-select { width: 140px; }
 .log-filters .el-input { width: 220px; }

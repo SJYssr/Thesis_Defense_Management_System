@@ -196,43 +196,43 @@ onMounted(async () => {
   background: #fff;
   border-radius: 10px;
   padding: 20px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  border: 1px solid #e6e6e1;
+  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.03);
   display: flex;
   flex-direction: column;
-  transition: box-shadow 0.2s;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
-.topic-card:hover { box-shadow: 0 4px 16px rgba(15, 46, 93, 0.12); }
+.topic-card:hover { border-color: #d4d4cd; box-shadow: 0 6px 20px -8px rgba(24, 24, 27, 0.08); }
 .tc-title {
-  font-size: 16px;
-  color: #1f2d3d;
-  margin: 0 0 10px;
+  font-size: 15.5px;
+  color: #18181b;
+  margin: 0 0 8px;
   line-height: 1.45;
   cursor: pointer;
+  word-break: break-word;
 }
-.tc-title:hover { color: #1878fd; }
-.tc-meta { font-size: 12px; color: #8a97ad; margin: 0 0 12px; }
+.tc-title:hover { color: #1b5e4a; }
+.tc-meta { font-size: 12px; color: #71717a; margin: 0 0 12px; }
 .tc-dot { display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: #c2cbd8; margin: 0 8px; vertical-align: middle; }
-.tc-tags { display: flex; gap: 8px; margin-bottom: 12px; }
+.tc-tags { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .tc-chip {
   display: inline-block;
-  color: #1878fd;
-  background: #e3effe;
-  border-radius: 4px;
-  font-size: 11px;
+  color: #1b5e4a;
+  background: #edf5f1;
+  border-radius: 5px;
+  font-size: 11.5px;
   line-height: 20px;
-  padding: 1px 10px;
+  padding: 1px 9px;
+  font-weight: 500;
 }
-.tc-chip.diff { color: #0e9f6e; background: #def7ec; }
+.tc-chip.diff { color: #3f3f46; background: #f3f3ef; }
 .tc-desc {
   flex: 1;
-  color: #5a6b80;
-  font-size: 12.5px;
-  line-height: 1.7;
+  color: #52525b;
+  font-size: 13px;
+  line-height: 1.65;
   margin: 0 0 14px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  word-break: break-word;
 }
 .tc-footer { display: flex; align-items: center; justify-content: space-between; }
 .tc-count { font-size: 12.5px; color: #5a6b80; }

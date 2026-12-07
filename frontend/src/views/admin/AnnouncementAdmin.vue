@@ -55,7 +55,7 @@
         <el-table v-loading="loading" :data="rows" class="ann-table" @selection-change="onSelectionChange">
           <el-table-column type="selection" width="38" />
           <el-table-column prop="index" label="序号" width="44" />
-          <el-table-column prop="title" label="公告标题" min-width="170" show-overflow-tooltip>
+          <el-table-column prop="title" label="公告标题" min-width="170">
             <template #default="{ row }">
               <span class="row-title">{{ row.title }}</span>
             </template>
@@ -587,9 +587,10 @@ onMounted(() => { load(); loadCounts() })
   color: #3b4a5f;
   padding: 5px 0;
 }
-.ann-table :deep(.cell) { padding: 0 6px; }
+.ann-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
+.ann-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .ann-table :deep(.el-button + .el-button) { margin-left: 6px; }
-.row-title { color: #1f2d3d; font-weight: 500; }
+.row-title { color: #18181b; font-weight: 500; word-break: break-word; }
 
 /* 状态 / 优先级药丸 */
 .status-tag {

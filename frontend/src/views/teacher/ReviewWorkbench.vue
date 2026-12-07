@@ -117,7 +117,11 @@ onMounted(load)
       <el-table v-else :data="activeTab === 'todo' ? todo : mySubmitted" class="mat-table">
         <el-table-column prop="student_name" label="学生" width="90" />
         <el-table-column prop="student_no" label="学号" width="100" />
-        <el-table-column prop="topic_title" label="课题" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="topic_title" label="课题" min-width="220">
+          <template #default="{ row }">
+            <span class="topic-title-cell">{{ row.topic_title || '—' }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="session.stage_cn" label="阶段" width="100" />
         <el-table-column label="答辩时间" width="160">
           <template #default="{ row }">{{ row.session.starts_at?.replace('T', ' ').slice(0, 16) }}</template>
@@ -130,7 +134,7 @@ onMounted(load)
             <span v-else class="muted">未评阅</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="96">
           <template #default="{ row }">
             <el-button size="small" type="primary" text @click="open(row.id)">{{ row.my_score?.status === 'SUBMITTED' ? '查看' : '评阅' }}</el-button>
           </template>

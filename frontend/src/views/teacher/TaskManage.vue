@@ -194,34 +194,34 @@ onMounted(async () => {
       <el-empty v-if="!loading && !tasks.length" description="当前学年暂无任务，点击右上角新建" />
       <template v-else>
         <el-table v-loading="loading" :data="tasks" class="mat-table">
-          <el-table-column prop="title" label="任务名称" min-width="200" show-overflow-tooltip />
-          <el-table-column label="阶段" width="100">
+          <el-table-column prop="title" label="任务名称" min-width="190" />
+          <el-table-column label="阶段" width="86">
             <template #default="{ row }">{{ row.stage_cn || STAGE_LABEL_MAP[row.stage] || row.stage }}</template>
           </el-table-column>
-        <el-table-column label="所需材料" min-width="180">
+        <el-table-column label="所需材料" min-width="150">
           <template #default="{ row }">
-            <el-tag v-for="r in row.requirements" :key="r" size="small" effect="plain" style="margin-right:6px">{{ r }}</el-tag>
+            <el-tag v-for="r in row.requirements" :key="r" size="small" effect="plain" style="margin:2px 4px 2px 0">{{ r }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="开放/截止" width="220">
+        <el-table-column label="开放/截止" width="136">
           <template #default="{ row }">
             <div class="time-cell">{{ (row.opens_at || '—').replace('T', ' ').slice(5, 16) }} ~</div>
             <div class="time-cell">{{ (row.due_at || '—').replace('T', ' ').slice(5, 16) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="补交" width="70">
+        <el-table-column label="补交" width="64" align="center">
           <template #default="{ row }">
             <el-tag size="small" :type="row.late_policy === 'ALLOW' ? 'success' : 'danger'">{{ row.late_policy === 'ALLOW' ? '允许' : '禁止' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="90">
+        <el-table-column label="状态" width="82" align="center">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'PUBLISHED' ? 'success' : row.status === 'CLOSED' ? 'info' : 'warning'">
               {{ statusLabel(row.status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="操作" width="210">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button v-if="canDo(row, 'publish')" size="small" text type="success" @click="publishTask(row)">发布</el-button>

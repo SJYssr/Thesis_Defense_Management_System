@@ -88,30 +88,41 @@
       </div>
 
       <el-table v-loading="loading" :data="pagedRows" class="topic-table" empty-text="暂无符合条件的题目" @selection-change="onSelectionChange">
-        <el-table-column type="selection" width="40" />
-        <el-table-column prop="index" label="序号" width="46" align="center" />
-        <el-table-column prop="title" label="题目名称" min-width="230">
+        <el-table-column type="selection" width="38" />
+        <el-table-column prop="index" label="序号" width="44" align="center" />
+        <el-table-column prop="title" label="题目名称" min-width="200">
           <template #default="{ row }">
             <span class="topic-title">{{ row.title }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="college" label="所属学院" width="96" align="center" />
-        <el-table-column prop="major" label="所属专业" width="140" align="center" />
-        <el-table-column label="题目类型" width="84" align="center">
+        <el-table-column label="学院 / 专业" min-width="136">
+          <template #default="{ row }">
+            <div class="org-cell">
+              <span class="org-main">{{ row.major || '—' }}</span>
+              <span class="org-sub">{{ row.college || '—' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="题目类型" width="80" align="center">
           <template #default="{ row }">
             <span class="type-tag" :class="row.typeClass">{{ row.type }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="teacher" label="指导教师" width="80" align="center" />
-        <el-table-column prop="expect" label="预计人数" width="68" align="center" />
-        <el-table-column prop="chosen" label="已选人数" width="68" align="center" />
-        <el-table-column label="题目状态" width="84" align="center">
+        <el-table-column prop="teacher" label="指导教师" width="76" align="center" />
+        <el-table-column label="名额" width="64" align="center">
+          <template #default="{ row }">{{ row.chosen }}/{{ row.expect }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="76" align="center">
           <template #default="{ row }">
             <span class="status-tag" :class="row.statusClass">{{ row.status }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="publishTime" label="发布时间" width="120" align="center" />
-        <el-table-column label="操作" width="138" align="center">
+        <el-table-column label="发布时间" width="96" align="center">
+          <template #default="{ row }">
+            <span class="date-cell" :title="row.publishTime">{{ (row.publishTime || '').slice(0, 10) || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="116" align="center">
           <template #default="{ row }">
             <el-button v-if="row.rawStatus !== 'CLOSED'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" size="small" @click="viewDetail(row)">查看</el-button>
@@ -475,23 +486,29 @@ onMounted(() => Promise.all([
 .toolbar-left { display: flex; gap: 8px; }
 .export-btn { border: 1px solid #dcdfe6; color: #5a6b80; }
 .topic-table :deep(thead th) {
-  background: #f0f6ff;
-  color: #3b4a5f;
+  background: #fafaf8;
+  color: #52525b;
   font-weight: 600;
   font-size: 12px;
-  padding: 7px 0;
+  padding: 8px 0;
 }
+.topic-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
 .topic-table :deep(td) {
-  font-size: 12px;
-  color: #3b4a5f;
-  padding: 5px 0;
+  font-size: 12.5px;
+  color: #3f3f46;
+  padding: 8px 0;
 }
-.topic-table :deep(.cell) { white-space: nowrap; padding: 0 4px; }
+.topic-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .topic-table :deep(.el-button + .el-button) { margin-left: 6px; }
 .topic-title {
-  color: #1f2d3d;
+  color: #18181b;
   font-weight: 500;
+  word-break: break-word;
 }
+.org-cell { display: flex; flex-direction: column; gap: 1px; }
+.org-main { color: #27272a; font-size: 12px; }
+.org-sub { color: #71717a; font-size: 11px; }
+.date-cell { font-size: 12px; color: #71717a; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* 类型标签 */
 .type-tag {

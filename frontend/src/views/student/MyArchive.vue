@@ -369,7 +369,7 @@ onMounted(() => {
           <el-checkbox :model-value="isPicked(row.file_id)" @change="toggleFile(row)" />
         </template>
       </el-table-column>
-      <el-table-column prop="original_name" label="文件" min-width="220" show-overflow-tooltip />
+      <el-table-column prop="original_name" label="文件" min-width="220" />
       <el-table-column label="大小" width="96">
         <template #default="{ row }">{{ sizeText(row.size) }}</template>
       </el-table-column>

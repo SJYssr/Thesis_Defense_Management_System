@@ -174,7 +174,7 @@ onMounted(load)
   box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
 }
 .rc-title { font-size: 16px; color: #1f2d3d; margin: 0 0 18px; }
-.record-table-wrap { border: 1px solid #eef2f8; border-radius: 10px; overflow: hidden; }
+.record-table-wrap { border: 1px solid #eef2f8; border-radius: 10px; overflow-x: auto; }
 .record-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .record-table th {
   background: #f5f8fd;
@@ -183,9 +183,10 @@ onMounted(load)
   font-size: 12.5px;
   text-align: left;
   padding: 11px 16px;
+  white-space: nowrap;
 }
-.record-table td { padding: 12px 16px; border-top: 1px solid #f0f3f8; color: #3b4a5f; }
-.topic-cell { max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.record-table td { padding: 12px 16px; border-top: 1px solid #f0f3f8; color: #3b4a5f; vertical-align: middle; }
+.topic-cell { line-height: 1.5; word-break: break-word; min-width: 180px; }
 .op-col { width: 90px; text-align: center; }
 .muted { color: #c2cbd8; }
 .record-pager { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding-top: 14px; }

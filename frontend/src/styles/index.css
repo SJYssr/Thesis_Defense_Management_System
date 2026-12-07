@@ -172,6 +172,16 @@ body {
   border-bottom: 1px solid #e6e6e1 !important;
 }
 
+.el-table th.el-table__cell .cell {
+  white-space: nowrap;
+}
+
+.el-table td.el-table__cell .cell {
+  overflow-wrap: break-word;
+  word-break: break-word;
+  line-height: 1.5;
+}
+
 .el-table .el-table__cell {
   padding: 12px 0;
 }
@@ -277,6 +287,8 @@ body {
   padding: 22px 24px;
   border: 1px solid var(--gx-border);
   box-shadow: var(--gx-shadow-xs);
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .page-header {

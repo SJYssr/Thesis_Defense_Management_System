@@ -356,7 +356,7 @@ onMounted(async () => {
         <el-table :data="detail.assignments" size="small">
           <el-table-column prop="student_no" label="学号" width="90" />
           <el-table-column prop="student_name" label="姓名" width="80" />
-          <el-table-column prop="topic_title" label="课题" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="topic_title" label="课题" min-width="180" />
           <el-table-column label="席位" width="90">
             <template #default="{ row }"><el-tag size="small">{{ row.seat_status_cn }}</el-tag></template>
           </el-table-column>

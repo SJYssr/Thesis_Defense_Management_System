@@ -68,8 +68,18 @@ const renderCharts = usePageCharts(makeChart => {
   const names = stageDistribution.value.map(item => item.name)
   const values = stageDistribution.value.map(item => item.value)
   makeChart(barRef.value)?.setOption({
-    grid: { left: 50, right: 18, top: 30, bottom: 42 }, tooltip: { trigger: 'axis' },
-    xAxis: { type: 'category', data: names, axisLabel: { interval: 0, rotate: names.length > 5 ? 20 : 0, fontSize: 10 } },
+    grid: { left: 36, right: 14, top: 26, bottom: 52 }, tooltip: { trigger: 'axis' },
+    xAxis: {
+      type: 'category',
+      data: names,
+      axisLabel: {
+        interval: 0,
+        rotate: names.length > 5 ? 24 : 0,
+        fontSize: 10.5,
+        lineHeight: 14,
+        formatter: (val: string) => (val.length > 4 ? `${val.slice(0, 4)}\n${val.slice(4)}` : val),
+      },
+    },
     yAxis: { type: 'value', minInterval: 1 },
     series: [{ type: 'bar', barMaxWidth: 26, data: values.map((value, i) => ({ value,
       itemStyle: { color: palette[i % palette.length], borderRadius: [4, 4, 0, 0] } })) }],
@@ -211,7 +221,7 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
         <div class="page-card chart-card">
           <div class="card-head">
             <div class="card-title"><i />各阶段通过率</div>
-            <span class="batch-select">{{ chartScope.selected }} · 已选题 {{ yearTotals.selected_total }}/{{ yearTotals.student_total }}</span>
+            <span class="batch-select" :title="`${chartScope.selected} · 已选题 ${yearTotals.selected_total}/${yearTotals.student_total}`">已选题 {{ yearTotals.selected_total }}/{{ yearTotals.student_total }}</span>
           </div>
           <div ref="lineRef" class="chart-box" />
         </div>
@@ -274,10 +284,14 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
             </span>
           </div>
           <div v-for="(t, i) in filteredTodos" :key="i" class="todo-item">
-            <span class="todo-dot" :style="{ background: t.dot }" />
-            <span class="todo-text">{{ t.text }}</span>
-            <span class="todo-cat">{{ t.cat }}</span>
-            <span class="todo-date">{{ t.date }}</span>
+            <div class="todo-main">
+              <span class="todo-dot" :style="{ background: t.dot }" />
+              <span class="todo-text">{{ t.text }}</span>
+            </div>
+            <div class="todo-meta">
+              <span class="todo-cat">{{ t.cat }}</span>
+              <span class="todo-date">{{ t.date }}</span>
+            </div>
           </div>
           <el-empty v-if="!filteredTodos.length" description="暂无待办" :image-size="60" />
         </div>
@@ -305,7 +319,7 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
             <div v-for="(r, i) in submissions" :key="i" class="mini-tr">
               <span class="col-name">{{ r.name }}</span>
               <span class="col-content">{{ r.content }}</span>
-              <span class="col-time">{{ r.time }}</span>
+              <span class="col-time" :title="r.time">{{ r.time ? r.time.slice(5, 16) : '—' }}</span>
               <span class="col-status">
                 <span class="status-pill" :style="{ color: (STATUS_PILL[r.status] || STATUS_PILL.待审核).color, background: (STATUS_PILL[r.status] || STATUS_PILL.待审核).bg }">{{ r.status }}</span>
               </span>
@@ -452,6 +466,8 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   margin-bottom: 12px;
 }
 
@@ -462,6 +478,8 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
   font-size: 14.5px;
   font-weight: 600;
   color: #18181b;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .card-title i {
@@ -489,8 +507,14 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
 }
 
 /* ---------- 图表卡片 ---------- */
+.chart-row :deep(.el-col) {
+  display: flex;
+}
 .chart-card {
-  padding: 16px 18px 8px;
+  width: 100%;
+  padding: 16px 18px 10px;
+  display: flex;
+  flex-direction: column;
 }
 
 .chart-box {
@@ -501,26 +525,32 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: #71717a;
   border: 1px solid #e6e6e1;
   border-radius: 6px;
-  padding: 3px 9px;
+  padding: 2px 8px;
   cursor: default;
   background: #fafaf8;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* ---------- 列表卡片 ---------- */
+.list-row :deep(.el-col) {
+  display: flex;
+}
 .list-card {
+  width: 100%;
   padding: 16px 18px 12px;
   min-height: 250px;
 }
 
 .ann-item {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
-  padding: 8.5px 2px;
+  padding: 9px 2px;
   border-bottom: 1px solid #efefe9;
   cursor: pointer;
 }
@@ -531,21 +561,22 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
 
 .ann-tag {
   flex-shrink: 0;
+  margin-top: 2px;
   font-size: 11px;
   line-height: 1;
   padding: 4px 7px;
   border-radius: 5px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .ann-title {
   flex: 1;
   min-width: 0;
   font-size: 13px;
+  line-height: 1.5;
   color: #27272a;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
 }
 
 .ann-item:hover .ann-title {
@@ -554,8 +585,10 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
 
 .ann-date {
   flex-shrink: 0;
-  font-size: 12px;
+  margin-top: 2px;
+  font-size: 11.5px;
   color: #71717a;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
@@ -590,9 +623,9 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
 
 .todo-item {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8.5px 2px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 2px;
   border-bottom: 1px solid #efefe9;
 }
 
@@ -600,47 +633,61 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
   border-bottom: none;
 }
 
+.todo-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .todo-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
+  margin-top: 6px;
 }
 
 .todo-text {
   flex: 1;
   min-width: 0;
   font-size: 13px;
+  line-height: 1.5;
   color: #27272a;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
+}
+
+.todo-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 14px;
 }
 
 .todo-cat {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   color: #71717a;
+  white-space: nowrap;
 }
 
 .todo-date {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   color: #a1a1aa;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
-/* 提交记录可在卡片内滚动，长内容换行。 */
+/* 提交记录: 紧凑对齐, 状态标签与时间不折行 */
 .mini-table { overflow-x: auto; }
 .mini-thead,
 .mini-tr {
   display: grid;
-  grid-template-columns: minmax(4em, .9fr) minmax(4em, 1fr) minmax(5.5em, 1.2fr) minmax(3.6em, .8fr);
-  min-width: 270px;
-  overflow-wrap: anywhere;
+  grid-template-columns: minmax(48px, 0.8fr) minmax(56px, 1fr) minmax(74px, 1.05fr) auto;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
+  padding: 0 6px;
 }
 
 .mini-thead {
@@ -651,11 +698,12 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
   font-size: 12px;
   color: #52525b;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .mini-tr {
   min-height: 38px;
-  padding-block: 6px;
+  padding-block: 7px;
   border-bottom: 1px solid #efefe9;
   font-size: 12.5px;
   color: #3f3f46;
@@ -665,23 +713,33 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
   border-bottom: none;
 }
 
+.col-name,
+.col-content {
+  min-width: 0;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
 .col-time {
   color: #71717a;
-  font-size: 12px;
+  font-size: 11.5px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
 .col-status {
-  text-align: center;
+  text-align: right;
+  white-space: nowrap;
 }
 
 .status-pill {
   display: inline-block;
   font-size: 11.5px;
   line-height: 1;
-  padding: 4px 8px;
+  padding: 4px 7px;
   border-radius: 5px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 @media (max-width: 1450px) {

@@ -68,15 +68,15 @@
               <template #default="{ row }"><span class="stu-name">{{ row.student_name || '—' }}</span></template>
             </el-table-column>
             <el-table-column prop="student_no" label="学号" width="96" align="center" />
-            <el-table-column prop="topic_title" label="题目名称" min-width="190" show-overflow-tooltip>
+            <el-table-column prop="topic_title" label="题目名称" min-width="200">
               <template #default="{ row }">
                 <span class="topic-title">{{ row.topic_title || '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="材料数" width="70" align="center">
+            <el-table-column label="材料数" width="66" align="center">
               <template #default="{ row }">{{ (row.files || []).length }}</template>
             </el-table-column>
-            <el-table-column label="提交时间" width="108" align="center">
+            <el-table-column label="提交时间" width="102" align="center">
               <template #default="{ row }">
                 <div class="time-cell">
                   <span>{{ (row.submitted_at || '').slice(0, 10) || '—' }}</span>
@@ -84,12 +84,12 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="审核状态" width="86" align="center">
+            <el-table-column label="审核状态" width="84" align="center">
               <template #default="{ row }">
                 <span class="status-tag" :class="row.statusClass">{{ row.statusCn }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="96" align="center" fixed="right">
+            <el-table-column label="操作" width="76" align="center">
               <template #default="{ row }">
                 <el-button v-if="row.status === 'SUBMITTED'" link type="primary" size="small" @click="openDetail(row)">审核</el-button>
                 <el-button v-else link type="primary" size="small" @click="openDetail(row)">查看</el-button>
@@ -399,17 +399,18 @@ onMounted(refresh)
 .reject-btn { border-color: #f6c3cb; color: #e74c3c; }
 .reject-btn:hover { border-color: #e74c3c; }
 .mat-table :deep(thead th) {
-  background: #f0f6ff;
-  color: #3b4a5f;
+  background: #fafaf8;
+  color: #52525b;
   font-weight: 600;
   font-size: 12px;
-  padding: 7px 0;
+  padding: 8px 0;
 }
-.mat-table :deep(td) { font-size: 12px; color: #3b4a5f; padding: 6px 0; }
-.mat-table :deep(.cell) { white-space: nowrap; padding: 0 6px; }
+.mat-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
+.mat-table :deep(td) { font-size: 12.5px; color: #3f3f46; padding: 8px 0; }
+.mat-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .mat-table :deep(.el-button + .el-button) { margin-left: 6px; }
-.stu-name { color: #1f2d3d; font-weight: 600; }
-.topic-title { color: #1f2d3d; font-weight: 500; }
+.stu-name { color: #18181b; font-weight: 600; }
+.topic-title { color: #18181b; font-weight: 500; word-break: break-word; }
 .time-cell { display: flex; flex-direction: column; line-height: 1.5; }
 .time-cell span { white-space: nowrap; }
 

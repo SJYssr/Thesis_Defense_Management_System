@@ -171,7 +171,7 @@ watch(() => activity.status, status => {
             <el-table-column type="index" label="序号" min-width="46" align="center" />
             <el-table-column prop="type" label="任务类型" min-width="100" />
             <el-table-column prop="student" label="学生姓名" min-width="86" />
-            <el-table-column prop="topic" label="题目名称" min-width="200" show-overflow-tooltip>
+            <el-table-column prop="topic" label="题目名称" min-width="200">
               <template #default="{ row }">
                 <span class="topic-text">{{ row.topic }}</span>
               </template>
@@ -458,7 +458,7 @@ watch(() => activity.status, status => {
   border-bottom: 1px solid #e6e6e1;
 }
 .task-table :deep(thead th .cell) { white-space: nowrap; }
-.task-table :deep(td .cell) { white-space: nowrap; }
+.task-table :deep(td .cell) { white-space: normal; line-height: 1.45; }
 .task-table :deep(td) {
   font-size: 13px;
   color: #3f3f46;
@@ -469,8 +469,7 @@ watch(() => activity.status, status => {
 .task-mobile-list { display: none; }
 .topic-text {
   color: #52525b;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  word-break: break-word;
   display: block;
 }
 .status-tag {
@@ -536,20 +535,20 @@ watch(() => activity.status, status => {
 .ann-list { display: flex; flex-direction: column; }
 .ann-row {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  align-items: flex-start;
+  gap: 10px;
   padding: 12px 2px;
 }
 .ann-row + .ann-row { border-top: 1px solid #efefe9; }
-.horn-ic { color: #71717a; display: inline-flex; }
+.horn-ic { color: #71717a; display: inline-flex; margin-top: 3px; flex-shrink: 0; }
 .horn-ic svg { width: 15px; height: 15px; }
 .ann-title {
   flex: 1;
+  min-width: 0;
   font-size: 13.5px;
+  line-height: 1.5;
   color: #18181b;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
 }
 .ann-tag {
   flex-shrink: 0;

@@ -19,11 +19,6 @@ interface OrgOption {
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
-const narrowViewport = window.matchMedia('(max-width: 700px)')
-const narrow = ref(narrowViewport.matches)
-function updateWidth() { narrow.value = narrowViewport.matches }
-narrowViewport.addEventListener('change', updateWidth)
-onScopeDispose(() => narrowViewport.removeEventListener('change', updateWidth))
 
 const ROLE_META: Record<RoleKey, { title: string; noun: string; searchPlaceholder: string }> = {
   ADMIN: { title: '管理员信息管理', noun: '管理员', searchPlaceholder: '搜索登录名 / 姓名' },
@@ -488,51 +483,69 @@ watch(resolveRoleFromRoute, role => {
       <div v-if="listFailed" class="user-read-error" role="status">
         用户列表读取失败。<el-button link type="primary" @click="readPage()">重新读取列表</el-button>
       </div>
-      <el-table v-else v-loading="loading" :data="items" border :empty-text="loading ? '正在读取用户' : '暂无符合条件的账号'">
-        <el-table-column label="序号" width="60" align="center">
+      <el-table v-else v-loading="loading" :data="items" border class="users-table" :empty-text="loading ? '正在读取用户' : '暂无符合条件的账号'">
+        <el-table-column label="序号" width="52" align="center">
           <template #default="{ $index }">{{ rowOffset + $index + 1 }}</template>
         </el-table-column>
-        <el-table-column prop="username" label="登录名" width="130" />
-        <el-table-column prop="real_name" label="姓名" width="110" />
+        <el-table-column label="姓名 / 账号" min-width="136">
+          <template #default="{ row }">
+            <div class="cell-stack">
+              <strong class="cell-primary">{{ row.real_name || '—' }}</strong>
+              <span class="cell-sub">{{ row.username }}{{ activeRole === 'STUDENT' && row.student_no && row.student_no !== row.username ? ` · ${row.student_no}` : '' }}{{ activeRole === 'TEACHER' && row.teacher_no && row.teacher_no !== row.username ? ` · ${row.teacher_no}` : '' }}</span>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column v-if="activeRole === 'ADMIN'" prop="department" label="所属部门" min-width="140">
           <template #default="{ row }">{{ row.department || '—' }}</template>
         </el-table-column>
-        <el-table-column v-if="activeRole === 'TEACHER'" prop="teacher_no" label="工号" width="115" />
-        <el-table-column v-if="activeRole === 'TEACHER'" prop="title" label="职称" width="100">
-          <template #default="{ row }">{{ row.title || '—' }}</template>
+        <el-table-column v-if="activeRole === 'TEACHER'" label="院系 / 职称" min-width="150">
+          <template #default="{ row }">
+            <div class="cell-stack">
+              <span class="cell-primary">{{ row.department || '—' }}</span>
+              <span class="cell-sub">{{ row.title || '未设职称' }}</span>
+            </div>
+          </template>
         </el-table-column>
-        <el-table-column v-if="activeRole === 'TEACHER'" prop="department" label="院系/部门" min-width="130" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.department || '—' }}</template>
+        <el-table-column v-if="activeRole === 'TEACHER'" prop="max_students" label="指导上限" width="84" align="center" />
+        <el-table-column v-if="activeRole === 'STUDENT'" label="学院 / 专业" min-width="156">
+          <template #default="{ row }">
+            <div class="cell-stack">
+              <span class="cell-primary">{{ row.major_name || '—' }}</span>
+              <span class="cell-sub">{{ row.college_name || '—' }}</span>
+            </div>
+          </template>
         </el-table-column>
-        <el-table-column v-if="activeRole === 'TEACHER'" prop="max_students" label="指导上限" width="90" align="center" />
-        <el-table-column v-if="activeRole === 'STUDENT'" prop="student_no" label="学号" width="125" />
-        <el-table-column v-if="activeRole === 'STUDENT'" prop="college_name" label="学院" min-width="130" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.college_name || '—' }}</template>
+        <el-table-column v-if="activeRole === 'STUDENT'" label="班级 / 年级" width="112">
+          <template #default="{ row }">
+            <div class="cell-stack">
+              <span class="cell-primary">{{ row.class_name || '—' }}</span>
+              <span v-if="row.grade" class="cell-sub">{{ row.grade }} 级</span>
+            </div>
+          </template>
         </el-table-column>
-        <el-table-column v-if="activeRole === 'STUDENT'" prop="major_name" label="专业" min-width="130" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.major_name || '—' }}</template>
+        <el-table-column label="联系方式" min-width="156">
+          <template #default="{ row }">
+            <div class="cell-stack">
+              <span class="cell-primary">{{ row.phone || '—' }}</span>
+              <span v-if="row.email" class="cell-sub cell-break">{{ row.email }}</span>
+            </div>
+          </template>
         </el-table-column>
-        <el-table-column v-if="activeRole === 'STUDENT'" prop="class_name" label="班级" width="115" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.class_name || '—' }}</template>
-        </el-table-column>
-        <el-table-column v-if="activeRole === 'STUDENT'" prop="grade" label="年级" width="80" align="center">
-          <template #default="{ row }">{{ row.grade || '—' }}</template>
-        </el-table-column>
-        <el-table-column prop="phone" label="手机号" width="125">
-          <template #default="{ row }">{{ row.phone || '—' }}</template>
-        </el-table-column>
-        <el-table-column prop="email" label="邮箱" min-width="160" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.email || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="82" align="center">
+        <el-table-column label="状态" width="74" align="center">
           <template #default="{ row }">
             <el-tag :type="row.status === 1 ? 'success' : 'danger'" size="small">{{ row.status === 1 ? '启用' : '禁用' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="最后登录" width="150">
-          <template #default="{ row }">{{ row.last_login_time ? row.last_login_time.replace('T', ' ').slice(0, 16) : '未登录' }}</template>
+        <el-table-column label="最后登录" width="108" align="center">
+          <template #default="{ row }">
+            <div v-if="row.last_login_time" class="cell-stack center">
+              <span class="cell-primary">{{ row.last_login_time.slice(0, 10) }}</span>
+              <span class="cell-sub">{{ row.last_login_time.replace('T', ' ').slice(11, 16) }}</span>
+            </div>
+            <span v-else class="cell-sub">未登录</span>
+          </template>
         </el-table-column>
-        <el-table-column label="操作" width="175" :fixed="narrow ? false : 'right'">
+        <el-table-column label="操作" width="136" align="center">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button
@@ -702,6 +715,13 @@ watch(resolveRoleFromRoute, role => {
 .filter-grid label { display: grid; gap: 6px; font-size: 13px; color: #24375a; font-weight: 500; }
 .filter-grid :deep(.el-select), .filter-grid :deep(.el-input) { width: 100%; }
 .filter-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.users-table :deep(thead th .cell) { white-space: nowrap; }
+.users-table :deep(td .cell) { white-space: normal; line-height: 1.45; }
+.cell-stack { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cell-stack.center { align-items: center; }
+.cell-primary { color: #18181b; font-size: 13px; word-break: break-word; }
+.cell-sub { color: #71717a; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.cell-break { word-break: break-all; }
 .pagination-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 14px; flex-wrap: wrap; }
 .page-total { font-size: 13px; color: #52688d; }
 @media (max-width: 760px) {
