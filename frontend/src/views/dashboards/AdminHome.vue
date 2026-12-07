@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { STAT_ICONS } from '@/components/statIcons'
@@ -9,35 +9,6 @@ import { systemName } from '@/stores/app'
 import type { DashboardScopeMeta, DashboardStats, PassCountRow } from '@/types/api'
 
 const router = useRouter()
-
-/* ================= 欢迎横幅 ================= */
-/** 品牌文案跟随「系统设置 → 系统名称」, 写成 computed 才能改名后立即反映 */
-const slides = computed(() => [
-  {
-    title: `欢迎使用${systemName.value}`,
-    sub: '规范流程 · 提高效率 · 智能辅助 · 助力毕业',
-    art1: '以创新致未来',
-    art2: '用实践铸成长',
-  },
-  {
-    title: 'AI 智能辅助，毕设更高效',
-    sub: '模拟答辩 · 知识问答 · 进度分析 · PPT 大纲',
-    art1: '以智能提质量',
-    art2: '以数据促成长',
-  },
-  {
-    title: '全流程毕业设计管理',
-    sub: '选题 · 开题 · 中期 · 终期 · 毕业材料',
-    art1: '以规范立流程',
-    art2: '以协同促高效',
-  },
-])
-const slideIndex = ref(0)
-let slideTimer: number | undefined
-
-function switchSlide(i: number) {
-  slideIndex.value = i
-}
 
 /* ================= 实时业务数据 ================= */
 interface NamedValue { name: string; value: number }
@@ -64,10 +35,10 @@ const announcements = ref<{ tag: string; title: string; date: string }[]>([])
 const todos = ref<Todo[]>([])
 const submissions = ref<Submission[]>([])
 const pendingCounts = ref<{ label: string; count: number }[]>([])
-const palette = ['#b8c4d4', '#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6']
+const palette = ['#a1a1aa', '#1b5e4a', '#4a6b82', '#c08a34', '#9e474e', '#71717a']
 const dotColors: Record<string, string> = {
-  选题审核: '#f59e0b', 开题审核: '#3b82f6', 中期审核: '#13c2c2',
-  终期审核: '#8b5cf6', 毕业材料: '#ef4444',
+  选题审核: '#c08a34', 开题审核: '#4a6b82', 中期审核: '#1b5e4a',
+  终期审核: '#71717a', 毕业材料: '#9e474e',
 }
 function pct(value: number, total: number) { return total ? Math.round(value / total * 100) : 0 }
 /**
@@ -75,19 +46,19 @@ function pct(value: number, total: number) { return total ? Math.round(value / t
  * 卡片角标由它决定(completed_count=current_year, student_count/teacher_count/topic_count=all_years)。
  */
 const statCards = computed(() => [
-  { label: '学生总数', value: cards.student_count, icon: 'users', color: '#2563eb', bg: '#eff6ff',
+  { label: '学生总数', value: cards.student_count, icon: 'users', color: '#1b5e4a', bg: '#edf5f1',
     scope: scopeLabel(analyticsMeta.value, 'cards.student_count') },
-  { label: '教师总数', value: cards.teacher_count, icon: 'person', color: '#059669', bg: '#ecfdf5',
+  { label: '教师总数', value: cards.teacher_count, icon: 'person', color: '#3f3f46', bg: '#f3f3ef',
     scope: scopeLabel(analyticsMeta.value, 'cards.teacher_count') },
-  { label: '题目总数', value: cards.topic_count, icon: 'doc', color: '#6366f1', bg: '#eef2ff',
+  { label: '题目总数', value: cards.topic_count, icon: 'doc', color: '#3b5e73', bg: '#eef2f4',
     scope: scopeLabel(analyticsMeta.value, 'cards.topic_count') },
-  { label: '已选题人数', value: cards.selected_count, icon: 'case', color: '#d97706', bg: '#fffbeb',
-    ring: pct(cards.selected_count, cards.student_count), ringColor: '#d97706',
+  { label: '已选题人数', value: cards.selected_count, icon: 'case', color: '#925b0a', bg: '#fdf6e7',
+    ring: pct(cards.selected_count, cards.student_count), ringColor: '#c08a34',
     scope: scopeLabel(analyticsMeta.value, 'cards.selected_count') },
-  { label: '已完成', value: cards.completed_count, icon: 'cap', color: '#059669', bg: '#ecfdf5',
-    ring: pct(cards.completed_count, cards.student_count), ringColor: '#059669',
+  { label: '已完成', value: cards.completed_count, icon: 'cap', color: '#1b5e4a', bg: '#edf5f1',
+    ring: pct(cards.completed_count, cards.student_count), ringColor: '#1b5e4a',
     scope: scopeLabel(analyticsMeta.value, 'cards.completed_count') },
-  { label: '待审核事项', value: cards.pending_count, icon: 'bars', color: '#e11d48', bg: '#fff1f2',
+  { label: '待审核事项', value: cards.pending_count, icon: 'bars', color: '#9f2831', bg: '#fceef0',
     scope: scopeLabel(analyticsMeta.value, 'cards.pending_count') },
 ])
 const barRef = ref<HTMLElement>()
@@ -121,7 +92,7 @@ const renderCharts = usePageCharts(makeChart => {
     xAxis: { type: 'category', data: rateSource.map(item => item.name) },
     yAxis: { type: 'value', max: 100, axisLabel: { formatter: '{value}%' } },
     series: [{ type: 'line', smooth: true, data: rateSource.map(item => item.value),
-      itemStyle: { color: '#3b82f6' }, label: { show: true, position: 'top', formatter: '{c}%' } }],
+      itemStyle: { color: '#1b5e4a' }, lineStyle: { width: 2.2 }, label: { show: true, position: 'top', formatter: '{c}%', color: '#52525b' } }],
   })
   makeChart(pieRef.value)?.setOption({
     title: { text: String(cards.student_count), subtext: '学生总数', left: 'center', top: '32%',
@@ -139,16 +110,16 @@ const renderCharts = usePageCharts(makeChart => {
 })
 
 const ANN_TAG: Record<string, { label: string; color: string; bg: string }> = {
-  IMPORTANT: { label: '重要', color: '#f0564d', bg: '#fdecec' },
-  NOTICE: { label: '通知', color: '#1878fd', bg: '#e8f1fd' },
-  NORMAL: { label: '一般', color: '#e6822a', bg: '#fdf1e5' },
-  URGENT: { label: '紧急', color: '#f0564d', bg: '#fdecec' },
+  IMPORTANT: { label: '重要', color: '#9f2831', bg: '#fceef0' },
+  NOTICE: { label: '通知', color: '#1b5e4a', bg: '#edf5f1' },
+  NORMAL: { label: '一般', color: '#925b0a', bg: '#fdf6e7' },
+  URGENT: { label: '紧急', color: '#9f2831', bg: '#fceef0' },
 }
 const STATUS_PILL: Record<string, { color: string; bg: string }> = {
-  待审核: { color: '#e6822a', bg: '#fdf3e6' },
-  审核中: { color: '#1878fd', bg: '#e8f1fd' },
-  已通过: { color: '#3fb950', bg: '#e9f9ee' },
-  已退回: { color: '#f0564d', bg: '#fdecec' },
+  待审核: { color: '#925b0a', bg: '#fdf6e7' },
+  审核中: { color: '#3b5e73', bg: '#eef2f4' },
+  已通过: { color: '#1b5e4a', bg: '#edf5f1' },
+  已退回: { color: '#9f2831', bg: '#fceef0' },
 }
 const todoChips = computed(() => [{ label: '全部', count: pendingCounts.value.reduce((sum, item) => sum + item.count, 0) },
   ...pendingCounts.value])
@@ -189,42 +160,23 @@ async function loadActivity() {
   submissions.value = activity.data.submissions
 }
 
-onMounted(() => {
-  slideTimer = window.setInterval(() => { slideIndex.value = (slideIndex.value + 1) % slides.value.length }, 5000)
-  return Promise.allSettled([loadStatistics(), loadAnnouncements(), loadActivity()])
-})
-onUnmounted(() => window.clearInterval(slideTimer))
+onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadActivity()]))
 </script>
 
 <template>
   <div class="admin-home">
-    <!-- ===== 顶部教务总览横幅 ===== -->
-    <div class="banner">
-      <div class="banner-glow" aria-hidden="true" />
-      <transition name="banner-fade" mode="out-in">
-        <div :key="slideIndex" class="banner-inner">
-          <div class="banner-text">
-            <div class="banner-eyebrow">ADMINISTRATION CONSOLE</div>
-            <h1>{{ slides[slideIndex].title }}</h1>
-            <p>{{ slides[slideIndex].sub }}</p>
-          </div>
-          <div class="banner-actions">
-            <el-button type="primary" @click="router.push('/admin/ai-assistant')">Super-Agent 运维助手</el-button>
-            <el-button class="banner-ghost" @click="router.push('/admin/defense-schedule')">答辩排期</el-button>
-            <el-button class="banner-ghost" @click="router.push('/admin/settings')">系统设置</el-button>
-          </div>
-        </div>
-      </transition>
-      <div class="banner-dots">
-        <span
-          v-for="(_, i) in slides"
-          :key="i"
-          class="dot"
-          :class="{ active: slideIndex === i }"
-          @click="switchSlide(i)"
-        />
+    <!-- ===== 顶部简洁文档式页眉 ===== -->
+    <header class="editorial-head">
+      <div>
+        <h1>{{ systemName }}</h1>
+        <p>统筹全院毕业设计选题、过程审核、答辩排期与教学数据统计。</p>
       </div>
-    </div>
+      <div class="head-actions">
+        <el-button type="primary" @click="router.push('/admin/ai-assistant')">智能运维助手</el-button>
+        <el-button @click="router.push('/admin/defense-schedule')">答辩排期</el-button>
+        <el-button @click="router.push('/admin/settings')">系统设置</el-button>
+      </div>
+    </header>
 
     <!-- ===== 统计卡片 ===== -->
     <el-row :gutter="16" class="stat-row">
@@ -373,133 +325,60 @@ onUnmounted(() => window.clearInterval(slideTimer))
   gap: 16px;
 }
 
-/* ---------- 欢迎横幅 ---------- */
-.banner {
-  position: relative;
-  min-height: 124px;
-  padding: 24px 30px;
-  border-radius: 16px;
-  overflow: hidden;
-  background: #0b1220;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  box-shadow: 0 10px 28px -14px rgba(15, 23, 42, 0.35);
-}
-
-.banner-glow {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(500px circle at 85% 20%, rgba(37, 99, 235, 0.32), transparent 60%),
-    radial-gradient(360px circle at 10% 95%, rgba(14, 165, 233, 0.16), transparent 60%);
-  pointer-events: none;
-}
-
-.banner-inner {
-  position: relative;
-  z-index: 2;
+/* ---------- 顶部文档式页眉 ---------- */
+.editorial-head {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
   flex-wrap: wrap;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #e6e6e1;
 }
 
-.banner-eyebrow {
-  font-size: 11px;
+.editorial-head h1 {
+  margin: 0;
+  font-size: 22px;
   font-weight: 600;
-  letter-spacing: 0.12em;
-  color: #60a5fa;
-  margin-bottom: 6px;
-}
-
-.banner-text h1 {
-  margin: 0 0 6px;
-  font-size: 23px;
-  font-weight: 700;
-  color: #ffffff;
+  color: #18181b;
   letter-spacing: -0.02em;
 }
 
-.banner-text p {
-  margin: 0;
+.editorial-head p {
+  margin: 5px 0 0;
   font-size: 13.5px;
-  color: #94a3b8;
+  color: #71717a;
 }
 
-.banner-actions {
+.head-actions {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-}
-
-.banner-ghost {
-  background: rgba(255, 255, 255, 0.08) !important;
-  border-color: rgba(148, 163, 184, 0.28) !important;
-  color: #f8fafc !important;
-}
-
-.banner-ghost:hover {
-  background: rgba(255, 255, 255, 0.16) !important;
-}
-
-.banner-dots {
-  position: absolute;
-  right: 22px;
-  bottom: 12px;
-  z-index: 3;
-  display: flex;
-  gap: 6px;
-}
-
-.banner-dots .dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 4px;
-  background: rgba(148, 163, 184, 0.45);
-  cursor: pointer;
-  transition: all 0.25s;
-}
-
-.banner-dots .dot.active {
-  width: 20px;
-  background: #60a5fa;
-}
-
-.banner-fade-enter-active,
-.banner-fade-leave-active {
-  transition: opacity 0.35s;
-}
-
-.banner-fade-enter-from,
-.banner-fade-leave-to {
-  opacity: 0;
 }
 
 /* ---------- 统计卡片 ---------- */
 .stat-card {
   position: relative;
-  background: #fff;
-  border: 1px solid #e6ebf2;
-  border-radius: 14px;
-  padding: 16px 14px;
+  background: #ffffff;
+  border: 1px solid #e6e6e1;
+  border-radius: 10px;
+  padding: 15px 14px;
   display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
-  min-height: 100px;
+  align-items: center;
+  gap: 12px;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+  min-height: 98px;
 }
 
 .stat-card:hover {
-  transform: translateY(-2px);
-  border-color: #cbd8ea;
-  box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.1);
+  border-color: #d4d4cd;
+  background: #fafaf8;
 }
 
 .stat-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -507,49 +386,49 @@ onUnmounted(() => window.clearInterval(slideTimer))
 }
 
 .stat-icon svg {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
 }
 
 .stat-info {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .stat-info .value {
   font-size: 24px;
-  font-weight: 700;
-  color: #1f2d3d;
-  line-height: 1.15;
+  font-weight: 600;
+  color: #18181b;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.18;
+  margin-top: 3px;
 }
 
 .stat-info .label {
+  order: -1;
   font-size: 12.5px;
-  color: #8a97ad;
-  margin-top: 2px;
+  color: #71717a;
 }
 
 /* P8: 口径角标(当前学年/全部学年), 由 scope_map 决定 */
 .stat-info .scope-tag {
-  margin-left: 4px;
-  padding: 0 4px;
-  border-radius: 3px;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
   font-size: 10.5px;
-  color: #6b7a90;
-  background: #eef2f8;
-}
-
-.stat-info .trend {
-  font-size: 11.5px;
-  margin-top: 6px;
+  color: #71717a;
+  background: #f3f3ef;
 }
 
 .ring {
   --pct: 0;
-  --ring-color: #f59e0b;
+  --ring-color: #c08a34;
   position: absolute;
-  right: 10px;
-  top: 12px;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 42px;
   height: 42px;
   border-radius: 50%;
@@ -557,14 +436,15 @@ onUnmounted(() => window.clearInterval(slideTimer))
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(closest-side, #fff 72%, transparent 73% 100%),
-    conic-gradient(var(--ring-color) calc(var(--pct) * 1%), #eef1f6 0);
+    radial-gradient(closest-side, #ffffff 74%, transparent 75% 100%),
+    conic-gradient(var(--ring-color) calc(var(--pct) * 1%), #ecece6 0);
 }
 
 .ring span {
   font-size: 10.5px;
-  font-weight: 700;
-  color: #1f2d3d;
+  font-weight: 600;
+  color: #18181b;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- 卡片通用头 ---------- */
@@ -572,72 +452,67 @@ onUnmounted(() => window.clearInterval(slideTimer))
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .card-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
-  color: #1f2d3d;
+  color: #18181b;
 }
 
 .card-title i {
-  width: 4px;
-  height: 16px;
+  width: 3px;
+  height: 14px;
   border-radius: 2px;
-  background: #1878fd;
+  background: #1b5e4a;
 }
 
 .title-icon {
-  width: 17px;
-  height: 17px;
-  color: #1878fd;
+  width: 16px;
+  height: 16px;
+  color: #52525b;
 }
 
 .more {
   font-size: 12.5px;
-  color: #1878fd;
+  color: #1b5e4a;
   cursor: pointer;
   text-decoration: none;
 }
 
 .more:hover {
-  opacity: 0.8;
+  opacity: 0.78;
 }
 
 /* ---------- 图表卡片 ---------- */
 .chart-card {
-  padding: 12px 16px 4px;
+  padding: 16px 18px 8px;
 }
 
 .chart-box {
-  height: 232px;
+  height: 244px;
 }
 
 .batch-select {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12.5px;
-  color: #5e6d82;
-  border: 1px solid #dfe6f0;
+  font-size: 12px;
+  color: #71717a;
+  border: 1px solid #e6e6e1;
   border-radius: 6px;
-  padding: 4px 10px;
-  cursor: pointer;
-  background: #fff;
-}
-
-.batch-select:hover {
-  color: #1878fd;
-  border-color: #b8d3fd;
+  padding: 3px 9px;
+  cursor: default;
+  background: #fafaf8;
 }
 
 /* ---------- 列表卡片 ---------- */
 .list-card {
-  padding: 14px 16px 10px;
+  padding: 16px 18px 12px;
   min-height: 250px;
 }
 
@@ -645,8 +520,8 @@ onUnmounted(() => window.clearInterval(slideTimer))
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7.5px 2px;
-  border-bottom: 1px dashed #ebeef5;
+  padding: 8.5px 2px;
+  border-bottom: 1px solid #efefe9;
   cursor: pointer;
 }
 
@@ -658,28 +533,30 @@ onUnmounted(() => window.clearInterval(slideTimer))
   flex-shrink: 0;
   font-size: 11px;
   line-height: 1;
-  padding: 4px 8px;
-  border-radius: 4px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  font-weight: 500;
 }
 
 .ann-title {
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  color: #3b4a5f;
+  color: #27272a;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .ann-item:hover .ann-title {
-  color: #1878fd;
+  color: #1b5e4a;
 }
 
 .ann-date {
   flex-shrink: 0;
   font-size: 12px;
-  color: #a3adbd;
+  color: #71717a;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 待办 */
@@ -687,36 +564,36 @@ onUnmounted(() => window.clearInterval(slideTimer))
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .chip {
   font-size: 11.5px;
   line-height: 1;
-  padding: 5px 9px;
-  border-radius: 12px;
-  background: #f2f5f9;
-  color: #5e6d82;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: #f3f3ef;
+  color: #52525b;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.2s;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .chip:hover {
-  color: #1878fd;
+  color: #18181b;
 }
 
 .chip.active {
-  background: #1878fd;
-  color: #fff;
+  background: #18181b;
+  color: #ffffff;
 }
 
 .todo-item {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 2px;
-  border-bottom: 1px dashed #ebeef5;
+  padding: 8.5px 2px;
+  border-bottom: 1px solid #efefe9;
 }
 
 .todo-item:last-of-type {
@@ -724,8 +601,8 @@ onUnmounted(() => window.clearInterval(slideTimer))
 }
 
 .todo-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -734,7 +611,7 @@ onUnmounted(() => window.clearInterval(slideTimer))
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  color: #3b4a5f;
+  color: #27272a;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -743,13 +620,14 @@ onUnmounted(() => window.clearInterval(slideTimer))
 .todo-cat {
   flex-shrink: 0;
   font-size: 12px;
-  color: #8a97ad;
+  color: #71717a;
 }
 
 .todo-date {
   flex-shrink: 0;
   font-size: 12px;
-  color: #a3adbd;
+  color: #a1a1aa;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 提交记录可在卡片内滚动，长内容换行。 */
@@ -762,24 +640,25 @@ onUnmounted(() => window.clearInterval(slideTimer))
   overflow-wrap: anywhere;
   align-items: center;
   gap: 6px;
-  padding: 0 6px;
+  padding: 0 8px;
 }
 
 .mini-thead {
-  height: 30px;
-  background: #f5f7fa;
+  height: 32px;
+  background: #fafaf8;
+  border: 1px solid #efefe9;
   border-radius: 6px;
   font-size: 12px;
-  color: #5e6d82;
+  color: #52525b;
   font-weight: 600;
 }
 
 .mini-tr {
-  min-height: 36px;
+  min-height: 38px;
   padding-block: 6px;
-  border-bottom: 1px solid #f0f3f8;
+  border-bottom: 1px solid #efefe9;
   font-size: 12.5px;
-  color: #3b4a5f;
+  color: #3f3f46;
 }
 
 .mini-tr:last-of-type {
@@ -787,8 +666,9 @@ onUnmounted(() => window.clearInterval(slideTimer))
 }
 
 .col-time {
-  color: #8a97ad;
+  color: #71717a;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .col-status {
@@ -799,21 +679,11 @@ onUnmounted(() => window.clearInterval(slideTimer))
   display: inline-block;
   font-size: 11.5px;
   line-height: 1;
-  padding: 4px 9px;
-  border-radius: 10px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-weight: 500;
 }
 
-.banner { height: 150px; background: linear-gradient(90deg, #e3f2ff 0%, #e5f3ffc9 32%, #e9f5ff12 65%), url('/media/login-bg.png') right 83% / 100% auto; }
-.banner-illus { display: none; }
-.banner-text h1 { font-size: 31px; color: #091c3d; }
-.banner-art { right: 35px; color: #113b77; }
-.stat-info .label { order: -1; font-size: 13px; color: #637797; }
-.stat-info .value { font-size: 27px; }
-.stat-card { min-height: 114px; align-items: center; }
-.stat-icon { width: 50px; height: 50px; }
-.stat-icon svg { width: 28px; height: 28px; }
-.chart-box { height: 248px; }
-.batch-select { cursor: default; }
 @media (max-width: 1450px) {
   .stat-row :deep(.el-col) { max-width: 33.333%; flex: 0 0 33.333%; margin-bottom: 12px; }
   .stat-card:has(.ring) .stat-info { padding-right: 50px; }
@@ -824,9 +694,6 @@ onUnmounted(() => window.clearInterval(slideTimer))
 @media (max-width: 600px) {
   .stat-row :deep(.el-col) { max-width: 100%; flex: 0 0 100%; }
   .stat-card:has(.ring) .stat-info { padding-right: 0; }
-  .ring { top: auto; bottom: 12px; }
-  .banner-text { left: 18px; }
-  .banner-text h1 { font-size: 23px; }
-  .banner-art { display: none; }
+  .ring { top: auto; bottom: 12px; transform: none; }
 }
 </style>

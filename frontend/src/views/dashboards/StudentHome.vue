@@ -21,49 +21,64 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
 
 <template>
   <div class="student-home">
-    <!-- 顶部欢迎与课题主卡 -->
-    <section class="hero-card">
-      <div class="hero-glow" aria-hidden="true" />
-      <div class="hero-main">
-        <div class="hero-eyebrow">STUDENT WORKSPACE</div>
+    <!-- 简洁文档式页面页眉（无暗色发光块） -->
+    <header class="editorial-head">
+      <div>
         <h1>你好，{{ userStore.user?.real_name || '同学' }}</h1>
-        <div v-if="progress.status === 'loading'" aria-label="正在加载课题" aria-busy="true" class="hero-skel">
-          <el-skeleton :rows="1" />
-        </div>
-        <div v-else-if="progress.status === 'error'" class="hero-err" role="status">
-          课题和流程节点读取失败。<el-button link type="primary" @click="progress.load">重试</el-button>
-        </div>
-        <template v-else>
-          <p class="hero-topic">{{ topic || '尚未选择毕业设计题目' }}</p>
-          <div class="hero-meta">
-            <span class="meta-pill">指导教师 · {{ progress.data?.teacher_name || '待确认' }}</span>
-            <span v-if="stage" class="meta-pill accent">当前阶段 · {{ stage }}</span>
-            <span v-if="deadline" class="meta-pill">下一节点 · {{ deadline.slice(0, 10) }}</span>
-          </div>
-          <div class="hero-actions">
-            <el-button v-if="!topic" type="primary" @click="router.push('/student/topics')">前往题目中心选题</el-button>
-            <el-button v-else type="primary" @click="router.push('/student/my-tasks')">查看我的任务</el-button>
-            <el-button v-if="aiEnabled" class="ghost-btn" @click="router.push('/student/ai-chat')">进入 Super-Agent 问答</el-button>
-          </div>
-        </template>
+        <p>按阶段节点推进毕业设计材料提交与答辩准备。</p>
       </div>
-    </section>
+      <div class="head-actions">
+        <el-button v-if="!topic" type="primary" @click="router.push('/student/topics')">前往题目中心</el-button>
+        <el-button v-else type="primary" @click="router.push('/student/my-tasks')">查看我的任务</el-button>
+        <el-button v-if="aiEnabled" @click="router.push('/student/ai-chat')">知识问答</el-button>
+      </div>
+    </header>
 
-    <!-- 流程进度轴 -->
-    <section class="page-card timeline-card">
-      <div class="card-head-row">
-        <h3 class="block-title">毕业设计全流程节点</h3>
-        <el-button link type="primary" @click="router.push('/student/progress')">查看完整进度</el-button>
+    <!-- 课题与进度总览卡片 -->
+    <section class="page-card overview-card">
+      <div v-if="progress.status === 'loading'" aria-label="正在加载课题" aria-busy="true">
+        <el-skeleton :rows="2" />
       </div>
-      <el-skeleton v-if="progress.status === 'loading'" :rows="1" aria-label="正在加载流程节点" aria-busy="true" />
-      <template v-else-if="progress.status === 'ready'">
-        <ProcessTimeline v-if="progress.data?.timeline?.length" :timeline="progress.data.timeline" />
-        <el-empty v-else description="选题后显示各阶段进度" :image-size="45" />
+      <div v-else-if="progress.status === 'error'" class="load-error" role="status">
+        课题和流程节点读取失败。<el-button link type="primary" @click="progress.load">重试</el-button>
+      </div>
+      <template v-else>
+        <div class="topic-header">
+          <div>
+            <div class="topic-kicker">当前课题</div>
+            <h2>{{ topic || '尚未选择毕业设计题目' }}</h2>
+          </div>
+          <el-tag v-if="stage" type="primary" effect="light">{{ stage }}</el-tag>
+        </div>
+
+        <div class="meta-strip">
+          <div class="meta-cell">
+            <span>指导教师</span>
+            <strong>{{ progress.data?.teacher_name || '待确认' }}</strong>
+          </div>
+          <div class="meta-cell">
+            <span>当前阶段</span>
+            <strong>{{ stage || '待开始' }}</strong>
+          </div>
+          <div class="meta-cell">
+            <span>下一节点</span>
+            <strong>{{ deadline ? deadline.slice(0, 10) : '以学院通知为准' }}</strong>
+          </div>
+          <div class="meta-cell">
+            <span>总体完成度</span>
+            <strong>{{ percent != null ? `${percent}%` : '—' }}</strong>
+          </div>
+        </div>
+
+        <div class="timeline-wrap">
+          <ProcessTimeline v-if="progress.data?.timeline?.length" :timeline="progress.data.timeline" />
+          <el-empty v-else description="选题通过后展示各阶段流程节点" :image-size="44" />
+        </div>
       </template>
     </section>
 
-    <!-- 主体 Bento 网格 -->
-    <div class="home-bottom" :class="{ 'no-ai': !aiEnabled }">
+    <!-- 底部平铺网格 -->
+    <div class="home-grid" :class="{ 'no-ai': !aiEnabled }">
       <section class="page-card">
         <div class="card-head-row">
           <h3 class="block-title">当前待办</h3>
@@ -79,22 +94,22 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
             <span>{{ t }}</span>
           </div>
         </div>
-        <el-empty v-else description="当前暂无待办事项，保持良好节奏" :image-size="56" />
+        <el-empty v-else description="当前暂无待办事项" :image-size="52" />
       </section>
 
       <section class="page-card home-progress">
         <div class="card-head-row">
-          <h3 class="block-title">总体完成度</h3>
-          <el-tag v-if="stage" size="small" effect="light">{{ stage }}</el-tag>
+          <h3 class="block-title">进度概览</h3>
+          <el-button link type="primary" @click="router.push('/student/progress')">查看详情</el-button>
         </div>
         <div class="progress-body">
           <el-progress
             v-if="percent != null"
             type="circle"
             :percentage="percent"
-            :stroke-width="14"
-            :width="156"
-            color="#2563eb"
+            :stroke-width="10"
+            :width="148"
+            color="#1b5e4a"
           />
           <el-skeleton-item
             v-else-if="home.status === 'loading' || progress.status === 'loading'"
@@ -105,42 +120,39 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
           />
           <div v-else class="load-error">暂时无法读取进度</div>
         </div>
-        <div class="progress-foot">
-          <el-button link type="primary" @click="router.push('/student/progress')">查看阶段详情与风险评估 →</el-button>
-        </div>
       </section>
 
-      <section v-if="aiEnabled" class="page-card ai-hub-card">
+      <section v-if="aiEnabled" class="page-card">
         <div class="card-head-row">
-          <h3 class="block-title">AI 智能工作台</h3>
-          <el-tag size="small" type="primary" effect="plain">Agent-RAG</el-tag>
+          <h3 class="block-title">辅助工具</h3>
+          <el-button link type="primary" @click="router.push('/student/ai-knowledge')">知识库管理</el-button>
         </div>
-        <div class="ai-tile-stack">
-          <div class="ai-tile primary" @click="router.push('/student/ai-chat')">
+        <div class="tool-list">
+          <div class="tool-row" @click="router.push('/student/ai-chat')">
             <div>
-              <h4>Super-Agent 知识问答</h4>
-              <p>多步检索论文、源码与答辩规范，实时溯源引用</p>
+              <h4>知识问答</h4>
+              <p>检索个人论文、报告与学院答辩规范</p>
             </div>
-            <el-button type="primary" size="small">去提问</el-button>
+            <span class="tool-go">进入 →</span>
           </div>
-          <div class="ai-tile" @click="router.push('/student/ai-defense')">
+          <div class="tool-row" @click="router.push('/student/ai-defense')">
             <div>
-              <h4>AI 模拟答辩练习</h4>
-              <p>基于个人知识库沉浸式演练并生成弱项诊断报告</p>
+              <h4>模拟答辩练习</h4>
+              <p>基于已索引材料进行答辩模拟并生成改进建议</p>
             </div>
-            <el-button size="small">开始训练</el-button>
+            <span class="tool-go">进入 →</span>
           </div>
-          <div class="ai-tile" @click="router.push('/student/ai-ppt')">
+          <div class="tool-row" @click="router.push('/student/ai-ppt')">
             <div>
-              <h4>答辩 PPT 大纲流式生成</h4>
-              <p>自动提炼论文亮点与图表建议，一键导出 PPTX</p>
+              <h4>答辩 PPT 大纲</h4>
+              <p>提炼演示结构与讲解要点，支持导出 PPTX</p>
             </div>
-            <el-button size="small">去生成</el-button>
+            <span class="tool-go">进入 →</span>
           </div>
         </div>
       </section>
 
-      <section class="page-card home-ann">
+      <section class="page-card">
         <div class="card-head-row">
           <h3 class="block-title">系统公告</h3>
           <el-button link type="primary" @click="router.push('/announcements')">查看全部</el-button>
@@ -151,12 +163,11 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
         </div>
         <div v-else-if="announcements.data?.length" class="ann-list">
           <div v-for="a in announcements.data" :key="a.id" class="ann-row" @click="router.push('/announcements')">
-            <span class="ann-dot" />
             <span class="ann-title" :title="a.title">{{ a.title }}</span>
             <span class="ann-date">{{ (a.publish_time || '').slice(5, 10) }}</span>
           </div>
         </div>
-        <el-empty v-else description="暂无系统公告" :image-size="55" />
+        <el-empty v-else description="暂无系统公告" :image-size="52" />
       </section>
     </div>
   </div>
@@ -169,100 +180,86 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
   gap: 18px;
 }
 
-.hero-card {
-  position: relative;
-  border-radius: 16px;
-  padding: 28px 32px;
-  background: #0b1220;
-  color: #f8fafc;
-  overflow: hidden;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  box-shadow: 0 10px 28px -12px rgba(15, 23, 42, 0.35);
+.editorial-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
 }
 
-.hero-glow {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(520px circle at 90% 15%, rgba(37, 99, 235, 0.35), transparent 62%),
-    radial-gradient(400px circle at 15% 100%, rgba(14, 165, 233, 0.18), transparent 60%);
-  pointer-events: none;
-}
-
-.hero-main {
-  position: relative;
-  z-index: 1;
-}
-
-.hero-eyebrow {
-  font-size: 11px;
+.editorial-head h1 {
+  margin: 0 0 4px;
+  font-size: 24px;
   font-weight: 600;
-  letter-spacing: 0.12em;
-  color: #60a5fa;
-  margin-bottom: 8px;
-}
-
-.hero-main h1 {
-  margin: 0 0 8px;
-  font-size: 26px;
-  font-weight: 700;
   letter-spacing: -0.025em;
-  color: #ffffff;
+  color: #18181b;
 }
 
-.hero-topic {
-  margin: 0 0 16px;
-  font-size: 16px;
-  font-weight: 500;
-  color: #e2e8f0;
-  line-height: 1.5;
+.editorial-head p {
+  margin: 0;
+  font-size: 13.5px;
+  color: #71717a;
 }
 
-.hero-meta {
+.head-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 20px;
-}
-
-.meta-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 11px;
-  border-radius: 99px;
-  font-size: 12px;
-  color: #cbd5e1;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(148, 163, 184, 0.16);
-}
-
-.meta-pill.accent {
-  color: #93c5fd;
-  background: rgba(37, 99, 235, 0.22);
-  border-color: rgba(96, 165, 250, 0.35);
-}
-
-.hero-actions {
-  display: flex;
-  flex-wrap: wrap;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
-.ghost-btn {
-  background: rgba(255, 255, 255, 0.08) !important;
-  border-color: rgba(148, 163, 184, 0.28) !important;
-  color: #f8fafc !important;
+.overview-card {
+  padding: 24px 26px;
 }
 
-.ghost-btn:hover {
-  background: rgba(255, 255, 255, 0.16) !important;
+.topic-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 18px;
 }
 
-.hero-err { color: #cbd5e1; font-size: 13.5px; }
-.hero-skel { max-width: 420px; margin-top: 8px; }
+.topic-kicker {
+  font-size: 12px;
+  color: #71717a;
+  margin-bottom: 4px;
+}
 
-.timeline-card {
-  padding: 20px 24px 22px;
+.topic-header h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: #18181b;
+  line-height: 1.4;
+}
+
+.meta-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid #ededeb;
+  border-bottom: 1px solid #ededeb;
+  padding: 14px 0;
+  gap: 16px;
+}
+
+.meta-cell span {
+  display: block;
+  font-size: 12px;
+  color: #71717a;
+  margin-bottom: 3px;
+}
+
+.meta-cell strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.timeline-wrap {
+  padding-top: 22px;
 }
 
 .card-head-row {
@@ -277,45 +274,45 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
   margin-bottom: 0;
 }
 
-.home-bottom {
+.home-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
 }
 
-.home-bottom > section {
+.home-grid > section {
   display: flex;
   flex-direction: column;
-  min-height: 280px;
+  min-height: 256px;
 }
 
-.load-error { font-size: 13.5px; color: #64748b; }
+.load-error { font-size: 13.5px; color: #71717a; }
 
 .todo-list {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 
 .home-todo {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 12px 14px;
-  background: #f8fafc;
-  border: 1px solid #edf1f7;
-  border-radius: 10px;
+  padding: 11px 13px;
+  background: #fafaf8;
+  border: 1px solid #ededeb;
+  border-radius: 6px;
   font-size: 13.5px;
-  color: #334155;
+  color: #3f3f46;
   line-height: 1.5;
 }
 
 .todo-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #2563eb;
-  margin-top: 6px;
+  background: #1b5e4a;
+  margin-top: 7px;
   flex-shrink: 0;
 }
 
@@ -324,98 +321,81 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px 0;
 }
 
 .progress-placeholder {
   display: block;
-  width: 156px;
-  height: 156px;
+  width: 148px;
+  height: 148px;
 }
 
-.progress-foot {
-  text-align: center;
-  padding-top: 6px;
-}
-
-.ai-tile-stack {
+.tool-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
 
-.ai-tile {
+.tool-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 13px 15px;
-  border-radius: 10px;
-  background: #f8fafc;
-  border: 1px solid #e6ebf2;
+  padding: 12px 6px;
+  border-bottom: 1px solid #efefea;
   cursor: pointer;
-  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.15s ease;
+  transition: background-color 0.14s ease;
 }
 
-.ai-tile:hover {
-  border-color: #bfdbfe;
-  background: #f0f6ff;
-  transform: translateY(-1px);
+.tool-row:last-child {
+  border-bottom: 0;
 }
 
-.ai-tile.primary {
-  background: #eff6ff;
-  border-color: #bfdbfe;
+.tool-row:hover {
+  background: #fafaf8;
 }
 
-.ai-tile h4 {
-  margin: 0 0 3px;
+.tool-row h4 {
+  margin: 0 0 2px;
   font-size: 14px;
   font-weight: 600;
-  color: #0f172a;
+  color: #18181b;
 }
 
-.ai-tile.primary h4 {
-  color: #1d4ed8;
-}
-
-.ai-tile p {
+.tool-row p {
   margin: 0;
-  font-size: 12px;
-  color: #64748b;
-  line-height: 1.5;
+  font-size: 12.5px;
+  color: #71717a;
+}
+
+.tool-go {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #1b5e4a;
+  white-space: nowrap;
 }
 
 .ann-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
 .ann-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  background: #f8fafc;
-  border: 1px solid #edf1f7;
-  border-radius: 9px;
-  font-size: 13px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 6px;
+  border-bottom: 1px solid #efefea;
+  font-size: 13.5px;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.14s ease;
+}
+
+.ann-row:last-child {
+  border-bottom: 0;
 }
 
 .ann-row:hover {
-  background: #eff6ff;
-  border-color: #dbeafe;
-}
-
-.ann-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #94a3b8;
-  flex-shrink: 0;
+  background: #fafaf8;
 }
 
 .ann-title {
@@ -424,19 +404,18 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #1e293b;
-  font-weight: 500;
+  color: #27272a;
 }
 
 .ann-date {
   flex-shrink: 0;
   font-size: 12px;
-  color: #94a3b8;
+  color: #a1a1aa;
 }
 
 @media (max-width: 960px) {
-  .home-bottom { grid-template-columns: 1fr; }
-  .home-bottom > section { min-height: 0; }
-  .hero-card { padding: 22px 20px; }
+  .meta-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-grid { grid-template-columns: 1fr; }
+  .home-grid > section { min-height: 0; }
 }
 </style>

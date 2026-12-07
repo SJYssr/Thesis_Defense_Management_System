@@ -278,11 +278,10 @@ const suggestions = [
     <div class="chat-header">
       <div class="header-left">
         <div class="title-row">
-          <span class="ai-emblem" aria-hidden="true">✦</span>
           <h3 class="page-title">{{ pageTitle }}</h3>
         </div>
         <div v-if="capabilities" class="arch-badges">
-          <el-tag size="small" effect="plain" type="primary">{{ capabilities.architecture.orchestration }}</el-tag>
+          <el-tag size="small" effect="plain" type="info">{{ capabilities.architecture.orchestration }}</el-tag>
           <el-tag v-if="vectorModeTag" size="small" effect="light" :type="vectorModeTag.type">
             {{ vectorModeTag.text }}
           </el-tag>
@@ -319,7 +318,6 @@ const suggestions = [
     <div ref="listRef" class="chat-list" @scroll.passive="updateFollowing">
       <div ref="conversationRef" class="chat-stream">
         <div v-if="!hasMessages" class="welcome-stage">
-          <div class="welcome-badge">SUPER-AGENT · AGENT-RAG</div>
           <h2>{{ pageTitle }}</h2>
           <p class="welcome-sub">{{ pageSubtitle }}</p>
           <div class="prompt-grid">
@@ -337,7 +335,6 @@ const suggestions = [
         </div>
 
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
-          <div v-if="m.role === 'assistant'" class="msg-avatar ai">✦</div>
           <div class="bubble">
             <template v-if="m.role === 'user'">{{ m.content }}</template>
             <template v-else>
@@ -432,9 +429,8 @@ const suggestions = [
   display: flex;
   flex-direction: column;
   background: #ffffff;
-  border: 1px solid #e6ebf2;
-  border-radius: 16px;
-  box-shadow: 0 2px 12px -4px rgba(15, 23, 42, 0.06);
+  border: 1px solid #e6e6e1;
+  border-radius: 10px;
   overflow: hidden;
 }
 
@@ -445,7 +441,7 @@ const suggestions = [
   flex-wrap: wrap;
   gap: 10px;
   padding: 14px 22px;
-  border-bottom: 1px solid #edf1f7;
+  border-bottom: 1px solid #efefe9;
   background: #ffffff;
 }
 
@@ -460,19 +456,6 @@ const suggestions = [
   display: flex;
   align-items: center;
   gap: 9px;
-}
-
-.ai-emblem {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #2563eb, #1d4ed8);
-  color: #fff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  box-shadow: 0 3px 10px -2px rgba(37, 99, 235, 0.45);
 }
 
 .arch-badges {
@@ -498,13 +481,13 @@ const suggestions = [
   align-items: center;
   gap: 7px;
   padding: 4px 10px;
-  border-radius: 99px;
-  background: #f8fafc;
-  border: 1px solid #e6ebf2;
+  border-radius: 7px;
+  background: #fafaf8;
+  border: 1px solid #e6e6e1;
 }
 
 .agent-switch-label {
-  color: #475569;
+  color: #52525b;
   font-size: 12.5px;
   font-weight: 500;
 }
@@ -517,84 +500,69 @@ const suggestions = [
   flex: 1;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  background: #f8fafc;
-  padding: 20px 22px;
+  background: #fafaf8;
+  padding: 22px 24px;
 }
 
 .chat-stream {
-  max-width: 920px;
+  max-width: 860px;
   margin: 0 auto;
 }
 
 .welcome-stage {
-  padding: 36px 8px 20px;
-  text-align: center;
-}
-
-.welcome-badge {
-  display: inline-block;
-  padding: 4px 11px;
-  border-radius: 99px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  color: #2563eb;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  margin-bottom: 14px;
+  padding: 44px 8px 24px;
+  text-align: left;
 }
 
 .welcome-stage h2 {
   margin: 0 0 8px;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  color: #0f172a;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #18181b;
 }
 
 .welcome-sub {
-  margin: 0 auto 28px;
-  max-width: 56ch;
-  font-size: 14px;
-  color: #64748b;
+  margin: 0 0 26px;
+  max-width: 60ch;
+  font-size: 13.5px;
+  color: #71717a;
 }
 
 .prompt-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
   text-align: left;
 }
 
 .prompt-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 15px 17px;
-  border-radius: 12px;
+  gap: 5px;
+  padding: 14px 16px;
+  border-radius: 9px;
   background: #ffffff;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #e6e6e1;
   cursor: pointer;
   text-align: left;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .prompt-card:hover {
-  border-color: #93c5fd;
-  box-shadow: 0 6px 18px -6px rgba(37, 99, 235, 0.14);
-  transform: translateY(-1px);
+  border-color: #b4d1c7;
+  background: #fbfdfb;
 }
 
 .prompt-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: #0f172a;
+  color: #18181b;
 }
 
 .prompt-desc {
   font-size: 12.5px;
-  color: #64748b;
+  color: #71717a;
   line-height: 1.55;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -613,41 +581,26 @@ const suggestions = [
   justify-content: flex-end;
 }
 
-.msg-avatar.ai {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: #0b1220;
-  color: #60a5fa;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
 .bubble {
   max-width: 82%;
   padding: 13px 17px;
-  border-radius: 14px;
+  border-radius: 10px;
   font-size: 14px;
   line-height: 1.75;
 }
 
 .msg.user .bubble {
-  background: #2563eb;
-  color: #ffffff;
-  border-bottom-right-radius: 4px;
-  box-shadow: 0 4px 14px -4px rgba(37, 99, 235, 0.45);
+  background: #efefea;
+  border: 1px solid #e4e4de;
+  color: #18181b;
+  border-bottom-right-radius: 3px;
   white-space: pre-wrap;
 }
 
 .msg.assistant .bubble {
   background: #ffffff;
-  border: 1px solid #e6ebf2;
-  border-top-left-radius: 4px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  border: 1px solid #e6e6e1;
+  border-top-left-radius: 3px;
   flex: 1;
   max-width: 100%;
 }
@@ -655,9 +608,9 @@ const suggestions = [
 .step-collapse {
   margin-bottom: 12px;
   border-top: none;
-  border-bottom: 1px solid #edf1f7;
-  background: #f8fafc;
-  border-radius: 10px;
+  border: 1px solid #efefe9;
+  background: #fafaf8;
+  border-radius: 8px;
   padding: 2px 12px;
 }
 
@@ -665,8 +618,8 @@ const suggestions = [
   background: transparent;
   border-bottom: none;
   height: 34px;
-  font-size: 13px;
-  color: #475569;
+  font-size: 12.5px;
+  color: #52525b;
   font-weight: 500;
 }
 
@@ -698,15 +651,15 @@ const suggestions = [
   gap: 8px;
   flex-wrap: wrap;
   font-size: 12px;
-  color: #475569;
+  color: #52525b;
 }
 
 .step-row.forced .step-thought {
-  color: #d97706;
+  color: #925b0a;
 }
 
 .step-tool {
-  color: #2563eb;
+  color: #1b5e4a;
   font-weight: 500;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -718,7 +671,7 @@ const suggestions = [
 }
 
 .step-meta {
-  color: #94a3b8;
+  color: #a1a1aa;
 }
 
 .step-observation {
@@ -726,17 +679,17 @@ const suggestions = [
   margin: 2px 0 0;
   padding: 6px 10px;
   background: #ffffff;
-  border: 1px solid #e6ebf2;
-  border-left: 3px solid #94a3b8;
-  border-radius: 6px;
-  color: #64748b;
+  border: 1px solid #e6e6e1;
+  border-left: 2.5px solid #1b5e4a;
+  border-radius: 5px;
+  color: #71717a;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .cursor {
   animation: blink 0.8s infinite;
-  color: #2563eb;
+  color: #1b5e4a;
 }
 
 @keyframes blink {
@@ -746,13 +699,13 @@ const suggestions = [
 .citations {
   margin-top: 12px;
   padding: 10px 12px;
-  border-radius: 10px;
-  background: #f8fafc;
-  border: 1px solid #e6ebf2;
+  border-radius: 8px;
+  background: #fafaf8;
+  border: 1px solid #e6e6e1;
 }
 
 .citations-head {
-  color: #475569;
+  color: #52525b;
   font-weight: 600;
   font-size: 12px;
   margin-bottom: 6px;
@@ -762,18 +715,18 @@ const suggestions = [
   display: flex;
   gap: 6px;
   font-size: 12px;
-  color: #475569;
+  color: #52525b;
   line-height: 1.6;
   margin-bottom: 4px;
 }
 
 .citation-no {
-  color: #64748b;
+  color: #71717a;
   font-weight: 600;
 }
 
 .citation-meta {
-  color: #2563eb;
+  color: #1b5e4a;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -786,7 +739,7 @@ const suggestions = [
 .unverified-hint {
   margin-top: 8px;
   font-size: 12px;
-  color: #94a3b8;
+  color: #a1a1aa;
 }
 
 .verify-alert {
@@ -796,17 +749,17 @@ const suggestions = [
 .degraded-hint {
   margin-top: 8px;
   font-size: 12px;
-  color: #b45309;
+  color: #925b0a;
 }
 
 .composer-wrap {
   padding: 14px 22px 16px;
   background: #ffffff;
-  border-top: 1px solid #edf1f7;
+  border-top: 1px solid #efefe9;
 }
 
 .input-bar {
-  max-width: 920px;
+  max-width: 860px;
   margin: 0 auto;
   display: flex;
   gap: 10px;
@@ -817,6 +770,5 @@ const suggestions = [
   .prompt-grid { grid-template-columns: 1fr; }
   .chat-list { padding: 14px; }
   .composer-wrap { padding: 12px 14px; }
-  .msg-avatar.ai { display: none; }
 }
 </style>

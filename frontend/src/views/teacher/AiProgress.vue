@@ -59,7 +59,7 @@
           </div>
           <div v-if="busy" class="ai-conclusion streaming-box">
             <div class="ai-risk-row">
-              <el-icon class="is-loading" color="#2563eb"><Loading /></el-icon>
+              <el-icon class="is-loading" color="#1b5e4a"><Loading /></el-icon>
               <span class="stream-stage">{{ currentTask?.stageText || '正在流式分析中…' }}</span>
               <small v-if="currentTask?.snapshot" class="muted-note">
                 规则引擎: {{ riskCn(currentTask.snapshot.rule_risk) }} · 进度 {{ currentTask.snapshot.progress_percent }}%
@@ -214,13 +214,13 @@ const WARN_ICON = '<path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/
 const students = ref<any[]>([])
 const counts = reactive<Record<string, number | null>>({ all: null, normal: null, warning: null, high: null })
 const statCards = computed(() => [
-  { label: '指导学生总数', value: counts.all, icon: USERS_ICON, tileBg: '#d7f0fe', iconColor: '#2563eb' },
-  { label: '进度正常', value: counts.normal, icon: CHECK_ICON, tileBg: '#ddfef0', iconColor: '#22c55e',
-    ring: pctOf(counts.normal, counts.all), ringColor: '#22c55e' },
-  { label: '进度滞后', value: counts.warning, icon: CLOCK_ICON, tileBg: '#fef5ea', iconColor: '#f59e0b',
-    ring: pctOf(counts.warning, counts.all), ringColor: '#f59e0b' },
-  { label: '存在风险', value: counts.high, icon: WARN_ICON, tileBg: '#fee7ed', iconColor: '#ef4444',
-    ring: pctOf(counts.high, counts.all), ringColor: '#ef4444' },
+  { label: '指导学生总数', value: counts.all, icon: USERS_ICON, tileBg: '#f3f3ef', iconColor: '#3f3f46' },
+  { label: '进度正常', value: counts.normal, icon: CHECK_ICON, tileBg: '#edf5f1', iconColor: '#1b5e4a',
+    ring: pctOf(counts.normal, counts.all), ringColor: '#1b5e4a' },
+  { label: '进度滞后', value: counts.warning, icon: CLOCK_ICON, tileBg: '#fdf6e7', iconColor: '#925b0a',
+    ring: pctOf(counts.warning, counts.all), ringColor: '#c08a34' },
+  { label: '存在风险', value: counts.high, icon: WARN_ICON, tileBg: '#fceef0', iconColor: '#9f2831',
+    ring: pctOf(counts.high, counts.all), ringColor: '#9e474e' },
 ])
 function pctOf(value: number | null | undefined, all: number | null | undefined) {
   return value !== null && value !== undefined && all ? Math.round((value / all) * 100) : 0
@@ -229,7 +229,7 @@ function pctOf(value: number | null | undefined, all: number | null | undefined)
 const STAGE_CN: Record<string, string> = {
   SELECTION: '选题', OPENING: '开题报告', MIDTERM: '中期答辩', FINAL: '终期答辩', MATERIAL: '毕业材料', COMPLETED: '已完成',
 }
-const STAGE_COLORS = ['#94a3b8', '#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6']
+const STAGE_COLORS = ['#a1a1aa', '#1b5e4a', '#4a6b82', '#c08a34', '#9e474e', '#71717a']
 
 const stageDistribution = computed(() => {
   const groups = new Map<string, number>()
@@ -241,9 +241,9 @@ const stageDistribution = computed(() => {
 })
 
 const riskDistribution = computed(() => [
-  { name: '正常', value: counts.normal || 0, color: '#3b82f6' },
-  { name: '进度滞后', value: counts.warning || 0, color: '#f59e0b' },
-  { name: '严重滞后', value: counts.high || 0, color: '#ef4444' },
+  { name: '正常', value: counts.normal || 0, color: '#1b5e4a' },
+  { name: '进度滞后', value: counts.warning || 0, color: '#c08a34' },
+  { name: '严重滞后', value: counts.high || 0, color: '#9e474e' },
 ].filter(r => r.value > 0))
 
 const riskStudents = computed(() =>
@@ -252,9 +252,9 @@ const riskStudents = computed(() =>
     .map((s, i) => ({ ...s, index: i + 1 })))
 
 function barColor(risk: string) {
-  if (risk === 'HIGH') return '#ef4444'
-  if (risk === 'WARNING') return '#f59e0b'
-  return '#3b82f6'
+  if (risk === 'HIGH') return '#9e474e'
+  if (risk === 'WARNING') return '#c08a34'
+  return '#1b5e4a'
 }
 function riskCn(risk: string) {
   return risk === 'HIGH' ? '严重风险' : risk === 'WARNING' ? '轻度滞后' : '正常'
@@ -394,63 +394,64 @@ onMounted(load)
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .stat-card {
   position: relative;
-  background: #fff;
-  border-radius: 8px;
-  padding: 14px;
+  background: #ffffff;
+  border: 1px solid #e6e6e1;
+  border-radius: 10px;
+  padding: 15px 16px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
   min-height: 88px;
 }
 .stat-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
-.stat-icon svg { width: 22px; height: 22px; }
-.stat-info { flex: 1; min-width: 0; padding-right: 44px; }
+.stat-icon svg { width: 20px; height: 20px; }
+.stat-info { flex: 1; min-width: 0; padding-right: 46px; }
 .stat-num {
-  font-size: 26px;
-  font-weight: 700;
-  color: #1f2d3d;
-  font-family: 'DIN Alternate', 'Helvetica Neue', sans-serif;
+  font-size: 25px;
+  font-weight: 600;
+  color: #18181b;
+  font-variant-numeric: tabular-nums;
   line-height: 1.15;
 }
-.stat-label { font-size: 12.5px; color: #8a97ad; margin-top: 2px; }
+.stat-label { font-size: 12.5px; color: #71717a; margin-top: 3px; }
 .stat-ring {
   --pct: 0;
-  --ring-color: #f59e0b;
+  --ring-color: #c08a34;
   position: absolute;
   right: 12px;
-  top: 14px;
-  width: 46px;
-  height: 46px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(closest-side, #fff 72%, transparent 73% 100%),
-    conic-gradient(var(--ring-color) calc(var(--pct) * 1%), #eef1f6 0);
+    radial-gradient(closest-side, #ffffff 74%, transparent 75% 100%),
+    conic-gradient(var(--ring-color) calc(var(--pct) * 1%), #ecece6 0);
 }
-.stat-ring span { font-size: 10px; font-weight: 600; color: #5a6b80; }
+.stat-ring span { font-size: 10px; font-weight: 600; color: #18181b; font-variant-numeric: tabular-nums; }
 
 /* 图表卡 */
-.chart-row { margin-bottom: 12px; }
+.chart-row { margin-bottom: 14px; }
 .chart-card {
-  background: #fff;
-  border-radius: 8px;
-  padding: 14px 16px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  background: #ffffff;
+  border: 1px solid #e6e6e1;
+  border-radius: 10px;
+  padding: 16px 18px;
   min-height: 300px;
   display: flex;
   flex-direction: column;
@@ -467,12 +468,12 @@ onMounted(load)
   gap: 8px;
   font-size: 14px;
   font-weight: 600;
-  color: #1f2d3d;
+  color: #18181b;
 }
-.head-title i { width: 14px; height: 14px; border-radius: 4px; background: #1878fd; }
-.head-title i.head-ai { background: #8b5cf6; }
-.head-title i.head-warn { background: #f59e0b; }
-.head-time { margin-left: auto; font-size: 11px; color: #a8b3c5; }
+.head-title i { width: 3px; height: 14px; border-radius: 2px; background: #1b5e4a; }
+.head-title i.head-ai { background: #18181b; }
+.head-title i.head-warn { background: #c08a34; }
+.head-time { margin-left: auto; font-size: 11px; color: #a1a1aa; }
 .chart-box { flex: 1; min-height: 230px; }
 
 .donut-wrap { display: flex; align-items: center; gap: 10px; flex: 1; }
@@ -486,58 +487,60 @@ onMounted(load)
   text-align: center;
   pointer-events: none;
 }
-.donut-center b { display: block; font-size: 26px; color: #1f2d3d; line-height: 1.1; }
-.donut-center span { font-size: 11px; color: #8a97ad; }
+.donut-center b { display: block; font-size: 25px; color: #18181b; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.donut-center span { font-size: 11px; color: #71717a; }
 .donut-legend { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.dl-item { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #5a6b80; }
-.dl-item i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+.dl-item { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #52525b; }
+.dl-item i { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dl-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dl-val { color: #1f2d3d; white-space: nowrap; }
+.dl-val { color: #18181b; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* AI 卡 */
 .ai-select-row { display: flex; gap: 8px; margin-bottom: 12px; }
 .ai-select { flex: 1; min-width: 0; }
 .ai-conclusion {
-  background: #eef5ff;
+  background: #fafaf8;
+  border: 1px solid #e6e6e1;
   border-radius: 8px;
   padding: 12px 14px;
   font-size: 13px;
-  line-height: 1.8;
-  color: #3b4a5f;
+  line-height: 1.75;
+  color: #3f3f46;
   flex: 1;
   overflow-y: auto;
 }
-.ai-conclusion.empty { color: #8a97ad; }
+.ai-conclusion.empty { color: #71717a; }
 .ai-risk-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .ai-text { margin: 0; white-space: pre-wrap; }
-.muted-note { color: #93a2b8; }
-.gen-btn { border: 1px solid #dcdfe6; color: #5a6b80; }
+.muted-note { color: #71717a; }
+.gen-btn { border: 1px solid #d4d4cd; color: #3f3f46; }
 
 /* 学生进度明细 */
 .student-bars { flex: 1; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
 .student-bar-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
-.sb-name { width: 64px; text-align: right; color: #3b4a5f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+.sb-name { width: 64px; text-align: right; color: #3f3f46; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
 .sb-bar { flex: 1; }
-.sb-num { width: 38px; color: #3b4a5f; text-align: right; }
+.sb-num { width: 38px; color: #3f3f46; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* 建议列表 */
-.suggestion-list { flex: 1; display: flex; flex-direction: column; gap: 9px; overflow-y: auto; }
+.suggestion-list { flex: 1; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 .suggestion-item {
   display: flex;
   gap: 9px;
   align-items: flex-start;
-  background: #f8fafc;
+  background: #fafaf8;
+  border: 1px solid #efefe9;
   border-radius: 8px;
   padding: 9px 12px;
   font-size: 12.5px;
   line-height: 1.6;
-  color: #3b4a5f;
+  color: #3f3f46;
 }
 .sg-no {
   width: 18px;
   height: 18px;
   border-radius: 5px;
-  color: #fff;
+  color: #ffffff;
   font-size: 11px;
   display: flex;
   align-items: center;
@@ -545,60 +548,63 @@ onMounted(load)
   flex-shrink: 0;
   margin-top: 2px;
 }
-.sg-0 .sg-no { background: #1878fd; }
-.sg-1 .sg-no { background: #f59e0b; }
-.sg-2 .sg-no { background: #22c55e; }
-.sg-3 .sg-no { background: #8b5cf6; }
+.sg-0 .sg-no { background: #18181b; }
+.sg-1 .sg-no { background: #1b5e4a; }
+.sg-2 .sg-no { background: #4a6b82; }
+.sg-3 .sg-no { background: #c08a34; }
 
 /* 风险学生表 */
 .risk-card {
-  background: #fff;
-  border-radius: 8px;
-  padding: 14px 16px 8px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  background: #ffffff;
+  border: 1px solid #e6e6e1;
+  border-radius: 10px;
+  padding: 16px 18px 10px;
 }
 .risk-table :deep(thead th) {
-  background: #f0f6ff;
-  color: #3b4a5f;
+  background: #fafaf8;
+  color: #52525b;
   font-weight: 600;
   font-size: 12px;
-  padding: 7px 0;
+  padding: 8px 0;
+  border-bottom: 1px solid #e6e6e1;
 }
-.risk-table :deep(td) { font-size: 12px; color: #3b4a5f; padding: 6px 0; }
+.risk-table :deep(td) { font-size: 12.5px; color: #3f3f46; padding: 7px 0; }
 .risk-table :deep(.cell) { white-space: nowrap; padding: 0 6px; }
 .risk-table :deep(.el-button + .el-button) { margin-left: 6px; }
 .bar-cell { display: flex; align-items: center; gap: 8px; }
 .bar-cell :deep(.el-progress) { flex: 1; }
-.bar-num { font-size: 12px; color: #3b4a5f; width: 38px; text-align: right; }
+.bar-num { font-size: 12px; color: #3f3f46; width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* 状态标签 */
 .status-tag {
   display: inline-block;
-  padding: 2px 10px;
-  border-radius: 10px;
-  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
   line-height: 18px;
+  font-weight: 500;
 }
-.s-passed { color: #27ae60; background: #e4f7ec; }
-.s-warn { color: #d97706; background: #fef3c7; }
-.s-high { color: #e74c3c; background: #fdeaea; }
+.s-passed { color: #1b5e4a; background: #edf5f1; }
+.s-warn { color: #925b0a; background: #fdf6e7; }
+.s-high { color: #9f2831; background: #fceef0; }
 
 .streaming-box {
-  background: #f8fbff;
-  border: 1px solid #dbeafe;
-  border-radius: 6px;
+  background: #f6faf8;
+  border: 1px solid #cfe3d9;
+  border-radius: 8px;
   padding: 10px 12px;
 }
-.stream-stage { font-size: 12px; font-weight: 600; color: #1d4ed8; }
-.stream-tip { font-size: 11px; color: #64748b; margin-top: 4px; }
+.stream-stage { font-size: 12px; font-weight: 600; color: #1b5e4a; }
+.stream-tip { font-size: 11px; color: #71717a; margin-top: 4px; }
 .stream-text {
   margin: 8px 0 0;
-  padding: 8px;
+  padding: 8px 10px;
   max-height: 110px;
   overflow-y: auto;
-  background: #0f172a;
-  color: #e2e8f0;
-  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid #e6e6e1;
+  color: #27272a;
+  border-radius: 6px;
   font-family: ui-monospace, Menlo, monospace;
   font-size: 11px;
   line-height: 1.5;
