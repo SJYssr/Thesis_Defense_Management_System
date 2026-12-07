@@ -3,45 +3,97 @@ import io
 import json
 import re
 import sys
+import unicodedata
 import wave
 from pathlib import Path
 
 TTS_MODEL = "melo-tts-zh"
+DIALOGUE_MODEL = "piper-chaowen-zh"
+KOKORO_MODEL = "kokoro-zh"
+KOKORO_DIR = "kokoro-int8-multi-lang-v1_1"
 ASR_MODEL = "vosk-small-cn"
 MAX_RECORDING_SECONDS = 90
 MAX_INPUT_WAV = 16_000 * 2 * MAX_RECORDING_SECONDS + 4096
 
+# Melo's pinned lexicon has these English syllables and letter names, but
+# lacks several database and API names common in defense questions.
+TERM_READINGS = {
+    "redis": "reh diss", "postgres": "post gress", "postgresql": "post gress q l",
+    "mysql": "my s q l", "sql": "s q l", "api": "ay p i",
+    "javascript": "java script", "typescript": "type script",
+}
 
-def synthesize(models: Path, question: str) -> bytes:
+
+def pronounce_technical_terms(text: str) -> str:
+    def reading(match):
+        word = match.group()
+        return TERM_READINGS.get(word.lower(), word)
+
+    return re.sub(r"[A-Za-z]+", reading, text)
+
+
+def speech_segments(text: str):
+    """Keep the intonation of a sentence while bounding peak CPU model memory."""
+    for match in re.finditer(r"[^。！？!?；;\n]+[。！？!?；;]*", text):
+        sentence = match.group().strip()
+        while len(sentence) > 64:
+            # Use the last available clause boundary instead of cutting a word at the limit.
+            end = max(sentence.rfind(mark, 0, 64) for mark in "，,、：: \t") + 1
+            end = end or 64
+            yield sentence[:end].strip()
+            sentence = sentence[end:].strip()
+        if sentence:
+            yield sentence
+
+
+def synthesize(models: Path, question: str, model: str = TTS_MODEL) -> bytes:
     import numpy as np
     import sherpa_onnx as so
 
-    directory = models / "neural-model"
-    vits = so.OfflineTtsVitsModelConfig(model=str(directory / "model.int8.onnx"),
-                                        lexicon=str(directory / "lexicon.txt"), tokens=str(directory / "tokens.txt"))
-    config = so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(vits=vits, provider="cpu", num_threads=1),
-                                 rule_fsts=",".join(str(directory / name) for name in ("date.fst", "number.fst")))
+    question = re.sub(r"[Ａ-Ｚａ-ｚ]+", lambda m: unicodedata.normalize("NFKC", m.group()), question)
+    if model == KOKORO_MODEL:
+        directory = models / KOKORO_DIR
+        kokoro = so.OfflineTtsKokoroModelConfig(
+            model=str(directory / "model.int8.onnx"), voices=str(directory / "voices.bin"),
+            tokens=str(directory / "tokens.txt"), data_dir=str(directory / "espeak-ng-data"),
+            lexicon=",".join(str(directory / name) for name in ("lexicon-us-en.txt", "lexicon-zh.txt")),
+        )
+        backend = so.OfflineTtsModelConfig(kokoro=kokoro, provider="cpu", num_threads=1)
+        rules = ("phone-zh.fst", "date-zh.fst", "number-zh.fst")
+        rule_dir = directory
+        speaker = 3  # zf_001 in the pinned 103-speaker release
+    else:
+        # The Piper voice has Mandarin phonemes only. Keep technical names and
+        # the voice consistent throughout a mixed-language question.
+        mandarin = model == DIALOGUE_MODEL and not re.search(r"[A-Za-z]", question)
+        if not mandarin:
+            question = pronounce_technical_terms(question)
+        directory = models / ("chaowen" if mandarin else "neural-model")
+        model_file = "model.onnx" if mandarin else "model.int8.onnx"
+        rule_dir = models / "neural-model"
+        rules = ("date.fst", "number.fst")
+        voice_settings = {"noise_scale": 0.5, "noise_scale_w": 0.333} if mandarin else {}
+        vits = so.OfflineTtsVitsModelConfig(model=str(directory / model_file),
+                                            lexicon=str(directory / "lexicon.txt"), tokens=str(directory / "tokens.txt"),
+                                            **voice_settings)
+        backend = so.OfflineTtsModelConfig(vits=vits, provider="cpu", num_threads=1)
+        speaker = 0
+    config = so.OfflineTtsConfig(model=backend, rule_fsts=",".join(str(rule_dir / name) for name in rules))
     engine = so.OfflineTts(config)
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
-        # Limit peak synthesis memory on small hosts by processing one phrase at a time.
-        phrases = re.findall(r"[^。！？!?；;，,\n]+[。！？!?；;，,]*", question)
-        for phrase in phrases:
-            for start in range(0, len(phrase), 64):
-                part = phrase[start:start + 64].strip()
-                if not part:
-                    continue
-                audio = engine.generate(part, sid=0, speed=1.0)
-                pcm = np.asarray(audio.samples, dtype=np.float32)
-                if not pcm.size:
-                    continue
-                stride = 2 if audio.sample_rate == 44100 else 1
-                if not wav.getnframes():
-                    wav.setframerate(audio.sample_rate // stride)
-                samples = np.clip(pcm[::stride], -1, 1)
-                wav.writeframesraw((samples * 32767).astype("<i2").tobytes())
+        for segment in speech_segments(question):
+            audio = engine.generate(segment, sid=speaker, speed=1.0)
+            pcm = np.asarray(audio.samples, dtype=np.float32)
+            if not pcm.size:
+                continue
+            stride = 2 if audio.sample_rate == 44100 else 1
+            if not wav.getnframes():
+                wav.setframerate(audio.sample_rate // stride)
+            samples = np.clip(pcm[::stride], -1, 1)
+            wav.writeframesraw((samples * 32767).astype("<i2").tobytes())
         if not wav.getnframes():
             raise ValueError("no synthesized audio")
     return output.getvalue()
@@ -68,8 +120,8 @@ def transcribe(models: Path, payload: bytes) -> str:
 
 if __name__ == "__main__":
     models = Path(sys.argv[2])
-    if sys.argv[1] == "speak":
-        sys.stdout.buffer.write(synthesize(models, sys.stdin.buffer.read().decode("utf-8")))
+    if sys.argv[1] in ("speak", TTS_MODEL, DIALOGUE_MODEL, KOKORO_MODEL):
+        sys.stdout.buffer.write(synthesize(models, sys.stdin.buffer.read().decode("utf-8"), sys.argv[1]))
     elif sys.argv[1] == "listen":
         result = transcribe(models, sys.stdin.buffer.read(MAX_INPUT_WAV + 1))
         sys.stdout.buffer.write(json.dumps({"text": result}, ensure_ascii=False).encode("utf-8"))
