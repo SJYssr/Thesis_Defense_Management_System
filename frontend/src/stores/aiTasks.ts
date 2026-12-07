@@ -27,17 +27,6 @@ export interface ChatMessage {
   openSteps: string[]
 }
 
-export interface PptTaskState {
-  outline: any
-  selectedPage: number
-  streaming: boolean
-  stageText: string
-  streamPreview: string
-  error: string
-  updatedAt: string
-  hydratedUserId: number | null
-}
-
 export interface ProgressTaskState {
   studentId: number
   studentName: string
@@ -52,7 +41,7 @@ export interface ProgressTaskState {
 
 export interface BackgroundTaskItem {
   id: string
-  kind: 'chat' | 'ppt' | 'progress'
+  kind: 'chat' | 'progress'
   title: string
   status: 'running' | 'done' | 'error'
   detail: string
@@ -149,21 +138,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
   })
   let chatAbort: AbortController | null = null
 
-  // ---------- 2. PPT 大纲流式生成 ----------
-  const ppt = reactive<PptTaskState>({
-    outline: null,
-    selectedPage: 0,
-    streaming: false,
-    stageText: '',
-    streamPreview: '',
-    error: '',
-    updatedAt: '',
-    hydratedUserId: null,
-  })
-  let pptAbort: AbortController | null = null
-  const pptCompletedUnread = ref(false)
-
-  // ---------- 3. 教师 AI 进度分析（按学生 ID 独立持久化，互不取消） ----------
+  // ---------- 2. 教师 AI 进度分析（按学生 ID 独立持久化，互不取消） ----------
   const progressTasks = reactive<Record<number, ProgressTaskState>>({})
   const selectedProgressStudentId = ref<number | undefined>(undefined)
   const progressAborts = new Map<number, AbortController>()
@@ -172,7 +147,6 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
   function setCurrentRoute(path: string) {
     currentRoutePath.value = path
     if (path === chat.routePath) chat.completedUnread = false
-    if (path === '/student/ai-ppt') pptCompletedUnread.value = false
     if (path === '/teacher/ai-progress') {
       for (const key of Object.keys(progressCompletedUnread)) {
         delete progressCompletedUnread[Number(key)]
@@ -182,10 +156,6 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
 
   function stopChatStream() {
     chatAbort?.abort()
-  }
-
-  function stopPptStream() {
-    pptAbort?.abort()
   }
 
   function stopProgressStream(studentId: number) {
@@ -200,9 +170,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
 
   function clearAll() {
     stopChatStream()
-    stopPptStream()
     chatAbort = null
-    pptAbort = null
     for (const ctrl of progressAborts.values()) ctrl.abort()
     progressAborts.clear()
 
@@ -211,16 +179,6 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     chat.capabilities = null
     chat.lastQuestion = ''
     chat.completedUnread = false
-
-    ppt.outline = null
-    ppt.selectedPage = 0
-    ppt.streaming = false
-    ppt.stageText = ''
-    ppt.streamPreview = ''
-    ppt.error = ''
-    ppt.updatedAt = ''
-    ppt.hydratedUserId = null
-    pptCompletedUnread.value = false
 
     for (const key of Object.keys(progressTasks)) {
       delete progressTasks[Number(key)]
@@ -289,84 +247,6 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
         if (chatAbort === controller) {
           chatAbort = null
           chat.sending = false
-        }
-      }
-    })()
-  }
-
-  // ---------- PPT 大纲流式执行（跨页面不取消） ----------
-  function hydratePpt(userId?: number | null) {
-    if (!userId || ppt.hydratedUserId === userId) return
-    ppt.hydratedUserId = userId
-    if (ppt.outline) return
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(`defense-ppt-${userId}`) || 'null')
-      if (saved) ppt.outline = saved
-    } catch {
-      /* ignore stale draft */
-    }
-  }
-
-  function startPptStream(userId?: number | null) {
-    if (ppt.streaming) return
-    stopPptStream()
-    const controller = new AbortController()
-    pptAbort = controller
-    ppt.streaming = true
-    ppt.stageText = '正在连接 AI 服务并检索论文材料…'
-    ppt.streamPreview = ''
-    ppt.error = ''
-    pptCompletedUnread.value = false
-
-    void (async () => {
-      try {
-        const resp = await authorizedFetch('/api/v1/ai/ppt-outline/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-        })
-        await consumeSseResponse(resp, (ev, data) => {
-          if (pptAbort !== controller) return
-          if (ev === 'stage' && data && typeof data === 'object') {
-            ppt.stageText = String(data.message || '')
-          } else if (ev === 'delta') {
-            ppt.streamPreview += typeof data === 'string' ? data : String(data?.content ?? '')
-          } else if (ev === 'result' && data && typeof data === 'object') {
-            ppt.outline = data
-            ppt.selectedPage = 0
-            ppt.updatedAt = nowShort()
-            if (userId) {
-              try {
-                sessionStorage.setItem(`defense-ppt-${userId}`, JSON.stringify(data))
-              } catch {
-                /* ignore quota error */
-              }
-            }
-          } else if (ev === 'error') {
-            ppt.error = typeof data === 'string' ? data : String(data?.message ?? 'PPT 大纲生成失败')
-          }
-        })
-        if (pptAbort !== controller || controller.signal.aborted) return
-        if (!ppt.error && currentRoutePath.value !== '/student/ai-ppt') {
-          pptCompletedUnread.value = true
-          ElNotification({
-            title: 'AI 答辩 PPT 大纲已生成',
-            message: '后台生成已完成，可随时切回「PPT 大纲」查看或导出 PPTX',
-            type: 'success',
-            duration: 4000,
-          })
-        }
-      } catch (e: any) {
-        if (pptAbort !== controller) return
-        if (e?.name === 'AbortError') {
-          ppt.stageText = '已手动停止生成'
-          return
-        }
-        ppt.error = e?.message || 'PPT 大纲生成失败，请稍后重试'
-      } finally {
-        if (pptAbort === controller) {
-          pptAbort = null
-          ppt.streaming = false
         }
       }
     })()
@@ -481,18 +361,6 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
         path: chat.routePath,
       })
     }
-    if (ppt.streaming || pptCompletedUnread.value) {
-      items.push({
-        id: 'ppt',
-        kind: 'ppt',
-        title: 'AI 答辩 PPT 大纲',
-        status: ppt.streaming ? 'running' : ppt.error ? 'error' : 'done',
-        detail: ppt.streaming
-          ? (ppt.stageText || '正在后台流式生成大纲…')
-          : (ppt.error || '大纲已生成，点击查看'),
-        path: '/student/ai-ppt',
-      })
-    }
     for (const task of Object.values(progressTasks)) {
       if (task.streaming || progressCompletedUnread[task.studentId]) {
         items.push({
@@ -517,7 +385,6 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
 
   return {
     chat,
-    ppt,
     progressTasks,
     selectedProgressStudentId,
     backgroundTasks,
@@ -527,9 +394,6 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     clearAll,
     beginChatStream,
     stopChatStream,
-    hydratePpt,
-    startPptStream,
-    stopPptStream,
     startProgressStream,
     stopProgressStream,
   }

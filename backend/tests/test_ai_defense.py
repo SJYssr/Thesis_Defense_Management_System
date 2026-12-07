@@ -732,17 +732,6 @@ class AiDefenseBoundaryTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 50302)
         self.assertIsNotNone(self.db.get(AIDefenseQuestion, old.id))
 
-    def test_ppt_outline_falls_back_on_non_json(self):
-        """D48: PPT 大纲非 JSON 时回落固定模板, 页面结构可直接展示."""
-        self._student_context()
-        with mock.patch.object(LLMFactory, "get", return_value=_FakeLLM("这不是 JSON 文本")), \
-                mock.patch.object(RAGService, "retrieve", return_value=[]):
-            outline = DefenseService(self.db).generate_ppt_outline(STUDENT, USER_ID)
-
-        self.assertIn("title", outline)
-        self.assertGreaterEqual(len(outline["pages"]), 6)
-        self.assertTrue(all("speaker_notes" in p for p in outline["pages"]))
-
     # ---------- D50: 入口校验与分页 ----------
 
     def test_rag_query_request_rejects_unknown_document_type(self):

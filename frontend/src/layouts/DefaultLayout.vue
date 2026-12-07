@@ -26,7 +26,6 @@ function openBackgroundTask(task: BackgroundTaskItem) {
 
 function stopBackgroundTask(task: BackgroundTaskItem) {
   if (task.kind === 'chat') aiTasks.stopChatStream()
-  else if (task.kind === 'ppt') aiTasks.stopPptStream()
   else if (task.kind === 'progress' && task.studentId) aiTasks.stopProgressStream(task.studentId)
 }
 
@@ -72,7 +71,6 @@ const AI_ONLY_PATHS = new Set([
   '/teacher/ai-progress',
   '/teacher/ai-assistant',
   '/student/ai-defense',
-  '/student/ai-ppt',
   '/student/ai-knowledge',
   '/student/ai-chat',
 ])
@@ -165,7 +163,6 @@ const menus = computed<MenuNode[]>(() => {
     { title: 'AI 知识准备', icon: 'spark', path: '/student/ai-knowledge' },
     { title: '模拟答辩练习', icon: 'spark', path: '/student/ai-defense' },
     { title: '答辩报告', icon: 'doc', path: '/student/ai-report' },
-    { title: 'PPT 大纲', icon: 'doc', path: '/student/ai-ppt' },
     { title: '公告信息', icon: 'horn', path: '/announcements', section: '系统' },
     { title: '个人中心', icon: 'userbox', path: '/profile' },
   ])

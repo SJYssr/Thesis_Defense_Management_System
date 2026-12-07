@@ -58,8 +58,6 @@ export const aiApi = {
     request.get<unknown, ApiEnvelope<PracticeReport>>(`/ai/defense/sessions/${id}/report`, { ...oralRequest(signal), timeout: 15000 }),
   retryReport: (id: number, signal: AbortSignal) =>
     request.post(`/ai/defense/sessions/${id}/report/retry`, undefined, oralRequest(signal)),
-  pptOutline: () => request.post('/ai/ppt-outline/generate'),
-  exportPptx: (data: unknown) => request.post('/ai/ppt-outline/export', data, { responseType: 'blob' }),
   analyseProgress: (studentId: number) => request.post(`/ai/progress/student/${studentId}/analyse`),
 }
 

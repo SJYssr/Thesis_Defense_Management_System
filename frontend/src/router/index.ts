@@ -25,7 +25,6 @@ const routes: RouteRecordRaw[] = [
       { path: 'student/ai-defense', component: () => import('@/views/student/AiDefense.vue'), meta: { roles: ['STUDENT'], title: '学生 / AI模拟答辩' } },
       { path: 'student/ai-chat', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['STUDENT'] } },
       { path: 'student/ai-report', component: () => import('@/views/student/AiReport.vue'), meta: { roles: ['STUDENT'], title: 'AI 答辩报告' } },
-      { path: 'student/ai-ppt', component: () => import('@/views/student/AiPpt.vue'), meta: { roles: ['STUDENT'], title: '答辩 PPT 大纲' } },
       { path: 'student/ai-knowledge', component: () => import('@/views/student/AiKnowledge.vue'), meta: { roles: ['STUDENT'], title: 'AI 知识准备' } },
       { path: 'teacher/ai-progress', component: () => import('@/views/teacher/AiProgress.vue'), meta: { roles: ['TEACHER'], title: '教师 / AI 进度分析' } },
       { path: 'teacher/ai-assistant', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['TEACHER'], title: '教师 / Super-Agent 助手' } },

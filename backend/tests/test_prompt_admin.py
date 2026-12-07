@@ -99,14 +99,14 @@ class PromptAdminTest(unittest.TestCase):
         self.assertIn(CUSTOM, resolve_system_prompt(self.db, "RAG_ANSWER"), "重新启用恢复自定义")
 
     def test_reset_restores_default_with_new_version(self):
-        update_prompt("PPT_OUTLINE", type("B", (), {"system_prompt": CUSTOM, "name": None})(),
+        update_prompt("PROGRESS_ANALYSIS", type("B", (), {"system_prompt": CUSTOM, "name": None})(),
                       _FakeUser(), self.db)
-        reset_prompt("PPT_OUTLINE", _FakeUser(), self.db)
+        reset_prompt("PROGRESS_ANALYSIS", _FakeUser(), self.db)
         row = self.db.execute(select(AIPromptTemplate)
-                              .where(AIPromptTemplate.code == "PPT_OUTLINE")).scalar_one()
+                              .where(AIPromptTemplate.code == "PROGRESS_ANALYSIS")).scalar_one()
         self.assertEqual(row.version, 2, "重置也产生新版本")
-        self.assertIn(PROMPT_SPECS["PPT_OUTLINE"].default_system,
-                      resolve_system_prompt(self.db, "PPT_OUTLINE"))
+        self.assertIn(PROMPT_SPECS["PROGRESS_ANALYSIS"].default_system,
+                      resolve_system_prompt(self.db, "PROGRESS_ANALYSIS"))
 
     def test_unknown_code_and_short_content_rejected(self):
         with self.assertRaises(ResourceNotFoundException):

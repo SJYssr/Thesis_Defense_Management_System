@@ -159,14 +159,14 @@ const blockers = computed<string[]>(() => progress.data?.blockers || [])
           <div class="tool-row" @click="router.push('/student/ai-defense')">
             <div>
               <h4>模拟答辩练习</h4>
-              <p>基于已索引材料进行答辩模拟并生成改进建议</p>
+              <p>严格基于本人已索引材料进行答辩模拟并生成改进建议</p>
             </div>
             <span class="tool-go">进入 →</span>
           </div>
-          <div class="tool-row" @click="router.push('/student/ai-ppt')">
+          <div class="tool-row" @click="router.push('/student/ai-report')">
             <div>
-              <h4>答辩 PPT 大纲</h4>
-              <p>提炼演示结构与讲解要点，支持导出 PPTX</p>
+              <h4>模拟答辩报告</h4>
+              <p>回看历次模拟答辩评分、逐题反馈与薄弱点复盘</p>
             </div>
             <span class="tool-go">进入 →</span>
           </div>

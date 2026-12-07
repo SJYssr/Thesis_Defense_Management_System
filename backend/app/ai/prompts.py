@@ -97,15 +97,6 @@ overall_score 使用输入所给的各轮平均分。dimension_scores 中各维�
 "summary":"总体评价","strengths":["优点"],"weaknesses":["待改进"],"risky_questions":["可再练习的问题"],"suggestions":["建议"]}。
 """
 
-_PPT_OUTLINE_CORE = """你是答辩PPT策划专家, 根据学生论文与答辩表现为其生成答辩PPT大纲。
-
-要求:
-1. 输出12~15页大纲, 覆盖: 封面、研究背景、研究目标、需求分析、系统架构、核心业务流程、数据库设计、
-   核心技术实现、RAG设计、AI模块、系统效果、系统测试、创新点、不足、总结展望。
-2. 每页包含 goal(一句话页面目标)、key_points(2~4条, 源于论文内容)、speaker_notes(讲稿提示)、recommended_visual(建议图表)。
-3. 只输出 JSON: {"title": "...", "pages": [{"page": 1, "title": "...", "goal": "...", "key_points": [...], "speaker_notes": "...", "recommended_visual": "..."}]}
-"""
-
 _PROGRESS_ANALYSIS_CORE = """你是毕业设计指导教师的AI助手, 分析学生毕设进度与风险。
 
 输入包含: 规则引擎已确定的真实进度(current_stage/progress_percent/rule_risk)与学生材料文本。
@@ -196,8 +187,6 @@ verdict 仅用 supported、partial、missing、contradicted、insufficient_evide
 保持拼写、空格和标点；未提到的要点用 missing 并将 answer_quote 置为空字符串。语义正确即可计分。""", untrusted=True),
         PromptSpec("DEFENSE_REPORT", "答辩报告", "整场模拟答辩结束后的五维报告生成",
                    _DEFENSE_REPORT_CORE),
-        PromptSpec("PPT_OUTLINE", "PPT 大纲生成", "12~15页答辩PPT大纲(含页面目标/要点/讲稿/建议图表)",
-                   _PPT_OUTLINE_CORE, untrusted=True),
         PromptSpec("PROGRESS_ANALYSIS", "进度分析", "教师端进度与风险分析(规则引擎结果+材料文本)",
                    _PROGRESS_ANALYSIS_CORE, untrusted=True),
         PromptSpec("QUERY_REWRITE", "多轮查询重写", "将多轮对话最新问题改写为独立检索问题",
@@ -289,13 +278,6 @@ def defense_evaluate_prompt(topic_title: str, question: str, answer: str, source
 def defense_report_prompt(topic_title: str, turns: list[dict], overall_score: int) -> str:
     return json.dumps({"topic_title": topic_title, "overall_score": overall_score, "turns": turns},
                       ensure_ascii=False)
-
-
-def ppt_outline_prompt(topic_title: str, context: str, defense_summary: str = "") -> str:
-    return (
-        f"【学生毕业设计题目】{topic_title}\n\n【论文材料节选】\n{context}\n\n"
-        f"【模拟答辩表现摘要】{defense_summary or '暂无'}\n\n请生成PPT大纲 JSON。"
-    )
 
 
 def progress_analysis_prompt(snapshot: dict, materials: str) -> str:

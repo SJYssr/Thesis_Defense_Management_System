@@ -298,7 +298,11 @@ class VectorStore:
         try:
             conds = [AIDocumentChunk.embedding.is_not(None), student_scope_filter(student_id)]
             if document_ids is not None:
-                conds.extend([AIDocumentChunk.student_id == student_id, AIDocumentChunk.document_id.in_(document_ids)])
+                conds.extend([
+                    AIDocumentChunk.student_id == student_id,
+                    AIDocumentChunk.scope == "STUDENT",
+                    AIDocumentChunk.document_id.in_(document_ids),
+                ])
             types = safe_document_types(document_types)
             if types:
                 conds.append(AIDocumentChunk.document_type.in_(types))

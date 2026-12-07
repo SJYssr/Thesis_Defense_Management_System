@@ -175,9 +175,7 @@ check("获取答辩报告", r.json()["code"] == 0 and r.json()["data"].get("over
 check("复盘能读回环境提醒，重复上报不增加次数",
       r.json()["data"]["observation_counts"] == {"no_face": 1, "multiple_faces": 0, "tab_hidden": 2})
 
-print("== 8. PPT大纲 / 进度分析 / SSE ==")
-r = client.post(f"{BASE}/ai/ppt-outline/generate", headers=auth(s1))
-check("PPT大纲生成", r.json()["code"] == 0 and len(r.json()["data"].get("pages", [])) >= 5, r.text[:200])
+print("== 8. 进度分析 / SSE ==")
 
 # 教师1 分析学生1 进度
 s1_profile = client.get(f"{BASE}/auth/profile", headers=auth(s1)).json()["data"]["profile_id"]
@@ -455,15 +453,6 @@ check("拒绝后配置未变", r.json()["data"]["system_name"] == "验收专用�
 r = client.put(f"{BASE}/admin/system-configs", headers=auth(admin),
                json={"items": {"system_name": "毕业设计管理系统", "ai_defense_enabled": "true"}})
 check("恢复系统名称与AI开关", r.json()["code"] == 0)
-
-r = client.post(f"{BASE}/ai/ppt-outline/export", headers=auth(s1),
-                json={"title": "冒烟测试大纲", "pages": [
-                    {"page": 1, "title": "封面", "goal": "展示题目", "key_points": ["要点A", "要点B"],
-                     "speaker_notes": "开场", "recommended_visual": "校徽"}]})
-check("PPTX 导出为合法 Office 文件", r.status_code == 200 and r.content[:2] == b"PK" and len(r.content) > 10000,
-      f"status={r.status_code} bytes={len(r.content)}")
-r = client.post(f"{BASE}/ai/ppt-outline/export", headers=auth(s1), json={"title": "空大纲", "pages": []})
-check("空大纲导出被拒", r.json().get("code") == 40002, r.text[:150])
 
 r = client.post(f"{BASE}/admin/progress/overdue-scan", headers=auth(admin))
 summary = r.json()["data"]

@@ -1,6 +1,6 @@
 """DefenseService: AI 模拟答辩核心(roadmap 四十~四十八章).
 
-流程: 生成问题库 → 创建Session → 逐题问答(RAG评价+动态追问) → 答辩报告 → PPT大纲.
+流程: 生成问题库 → 创建Session → 逐题问答(RAG评价+动态追问) → 答辩报告.
 """
 import json
 import logging
@@ -22,7 +22,6 @@ from app.ai.prompts import (
     defense_evaluate_prompt,
     defense_question_prompt,
     defense_report_prompt,
-    ppt_outline_prompt,
     resolve_system_prompt,
 )
 from app.ai.rag.rag_service import RAGService
@@ -148,7 +147,9 @@ class DefenseService:
             if not hits:
                 # 出题可从一章/一个函数开始阅读；所有样本仍须通过私有材料回查。
                 first_ids = self.db.scalars(select(func.min(AIDocumentChunk.id)).where(
-                    AIDocumentChunk.document_id.in_(ids), AIDocumentChunk.student_id == student_id
+                    AIDocumentChunk.document_id.in_(ids),
+                    AIDocumentChunk.student_id == student_id,
+                    AIDocumentChunk.scope == "STUDENT",
                 ).group_by(AIDocumentChunk.document_id).order_by(AIDocumentChunk.document_id).limit(12 // len(groups)))
                 hits = self.rag.practice_chunks(student_id, list(first_ids))
             source_groups.append([_source(hit) for hit in hits if hit.content.strip()])
@@ -397,6 +398,8 @@ class DefenseService:
         topic = self._get_topic(student_id)
         title, topic_id = topic.title, topic.id
         doc_ids = [d.id for d in self.rag.practice_documents(student_id)]
+        if not doc_ids:
+            raise BusinessException("当前课题尚无可读取的本人材料，请先在「AI 知识准备」上传本人材料并等待索引完成")
         sources, used, cached = self._live_material(student_id, doc_ids, [])
         self.db.rollback()
         draft = self._ask_live(student_id, title, sources, used, cached, question="", answer="", asked=[],
@@ -977,140 +980,3 @@ class DefenseService:
             "answered_count": session.answered_count,
             "turns": self._review_items(session, turns),
         }
-
-    # ---------- PPT 大纲 ----------
-
-    @staticmethod
-    def _fallback_ppt_outline(topic_title: str) -> dict:
-        """PPT 大纲的固定模板兜底(D48): 保证接口永远返回可展示结构."""
-        return {
-            "title": f"{topic_title} 毕业设计答辩",
-            "pages": [
-                {"page": 1, "title": "封面", "goal": "呈现题目与个人信息",
-                 "key_points": [topic_title, "姓名 / 指导教师 / 日期"], "speaker_notes": "开场自我介绍",
-                 "recommended_visual": "校徽+标题"},
-                {"page": 2, "title": "研究背景与意义", "goal": "说明选题来源与研究价值",
-                 "key_points": ["行业现状与痛点", "研究价值"], "speaker_notes": "用例子说明痛点",
-                 "recommended_visual": "背景图"},
-                {"page": 3, "title": "系统总体架构", "goal": "讲清系统分层与组件职责",
-                 "key_points": ["前端 Vue3", "后端 FastAPI", "PostgreSQL + Redis"], "speaker_notes": "按调用链讲一遍",
-                 "recommended_visual": "架构图"},
-                {"page": 4, "title": "核心功能实现", "goal": "展示核心业务流程的技术方案",
-                 "key_points": ["毕业流程状态机", "审核工作流", "进度跟踪"], "speaker_notes": "重点讲状态机设计",
-                 "recommended_visual": "流程图"},
-                {"page": 5, "title": "系统测试", "goal": "用数据证明功能达标",
-                 "key_points": ["功能测试用例", "测试结果"], "speaker_notes": "给出关键指标",
-                 "recommended_visual": "表格"},
-                {"page": 6, "title": "总结与展望", "goal": "收束工作并指出改进方向",
-                 "key_points": ["完成工作", "不足与改进"], "speaker_notes": "致谢",
-                 "recommended_visual": "简洁文字"},
-            ],
-        }
-
-    def generate_ppt_outline(self, student_id: int, user_id: int) -> dict:
-        topic = self._get_topic(student_id)
-        chunks = self.rag.retrieve("系统架构 设计 实现 测试 创新", student_id, top_k=8)
-        context = self.rag.build_context(chunks)
-        last_session = self.db.execute(
-            select(AIDefenseSession).where(AIDefenseSession.student_id == student_id,
-                                           AIDefenseSession.status == "FINISHED",
-                                           AIDefenseSession.summary.is_not(None))
-            .order_by(AIDefenseSession.id.desc())
-        ).scalars().first()
-        defense_summary = ""
-        if last_session and last_session.summary:
-            try:
-                report = json.loads(last_session.summary)
-                defense_summary = f"综合得分{report.get('overall_score')}; 薄弱点: {'; '.join(report.get('weaknesses', [])[:3])}"
-            except json.JSONDecodeError:
-                pass
-        llm = LLMFactory.get()
-        started = datetime.now()
-        raw = llm.complete(resolve_system_prompt(self.db, "PPT_OUTLINE"), ppt_outline_prompt(topic.title, context, defense_summary))
-        try:
-            data = extract_json(raw)
-        except ValueError:
-            # D48: 同问题生成, PPT 大纲解析失败回落固定模板
-            logger.warning("PPT 大纲返回非 JSON, 已回落固定模板: %s", raw[:200])
-            data = self._fallback_ppt_outline(topic.title)
-        self.db.add(AIUsageLog(user_id=user_id, scene="PPT_OUTLINE", model=llm.name,
-                               input_tokens=len(context), output_tokens=len(raw),
-                               latency_ms=int((datetime.now() - started).total_seconds() * 1000)))
-        self.db.commit()
-        return data
-
-    def generate_ppt_outline_stream(self, student_id: int, user_id: int):
-        """流式生成答辩 PPT 大纲: stage -> delta* -> result -> done."""
-        started = datetime.now()
-        model_name = "unknown"
-        context = ""
-        pieces: list[str] = []
-        status = "FAILED"
-        try:
-            yield {"event": "stage", "data": {"step": "retrieve", "message": "正在检索论文、阶段材料与模拟答辩薄弱点…"}}
-            topic = self._get_topic(student_id)
-            chunks = self.rag.retrieve("系统架构 设计 实现 测试 创新", student_id, top_k=8)
-            context = self.rag.build_context(chunks)
-            last_session = self.db.execute(
-                select(AIDefenseSession).where(AIDefenseSession.student_id == student_id,
-                                               AIDefenseSession.status == "FINISHED",
-                                               AIDefenseSession.summary.is_not(None))
-                .order_by(AIDefenseSession.id.desc())
-            ).scalars().first()
-            defense_summary = ""
-            if last_session and last_session.summary:
-                try:
-                    report = json.loads(last_session.summary)
-                    defense_summary = f"综合得分{report.get('overall_score')}; 薄弱点: {'; '.join(report.get('weaknesses', [])[:3])}"
-                except json.JSONDecodeError:
-                    pass
-
-            yield {
-                "event": "stage",
-                "data": {
-                    "step": "generate",
-                    "message": f"已召回 {len(chunks)} 条知识片段，正在流式编排《{topic.title}》PPT 大纲…",
-                    "chunks": len(chunks),
-                    "topic": topic.title,
-                },
-            }
-            llm = LLMFactory.get()
-            model_name = llm.name
-            system_prompt = resolve_system_prompt(self.db, "PPT_OUTLINE")
-            user_prompt = ppt_outline_prompt(topic.title, context, defense_summary)
-            for piece in llm.stream(system_prompt, user_prompt):
-                if piece:
-                    pieces.append(piece)
-                    yield {"event": "delta", "data": piece}
-
-            raw = "".join(pieces)
-            try:
-                data = extract_json(raw)
-            except ValueError:
-                logger.warning("流式 PPT 大纲返回非 JSON, 已回落固定模板: %s", raw[:200])
-                data = self._fallback_ppt_outline(topic.title)
-            status = "SUCCESS"
-            yield {"event": "result", "data": data}
-            yield {"event": "done", "data": {"status": "SUCCESS", "pages": len(data.get("pages") or [])}}
-        except GeneratorExit:
-            status = "CANCELLED"
-            raise
-        except Exception as exc:  # noqa: BLE001 — 流式异常转为 SSE error, 不中断契约
-            logger.exception("流式 PPT 大纲生成失败")
-            yield {"event": "error", "data": {"message": str(exc) or "PPT 大纲生成失败，请稍后重试"}}
-            yield {"event": "done", "data": {"status": "FAILED"}}
-        finally:
-            raw = "".join(pieces)
-            try:
-                self.db.add(AIUsageLog(
-                    user_id=user_id,
-                    scene="PPT_OUTLINE",
-                    model=model_name,
-                    input_tokens=len(context),
-                    output_tokens=len(raw),
-                    latency_ms=int((datetime.now() - started).total_seconds() * 1000),
-                ))
-                self.db.commit()
-            except Exception:  # noqa: BLE001
-                self.db.rollback()
-                logger.exception("PPT 大纲流式用量记录写入失败(status=%s)", status)
