@@ -4,7 +4,7 @@
 // OFFLINE_TTS=slow verifies an 8s neural response is used. timeout recovers the neural voice on the next question.
 // server-only makes the standby worker fail before the server finally responds.
 // native-failure checks enhanced Mandarin selection and server recovery from a failed device voice.
-// device checks that an ordinary local Mandarin voice can speak before a slow neural response.
+// device uses a 2.7s neural response, then switches to ordinary Mandarin after 4s on a slower turn.
 // OFFLINE_TTS=leave closes the room before either voice has started.
 // PLAYBACK_FAULT=missing-ended | suspended | stalled | leave-playing exercises the first question's Web Audio player.
 // No real credentials, student material, or speech provider is required.
@@ -146,7 +146,7 @@ const server = createServer(async (req, res) => {
       const ok = data => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ code: 0, data }))
       const body = []
       for await (const chunk of req) body.push(chunk)
-      calls.push({ endpoint, body: Buffer.concat(body).toString() })
+      calls.push({ endpoint, body: Buffer.concat(body).toString(), receivedAt: Date.now() })
       if (endpoint === '/auth/profile') return ok(user)
       if (endpoint === '/ai/documents') return ok({ total: 1, items: [{ practice_eligible: true }] })
       if (endpoint === '/ai/defense/sessions') return ok(finished ? [{ id: 42, status: 'FINISHED', question_count: 8, answered_count: 1 }] : [])
@@ -157,7 +157,8 @@ const server = createServer(async (req, res) => {
       }
       if (endpoint.endsWith('/speech')) {
         if (rateLimited) return res.writeHead(429, { 'Retry-After': '60' }).end()
-        if (slow || ordinaryVoice) await wait(8000)
+        if (slow) await wait(8000)
+        if (ordinaryVoice) await wait(endpoint.includes('/turns/1/') ? 2700 : 8000)
         if (serverOnly) await wait(17500)
         if (timeout && endpoint.includes('/turns/1/')) await wait(22000)
         if (leaveEarly) await wait(3500)
@@ -339,7 +340,7 @@ try {
     // Keep the two-sentence opener in one utterance. The completion announcement is separate.
     assert.ok(playback[0].end <= playback[1].start, 'one player at a time')
     for (const [index, entry] of playback.entries())
-      assert.equal(Math.abs(entry.seconds - 1 / 3) < .01, !(offline || rateLimited || ordinaryVoice || (timeout && index === 0)),
+      assert.equal(Math.abs(entry.seconds - 1 / 3) < .01, !(offline || rateLimited || (ordinaryVoice && index === 1) || (timeout && index === 0)),
         'prefer the configured WAV within the wait budget and retry it after a single slow question')
     assert.ok(await evaluate('!window.practiceLeakedToCloudVoice'))
     if (nativeFailure) {
@@ -347,7 +348,12 @@ try {
       assert.deepEqual(attempts, [{ name: '普通话（增强）', lang: 'zh-CN', text: opener }])
     }
     if (ordinaryVoice) {
-      assert.deepEqual(await evaluate('window.attemptedDeviceVoices.slice(0,2).map(v => v.text)'), [opener, followup])
+      const questions = await evaluate('window.attemptedDeviceVoices.filter(v => v.text !== "本场模拟答辩已结束，谢谢你的回答。").map(v => v.text)')
+      assert.deepEqual(questions, [followup], 'ordinary Mandarin yields to a neural opener arriving after 2.7s')
+      const speechRequests = calls.filter(call => call.endpoint.endsWith('/speech'))
+      const timeOrigin = await evaluate('performance.timeOrigin')
+      const delay = Math.round(timeOrigin + playback[1].start - speechRequests[1].receivedAt)
+      assert.ok(delay >= 3800 && delay < 7000, `expected device fallback near 4s, got ${delay}ms`)
     }
     assert.equal(calls.filter(x => /generate$|\/answer$|\/next$/.test(x.endpoint)).length, 0)
     assert.deepEqual(await evaluate("performance.getEntriesByType('measure').filter(e => e.name.startsWith('practice:')).map(e => e.name)"),

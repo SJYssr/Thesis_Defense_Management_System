@@ -143,7 +143,7 @@ async function offlineBuffer(context: AudioContext, phrase: string, signal: Abor
 
 // A complete neural WAV often takes several seconds, especially the first time the model is used.
 const SERVER_VOICE_WAIT_MS = 16000
-const DEVICE_VOICE_WAIT_MS = 2000
+const DEVICE_VOICE_WAIT_MS = 4000
 type PreparedVoice = { voice: 'server' | 'offline'; buffer: AudioBuffer } | { voice: 'device' }
 
 /** Keep the configured voice unless it fails or exceeds the wait for this turn. */
