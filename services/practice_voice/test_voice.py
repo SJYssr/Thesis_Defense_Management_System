@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 from server import create_app
-from worker import KOKORO_DIR, pronounce_technical_terms, speech_segments, synthesize
+from worker import pronounce_technical_terms, speech_segments, synthesize
 
 
 class OfflineVoiceTest(unittest.TestCase):
@@ -50,20 +50,14 @@ class OfflineVoiceTest(unittest.TestCase):
             files("neural-model", ("model.int8.onnx", "tokens.txt", "lexicon.txt", "date.fst", "number.fst"))
             self.assertEqual(advertised(), {"piper-chaowen-zh", "melo-tts-zh"})
 
-            files(KOKORO_DIR, ("model.int8.onnx", "lexicon-us-en.txt", "lexicon-zh.txt", "tokens.txt",
-                               "date-zh.fst", "number-zh.fst", "phone-zh.fst"))
-            files(Path(KOKORO_DIR) / "espeak-ng-data", ("phondata",))
-            self.assertNotIn("kokoro-zh", advertised(), "missing voice styles cannot synthesize")
-            files(KOKORO_DIR, ("voices.bin",))
             files("vosk-model-small-cn-0.22/am", ("final.mdl",))
-            self.assertEqual(advertised(), {"melo-tts-zh", "piper-chaowen-zh", "kokoro-zh", "vosk-small-cn"})
+            self.assertEqual(advertised(), {"melo-tts-zh", "piper-chaowen-zh", "vosk-small-cn"})
 
     def test_route_and_multisegment_pcm(self):
-        for model, question, engine_name, model_dir in [
-            ("piper-chaowen-zh", "先说设计。为什么？", "vits", "chaowen"),
-            ("piper-chaowen-zh", "先说设计。Ｄｏｃｋｅｒ 为什么适合？", "vits", "neural-model"),
-            ("melo-tts-zh", "先说设计。为什么？", "vits", "neural-model"),
-            ("kokoro-zh", "先说设计。为什么？", "kokoro", KOKORO_DIR),
+        for model, question, model_dir in [
+            ("piper-chaowen-zh", "先说设计。为什么？", "chaowen"),
+            ("piper-chaowen-zh", "先说设计。Ｄｏｃｋｅｒ 为什么适合？", "neural-model"),
+            ("melo-tts-zh", "先说设计。为什么？", "neural-model"),
         ]:
             with self.subTest(model=model, question=question):
                 engine = Mock()
@@ -72,14 +66,13 @@ class OfflineVoiceTest(unittest.TestCase):
                     for amplitude in (0.25, -0.25)
                 ]
                 sherpa = SimpleNamespace(OfflineTts=Mock(return_value=engine),
-                                         OfflineTtsKokoroModelConfig=SimpleNamespace,
                                          OfflineTtsVitsModelConfig=SimpleNamespace,
                                          OfflineTtsModelConfig=SimpleNamespace,
                                          OfflineTtsConfig=SimpleNamespace)
                 with patch.dict(sys.modules, {"sherpa_onnx": sherpa}):
                     payload = synthesize(Path("/models"), question, model)
                 config = sherpa.OfflineTts.call_args.args[0]
-                self.assertEqual(Path(getattr(config.model, engine_name).model).parent, Path("/models") / model_dir)
+                self.assertEqual(Path(config.model.vits.model).parent, Path("/models") / model_dir)
                 self.assertEqual([call.args[0] for call in engine.generate.call_args_list],
                                  list(speech_segments(question.replace("Ｄｏｃｋｅｒ", "Docker"))))
                 with wave.open(io.BytesIO(payload)) as wav:

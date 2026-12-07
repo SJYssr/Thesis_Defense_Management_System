@@ -14,8 +14,6 @@ from pydantic import BaseModel, Field
 from worker import (
     ASR_MODEL,
     DIALOGUE_MODEL,
-    KOKORO_DIR,
-    KOKORO_MODEL,
     MAX_INPUT_WAV,
     TTS_MODEL,
 )
@@ -24,7 +22,7 @@ logger = logging.getLogger("practice_voice")
 
 
 class SpeechRequest(BaseModel):
-    model: Literal["melo-tts-zh", "piper-chaowen-zh", "kokoro-zh"]
+    model: Literal["melo-tts-zh", "piper-chaowen-zh"]
     input: str = Field(min_length=1, max_length=1600)
     response_format: Literal["wav"] = "wav"
 
@@ -84,11 +82,6 @@ def create_app(models: Path) -> FastAPI:
             if all((models / "chaowen" / name).is_file()
                    for name in ("model.onnx", "tokens.txt", "lexicon.txt")):
                 found.append(DIALOGUE_MODEL)
-        if all((models / KOKORO_DIR / name).is_file() for name in (
-            "model.int8.onnx", "voices.bin", "lexicon-us-en.txt", "lexicon-zh.txt", "tokens.txt",
-            "phone-zh.fst", "date-zh.fst", "number-zh.fst", "espeak-ng-data/phondata",
-        )):
-            found.append(KOKORO_MODEL)
         if (models / "vosk-model-small-cn-0.22/am/final.mdl").is_file():
             found.append(ASR_MODEL)
         return {"object": "list", "data": [{"id": model, "object": "model", "owned_by": "local"} for model in found]}

@@ -16,20 +16,19 @@ python3.12 -m venv "$voice_dir/venv"
 "$voice_dir/venv/bin/python" server.py --models "$voice_dir/models" --port 18285
 ```
 
-默认下载 Piper「超文」、中英双语 MeloTTS 和普通话 Vosk。安装器会校验固定版本的权重和词表来源。首次安装需要访问模型及词表发布站点。需要试用 Kokoro 时，在同一下载命令末尾添加 `--kokoro`。重启服务时复用同一模型目录。长期运行时，可将最后一条命令交给主机的进程管理器，使用虚拟环境、模型目录和 `server.py` 的绝对路径。
+安装器下载 Piper「超文」、中英双语 MeloTTS 和普通话 Vosk。安装器会校验固定版本的权重和词表来源。首次安装需要访问模型及词表发布站点。重启服务时复用同一模型目录。长期运行时，可将最后一条命令交给主机的进程管理器，使用虚拟环境、模型目录和 `server.py` 的绝对路径。
 
 服务仅监听 `127.0.0.1:18285`。如果业务后端运行在容器中，这个地址指向后端容器自身。使用容器部署语音服务时，让两个服务共享网络命名空间（例如 Docker Compose 的 `network_mode: "service:backend"`），然后从业务后端所在的网络中验证下方地址。
 
 ## 检查模型
 
-在第二个终端检查模型清单。默认安装会列出以下三项，安装 Kokoro 后还会列出第四项。
+在第二个终端检查模型清单。模型文件齐全时会列出以下三项。
 
 | 能力 | 模型 ID | 使用场景 |
 | --- | --- | --- |
 | 朗读 | `piper-chaowen-zh` | 纯中文问题用 22.05 kHz 普通话音色。含拉丁字母的问题整题交给双语 MeloTTS，以保留技术名词，合成时间也会变长。 |
 | 朗读 | `melo-tts-zh` | 固定使用原有中英双语音色。 |
 | 转写 | `vosk-small-cn` | 接收 16 kHz 单声道录音。 |
-| 朗读（选装） | `kokoro-zh` | 24 kHz 普通话音色 `zf_001`。小型 CPU 上等待时间较长，可先用下方命令试听。 |
 
 ```bash
 curl --fail --silent --show-error http://127.0.0.1:18285/v1/models
@@ -77,7 +76,6 @@ curl --fail --silent --show-error http://127.0.0.1:18285/v1/audio/transcriptions
 ## 开源来源
 
 - 中文音色使用 Piper「超文」重新训练的版本，中文录音以 CC0 发布。其英语底座来自 Hi-Fi TTS（NVIDIA Corporation）的 Cori Samuel（reader 92）录音，数据许可为 CC BY 4.0。安装时为原权重添加 sherpa-onnx 元数据，附带两份模型卡及拼音词典许可。[超文模型卡](https://huggingface.co/rhasspy/piper-voices/blob/b9110752e0ab85cfcf6fc4606b9a08df4c5c1c25/zh/zh_CN/chaowen/medium/MODEL_CARD) · [底座署名](https://huggingface.co/rhasspy/piper-voices/blob/b9110752e0ab85cfcf6fc4606b9a08df4c5c1c25/en/en_US/hifi_tts_92/medium/MODEL_CARD) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
-- 选装音色使用 Hexgrad 的 Kokoro v1.1 中文模型（Apache 2.0）和 sherpa-onnx 发布的 INT8 转换包。[中文模型卡](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh) · [推理模型说明](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html)
 - 中英双语朗读使用 MyShell.ai 的 MeloTTS 模型及 sherpa-onnx CPU 推理引擎。选用的中英双语 ONNX 模型附带 MIT 许可证，模型和许可证均由下载脚本按版本校验。[MeloTTS](https://github.com/myshell-ai/MeloTTS) · [ONNX 模型](https://huggingface.co/csukuangfj/vits-melo-tts-zh_en) · [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
 - 服务器转写使用 Vosk 的 `vosk-model-small-cn-0.22`。官方将该普通话小模型列为 Apache 2.0 许可。[Vosk](https://github.com/alphacep/vosk-api) · [官方模型清单](https://alphacephei.com/vosk/models)
 - 浏览器的离线普通话合成使用本站随前端分发的 Spellophone / eSpeak NG，遵循 GPL-3.0-or-later。前端随包提供许可证、对应版本的源码和构建说明入口。[组件许可与源码指引](../../frontend/public/practice-voice/NOTICE.txt)
