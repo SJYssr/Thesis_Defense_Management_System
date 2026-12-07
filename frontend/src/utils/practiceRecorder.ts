@@ -19,13 +19,26 @@ function pcmWave(samples: Int16Array): Blob {
   return new Blob([header, new Int16Array(samples).buffer], { type: 'audio/wav' })
 }
 
+const recorderModules = new WeakMap<AudioContext, Promise<void>>()
+
+export function prepareAnswerRecorder(context: AudioContext): Promise<void> {
+  const existing = recorderModules.get(context)
+  if (existing) return existing
+  const base = new URL(import.meta.env.BASE_URL, location.origin)
+  const load = context.audioWorklet.addModule(new URL('practice-audio/recorder.js', base)).catch(error => {
+    recorderModules.delete(context)
+    throw error
+  })
+  recorderModules.set(context, load)
+  return load
+}
+
 /** The room owns the MediaStream and unlocked AudioContext for its entire visit. */
 export async function recordAnswer(stream: MediaStream, context: AudioContext, maxSeconds: number,
                                    signal: AbortSignal, ready: () => void): Promise<Blob | null> {
   signal.throwIfAborted()
   if (context.state !== 'running') throw new Error('录音设备尚未就绪')
-  const base = new URL(import.meta.env.BASE_URL, location.origin)
-  await context.audioWorklet.addModule(new URL('practice-audio/recorder.js', base))
+  await prepareAnswerRecorder(context)
   signal.throwIfAborted()
   const track = stream.getAudioTracks()[0]
   if (!track || track.readyState !== 'live') throw new Error('麦克风连接已中断')

@@ -64,5 +64,35 @@ for (const sampleRate of [16000, 44100, 48000]) {
   feed(limited, 1.2, 0)
   assert.equal(frames[4].byteLength, 2 * 16000 * 2,
     'reaching the duration cap without a silence endpoint retains all PCM bytes')
+
+  const fluent = capture(20)
+  feed(fluent, 1.5, 0.12)
+  feed(fluent, 2.14, 0)
+  assert.equal(frames.length, 5, 'a two-second pause always allows time to continue')
+  feed(fluent, 0.025, 0.2) // a tap after the answer should not restart the entire silence window
+  feed(fluent, 0.09, 0)
+  assert.equal(frames.length, 6, 'fluent answers finish around 2.2 seconds even with a tap')
+
+  const hesitant = capture(20)
+  feed(hesitant, 0.4, 0.1)
+  feed(hesitant, 2.6, 0)
+  assert.equal(frames.length, 6, 'a brief opening hesitation retains the longer thinking window')
+  feed(hesitant, 1, 0.12)
+  feed(hesitant, 2.6, 0)
+  assert.equal(frames.length, 6, 'keep a longer window for a speaker who has used long pauses')
+  feed(hesitant, 0.5, 0)
+  assert.equal(frames.length, 7)
+
+  const resuming = capture(20)
+  feed(resuming, 1.2, 0.12)
+  feed(resuming, 2.17, 0)
+  feed(resuming, 0.25, 0.08)
+  assert.equal(frames.length, 7, 'speech restarting across the endpoint must not be interrupted')
+  feed(resuming, 0.65, 0.006) // softer final syllable, below the normal onset threshold
+  feed(resuming, 3.1, 0)
+  assert.equal(frames.length, 8)
+  const tail = frames[7]
+  assert.ok(tail.filter(sample => sample === Math.round(0.006 * 32767)).length >= 0.64 * 16000,
+    'a soft ending is preserved in the submitted recording')
 }
-console.log('PASS — 16/44.1/48 kHz capture, 16 kHz PCM16, voice onset, thinking pauses, automatic endpoint and silence timeout')
+console.log('PASS — 16/44.1/48 kHz capture, onset, pause adaptation, transients, soft endings and silence timeout')

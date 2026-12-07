@@ -1,7 +1,10 @@
 // Run after npm run build: CHROMIUM_BINARY=/path/to/chromium node scripts/verify-live-defense-browser.mjs
 // Uses Chromium's fake camera, a synthetic microphone signal, and a local HTTP stub.
 // OFFLINE_TTS=1 tests the bundled voice; OFFLINE_TTS=rate-limit tests its fallback after remote HTTP 429.
-// OFFLINE_TTS=slow races delayed audio against the standby engine; server-only also disables the standby worker.
+// OFFLINE_TTS=slow verifies an 8s neural response is used. timeout recovers the neural voice on the next question.
+// server-only makes the standby worker fail before the server finally responds.
+// native-failure checks enhanced Mandarin selection and server recovery from a failed device voice.
+// device checks that an ordinary local Mandarin voice can speak before a slow neural response.
 // OFFLINE_TTS=leave closes the room before either voice has started.
 // PLAYBACK_FAULT=missing-ended | suspended | stalled | leave-playing exercises the first question's Web Audio player.
 // No real credentials, student material, or speech provider is required.
@@ -23,14 +26,34 @@ const rateLimited = process.env.OFFLINE_TTS === 'rate-limit'
 const serverOnly = process.env.OFFLINE_TTS === 'server-only'
 const leaveEarly = process.env.OFFLINE_TTS === 'leave'
 const slow = process.env.OFFLINE_TTS === 'slow'
-const lateServer = serverOnly || leaveEarly || slow
+const timeout = process.env.OFFLINE_TTS === 'timeout'
+const nativeFailure = process.env.OFFLINE_TTS === 'native-failure'
+const ordinaryVoice = process.env.OFFLINE_TTS === 'device'
 const playbackFault = process.env.PLAYBACK_FAULT || ''
 const deviceScript = `
     localStorage.setItem('user_info', ${JSON.stringify(JSON.stringify(user))});
     localStorage.setItem('access_token', 'fake.' + btoa(JSON.stringify({ sub: '17', exp: 4000000000 })) + '.fake');
     // Browser-provided cloud speech must never receive private question text.
-    Object.defineProperty(window.speechSynthesis, 'getVoices', { value: () => [{ lang: 'zh-CN', localService: false }] });
-    Object.defineProperty(window.speechSynthesis, 'speak', { value: () => { window.practiceLeakedToCloudVoice = true; } });
+    const remoteVoice = { lang: 'zh-CN', name: 'Natural', localService: false };
+    const enhanced = { lang: 'zh-CN', name: '普通话（增强）', localService: true };
+    const ordinary = { ...enhanced, name: '普通话' };
+    const voices = ${nativeFailure} ? [remoteVoice, { ...enhanced, lang: 'zh-HK' }, ordinary, enhanced]
+      : ${ordinaryVoice} ? [remoteVoice, ordinary] : [remoteVoice];
+    Object.defineProperty(window.speechSynthesis, 'getVoices', { value: () => voices });
+    window.attemptedDeviceVoices = [];
+    if (${nativeFailure || ordinaryVoice}) window.SpeechSynthesisUtterance = class {
+      constructor(text) { this.text = text; }
+    };
+    Object.defineProperty(window.speechSynthesis, 'speak', { value: utterance => {
+      if (!utterance.voice?.localService) window.practiceLeakedToCloudVoice = true;
+      window.attemptedDeviceVoices.push({ name: utterance.voice?.name, lang: utterance.lang, text: utterance.text });
+      if (${ordinaryVoice} && utterance.voice === ordinary) {
+        const record = { start: performance.now(), seconds: 0.2 };
+        window.questionAudio.push(record);
+        utterance.onstart?.();
+        setTimeout(() => { record.end = performance.now(); utterance.onend?.(); }, 200);
+      } else queueMicrotask(() => utterance.onerror?.());
+    } });
     window.questionAudio = [];
     const play = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args) {
@@ -54,6 +77,12 @@ const deviceScript = `
       return play.apply(this, args);
     };
     window.recorderStarts = 0;
+    window.recorderModuleLoads = [];
+    const loadModule = Worklet.prototype.addModule;
+    Worklet.prototype.addModule = function (url, ...args) {
+      if (String(url).endsWith('/practice-audio/recorder.js')) window.recorderModuleLoads.push(performance.now());
+      return loadModule.call(this, url, ...args);
+    };
     const createInput = AudioContext.prototype.createMediaStreamSource;
     AudioContext.prototype.createMediaStreamSource = function (...args) {
       window.recorderStarts++;
@@ -88,7 +117,7 @@ const deviceScript = `
       return stream;
     };
   `
-const opener = '你这个项目主要解决了什么问题？'
+const opener = '先说说你的项目。它主要解决了什么问题？'
 const followup = '权限变了以后，原先缓存的权限怎么失效？'
 const summary = '模拟报告已经生成。'
 let reportReads = 0
@@ -128,7 +157,10 @@ const server = createServer(async (req, res) => {
       }
       if (endpoint.endsWith('/speech')) {
         if (rateLimited) return res.writeHead(429, { 'Retry-After': '60' }).end()
-        if (lateServer) await wait(slow ? 8000 : 3500)
+        if (slow || ordinaryVoice) await wait(8000)
+        if (serverOnly) await wait(17500)
+        if (timeout && endpoint.includes('/turns/1/')) await wait(22000)
+        if (leaveEarly) await wait(3500)
         return res.writeHead(200, { 'Content-Type': 'audio/wav' }).end(wave())
       }
       if (endpoint.endsWith('/transcription')) {
@@ -281,7 +313,7 @@ try {
   }
 
   async function verifyInterview() {
-    await until(async () => await phase() === 'speaking', 'opener playback')
+    await until(async () => await phase() === 'speaking', 'opener playback', 25000)
     await checkRoom()
     await until(async () => await phase() === 'listening', 'automatic recording')
     if (playbackFault === 'missing-ended') {
@@ -289,7 +321,7 @@ try {
       assert.equal(await evaluate('window.recorderStarts'), 1)
     }
     await evaluate('window.practiceTestSpeak()')
-    await until(async () => await phase() === 'speaking', 'answer-aware follow-up playback')
+    await until(async () => await phase() === 'speaking', 'answer-aware follow-up playback', 25000)
     await checkRoom()
     await until(async () => await phase() === 'listening', 'automatic recording of follow-up')
     assert.equal(await evaluate('window.questionAudio.length'), 2, 'each question plays once even if a late response arrives')
@@ -299,14 +331,24 @@ try {
     assert.ok(await evaluate('window.practiceTestDevices.getTracks().every(track => track.readyState === "ended")'))
     assert.equal(calls.filter(x => x.endpoint === '/ai/defense/live/start').length, 1)
     assert.equal(calls.filter(x => x.endpoint.endsWith('/live/advance')).length, 2)
-    assert.equal(calls.filter(x => x.endpoint.endsWith('/speech')).length, offline ? 0 : rateLimited || slow ? 1 : 2)
+    assert.equal(calls.filter(x => x.endpoint.endsWith('/speech')).length, offline ? 0 : rateLimited ? 1 : 2)
     const playback = await evaluate('window.questionAudio.slice(0,2)')
-    // Both test questions are single-phrase utterances. The completion announcement is separate.
+    const recorderModuleLoads = await evaluate('window.recorderModuleLoads')
+    assert.equal(recorderModuleLoads.length, 1, 'reuse the recording worklet across turns')
+    assert.ok(recorderModuleLoads[0] < playback[0].end, 'prepare capture before the student can start replying')
+    // Keep the two-sentence opener in one utterance. The completion announcement is separate.
     assert.ok(playback[0].end <= playback[1].start, 'one player at a time')
-    for (const entry of playback)
-      assert.equal(Math.abs(entry.seconds - 1 / 3) < .01, !(offline || rateLimited || slow),
-        'a fast server or a working server with an unavailable standby should use the server WAV')
+    for (const [index, entry] of playback.entries())
+      assert.equal(Math.abs(entry.seconds - 1 / 3) < .01, !(offline || rateLimited || ordinaryVoice || (timeout && index === 0)),
+        'prefer the configured WAV within the wait budget and retry it after a single slow question')
     assert.ok(await evaluate('!window.practiceLeakedToCloudVoice'))
+    if (nativeFailure) {
+      const attempts = await evaluate('window.attemptedDeviceVoices.filter(v => v.text !== "本场模拟答辩已结束，谢谢你的回答。")')
+      assert.deepEqual(attempts, [{ name: '普通话（增强）', lang: 'zh-CN', text: opener }])
+    }
+    if (ordinaryVoice) {
+      assert.deepEqual(await evaluate('window.attemptedDeviceVoices.slice(0,2).map(v => v.text)'), [opener, followup])
+    }
     assert.equal(calls.filter(x => /generate$|\/answer$|\/next$/.test(x.endpoint)).length, 0)
     assert.deepEqual(await evaluate("performance.getEntriesByType('measure').filter(e => e.name.startsWith('practice:')).map(e => e.name)"),
       ['practice:devices-ready-to-question-audio-start', 'practice:endpoint-to-question-audio-start'])

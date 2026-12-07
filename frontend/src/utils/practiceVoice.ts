@@ -2,9 +2,24 @@
 let audioContext: AudioContext | null = null
 let activation: Promise<void> | undefined
 let standbyWorker: Worker | undefined
+const failedDeviceVoices = new Set<string>()
 
-export function localMandarinVoice(): SpeechSynthesisVoice | undefined {
-  return window.speechSynthesis?.getVoices().find(v => v.localService && /^(zh|cmn)/i.test(v.lang))
+export function localMandarinVoice(enhancedOnly = false): SpeechSynthesisVoice | undefined {
+  const voices = window.speechSynthesis?.getVoices() ?? []
+  let best: SpeechSynthesisVoice | undefined
+  let bestScore = -1
+  for (const voice of voices) {
+    const lang = voice.lang.replace(/_/g, '-')
+    const description = `${voice.name} ${voice.voiceURI}`
+    if (!voice.localService || failedDeviceVoices.has(voice.voiceURI || voice.name) || !/^(zh|cmn)(-|$)/i.test(lang)
+        || /(^|-)(HK|MO|yue)(-|$)/i.test(lang) || /粤语|粵語|cantonese|espeak/i.test(description)) continue
+    // Browsers can list a compact system voice before the user's downloaded higher-quality voice.
+    const enhanced = /premium|enhanced|natural|neural|增强|增強|优质|優質|自然/i.test(description)
+    if (enhancedOnly && !enhanced) continue
+    const score = Number(enhanced) * 4 + Number(/(^|-)(CN|Hans)(-|$)/i.test(lang)) * 2 + Number(voice.default === true)
+    if (score > bestScore) { bestScore = score; best = voice }
+  }
+  return best
 }
 
 function newOfflineWorker() {
@@ -14,6 +29,7 @@ function newOfflineWorker() {
 
 /** Call during the click that enables voice practice, before the question API returns. */
 export function primePracticeVoice(): void {
+  failedDeviceVoices.clear()
   try {
     audioContext ??= new AudioContext()
     if (audioContext.state !== 'running') activation = audioContext.resume().catch(() => {})
@@ -33,7 +49,11 @@ export function releasePracticeVoice(): void {
 
 /** Split long utterances for native engines and keep generated PCM buffers small. */
 export function speechPhrases(text: string): string[] {
-  return (text.trim().match(/[^。！？；\n]{1,180}[。！？；\n]*|[。！？；\n]+/gu) ?? [])
+  const spoken = text.trim()
+  if (!spoken) return []
+  // Give a normal question to the engine in one piece so it can carry intonation over punctuation.
+  if (Array.from(spoken).length <= 180) return [spoken]
+  return (spoken.match(/[^。！？；\n]{1,180}[。！？；\n]*|[。！？；\n]+/gu) ?? [])
     .filter(part => part.trim())
 }
 
@@ -121,9 +141,14 @@ async function offlineBuffer(context: AudioContext, phrase: string, signal: Abor
   }
 }
 
-/** Prefer a prompt server response. If it takes longer, prepare one offline phrase, then play only the winner. */
+// A complete neural WAV often takes several seconds, especially the first time the model is used.
+const SERVER_VOICE_WAIT_MS = 16000
+const DEVICE_VOICE_WAIT_MS = 2000
+type PreparedVoice = { voice: 'server' | 'offline'; buffer: AudioBuffer } | { voice: 'device' }
+
+/** Keep the configured voice unless it fails or exceeds the wait for this turn. */
 export async function speakWithServer(text: string, signal: AbortSignal, load: (signal: AbortSignal) => Promise<Blob>,
-                                      onStart: () => void): Promise<'server' | 'offline'> {
+                                      onStart: () => void): Promise<PreparedVoice['voice']> {
   const context = await activeContext(signal)
   const phrases = speechPhrases(text)
   if (!phrases.length) throw new Error('没有可朗读的问题')
@@ -132,28 +157,36 @@ export async function speakWithServer(text: string, signal: AbortSignal, load: (
   signal.throwIfAborted()
   signal.addEventListener('abort', cancel, { once: true })
   let timer: ReturnType<typeof setTimeout> | undefined
-  let offline: Promise<AudioBuffer> | undefined
-  const prepareLocal = () => offline ??= offlineBuffer(context, phrases[0], preparing.signal)
+  let offline: Promise<PreparedVoice> | undefined
+  const prepareLocal = (): Promise<PreparedVoice> => {
+    if (localMandarinVoice()) return Promise.resolve({ voice: 'device' })
+    return offline ??= offlineBuffer(context, phrases[0], preparing.signal).then(buffer => ({ voice: 'offline', buffer }))
+  }
   const server = load(preparing.signal).then(async blob => {
     const buffer = await context.decodeAudioData(await blob.arrayBuffer())
     return { voice: 'server' as const, buffer }
   })
-  let chosen: { voice: 'server' | 'offline'; buffer: AudioBuffer }
+  let chosen: PreparedVoice
   try {
     // If the standby engine is unavailable, continue waiting for the configured voice.
-    const alternate = new Promise<void>(resolve => { timer = setTimeout(resolve, 1200) })
-      .then(prepareLocal).then(buffer => ({ voice: 'offline' as const, buffer })).catch(() => server)
+    const waitMs = localMandarinVoice() ? DEVICE_VOICE_WAIT_MS : SERVER_VOICE_WAIT_MS
+    const alternate = new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs) })
+      .then(prepareLocal).catch(() => server)
     try { chosen = await Promise.race([server, alternate]) }
     catch (error) {
       signal.throwIfAborted()
       const status = (error as { response?: { status?: number } }).response?.status
       if (status && status >= 400 && status < 500 && status !== 429) throw error
-      chosen = { voice: 'offline', buffer: await prepareLocal() }
+      chosen = await prepareLocal()
     }
   } finally {
     clearTimeout(timer)
     preparing.abort()
     signal.removeEventListener('abort', cancel)
+  }
+  if (chosen.voice === 'device') {
+    await speakLocally(text, signal, onStart)
+    return chosen.voice
   }
   await playBuffer(context, chosen.buffer, signal, onStart)
   if (chosen.voice === 'offline') {
@@ -192,15 +225,22 @@ async function nativePhrase(phrase: string, voice: SpeechSynthesisVoice, signal:
   })
 }
 
-export async function speakLocally(text: string, signal: AbortSignal, onStart?: () => void): Promise<void> {
+export async function speakLocally(text: string, signal: AbortSignal, onStart?: () => void,
+                                   fallback: 'offline' | 'server' = 'offline'): Promise<void> {
   const voice = localMandarinVoice()
   for (const phrase of speechPhrases(text)) {
     signal.throwIfAborted()
     if (voice && window.SpeechSynthesisUtterance) {
       let started = false
       try { await nativePhrase(phrase, voice, signal, () => { started = true; onStart?.() }); continue }
-      catch (error) { signal.throwIfAborted(); if (started) throw error }
+      catch (error) {
+        signal.throwIfAborted()
+        if (started) throw error
+        failedDeviceVoices.add(voice.voiceURI || voice.name)
+        if (fallback === 'server') throw error
+      }
     }
+    if (fallback === 'server') throw new Error('设备普通话语音不可用')
     const context = await activeContext(signal)
     await playBuffer(context, await offlineBuffer(context, phrase, signal), signal, onStart)
   }

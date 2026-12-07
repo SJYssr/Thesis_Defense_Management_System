@@ -268,7 +268,7 @@ onBeforeUnmount(() => {
   <section class="page-card lobby">
     <div class="lobby-icon" aria-hidden="true"><el-icon><VideoCamera /></el-icon></div>
     <h2>视频答辩</h2>
-    <p>准备好摄像头和麦克风。听完提问后直接回答，讲完停顿约三秒，系统会自动转写并继续。</p>
+    <p>听完老师提问就可以回答。讲完后停顿两到三秒，系统会自动转写并继续。</p>
     <SectionContent :status="materials.status" label="练习材料" :rows="1" @retry="materials.load">
       <p v-if="materials.data">已就绪 {{ materials.data }} 份本课题材料。题目和评分依据取自本人的报告与源码。</p>
       <p v-else>请先在知识准备中上传报告或源码，等待索引完成。<el-button link type="primary" @click="materials.load">刷新材料</el-button></p>
