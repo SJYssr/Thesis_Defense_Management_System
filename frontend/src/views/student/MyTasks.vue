@@ -206,7 +206,7 @@ function goStage(t: any) {
     </SectionContent>
 
     <!-- 任务详情抽屉 -->
-    <el-drawer v-model="detailVisible" :title="activeTask?.title || '任务详情'" size="min(520px, 100vw)">
+    <el-drawer v-model="detailVisible" :title="activeTask?.title || '任务详情'" size="min(520px, 100vw)" append-to-body>
       <div v-if="activeTask" class="drawer-body">
         <el-descriptions :column="1" border>
           <el-descriptions-item label="所属阶段">{{ activeTask.stage_cn }}</el-descriptions-item>

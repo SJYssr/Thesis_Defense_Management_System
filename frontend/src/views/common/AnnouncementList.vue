@@ -112,7 +112,7 @@ onMounted(load)
       </div>
     </div>
 
-    <el-drawer v-model="detailVisible" :title="current?.title" size="min(560px, 100vw)">
+    <el-drawer v-model="detailVisible" :title="current?.title" size="min(560px, 100vw)" append-to-body>
       <div v-if="current" class="ann-drawer-body">
         <div class="ann-drawer-meta">
           <span class="status-tag" :class="priorityClass(current.priority)">{{ current.priority_cn || '普通' }}</span>

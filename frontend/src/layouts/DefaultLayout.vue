@@ -862,7 +862,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex: 1 1 0;
+  flex: 1 1 auto;
 }
 
 .tb-btn {
@@ -897,14 +897,16 @@ onUnmounted(() => {
 }
 
 .topbar-search {
-  flex: 1 1 220px;
-  min-width: 0;
+  flex: 0 1 260px;
+  min-width: 180px;
   display: flex;
   justify-content: center;
 }
 
+.topbar-search :deep(.el-autocomplete),
 .topbar-search :deep(.el-input) {
-  width: 300px;
+  width: 100%;
+  max-width: 260px;
 }
 
 .topbar-search :deep(.el-input__wrapper) {
@@ -963,13 +965,12 @@ onUnmounted(() => {
 }
 
 .route-content { display: flow-root; }
-.route-stage {
-  will-change: opacity, transform;
-}
 .route-slide-enter-active {
+  will-change: opacity, transform;
   transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .route-slide-leave-active {
+  will-change: opacity, transform;
   transition: opacity 105ms cubic-bezier(0.4, 0, 1, 1), transform 105ms cubic-bezier(0.4, 0, 1, 1);
 }
 .route-slide-enter-from {
