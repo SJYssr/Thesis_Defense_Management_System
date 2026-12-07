@@ -218,9 +218,9 @@ onBeforeUnmount(() => {
 .knowledge-panel { min-height: 650px; }
 .knowledge-info { margin-top: 40px; }
 .knowledge-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.knowledge-grid > div { background: #f8f9fc; padding: 16px; border-radius: 5px; }
-.knowledge-grid span { display: block; color: #9aa2b0; font-size: 12px; margin-bottom: 8px; }
-.knowledge-grid strong { font-size: 13px; font-weight: 500; }
+.knowledge-grid > div { background: #f8fafc; border: 1px solid #e6ebf2; padding: 16px; border-radius: 10px; }
+.knowledge-grid span { display: block; color: #64748b; font-size: 12px; margin-bottom: 6px; }
+.knowledge-grid strong { font-size: 13.5px; font-weight: 600; color: #0f172a; }
 .knowledge-note { color: #9aa2b0; font-size: 12px; margin-top: 18px; }
 .knowledge-actions { display: flex; justify-content: flex-end; margin-top: 28px; }
 @media (max-width: 800px) { .knowledge-grid { grid-template-columns: 1fr; } .knowledge-actions { flex-wrap: wrap; } }

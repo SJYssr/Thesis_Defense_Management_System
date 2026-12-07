@@ -274,10 +274,13 @@ const suggestions = [
 </script>
 
 <template>
-  <div class="page-card" style="height: calc(100vh - 120px); display: flex; flex-direction: column">
-    <div class="page-header">
+  <div class="chat-shell">
+    <div class="chat-header">
       <div class="header-left">
-        <h3 class="page-title">{{ pageTitle }}</h3>
+        <div class="title-row">
+          <span class="ai-emblem" aria-hidden="true">✦</span>
+          <h3 class="page-title">{{ pageTitle }}</h3>
+        </div>
         <div v-if="capabilities" class="arch-badges">
           <el-tag size="small" effect="plain" type="primary">{{ capabilities.architecture.orchestration }}</el-tag>
           <el-tag v-if="vectorModeTag" size="small" effect="light" :type="vectorModeTag.type">
@@ -294,7 +297,6 @@ const suggestions = [
         </div>
       </div>
       <div class="header-right">
-        <span class="header-hint">{{ pageSubtitle }}</span>
         <el-button v-if="hasMessages" link size="small" :disabled="sending" @click="clearMessages">清空对话</el-button>
         <el-tooltip v-if="isStudent" content="关闭后只做单轮检索作答, 不展示规划与工具调用过程" placement="top">
           <span class="agent-switch">
@@ -315,21 +317,27 @@ const suggestions = [
     />
 
     <div ref="listRef" class="chat-list" @scroll.passive="updateFollowing">
-      <div ref="conversationRef">
-        <el-empty v-if="!hasMessages" :description="pageSubtitle" :image-size="90">
-          <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 720px">
-            <el-button
+      <div ref="conversationRef" class="chat-stream">
+        <div v-if="!hasMessages" class="welcome-stage">
+          <div class="welcome-badge">SUPER-AGENT · AGENT-RAG</div>
+          <h2>{{ pageTitle }}</h2>
+          <p class="welcome-sub">{{ pageSubtitle }}</p>
+          <div class="prompt-grid">
+            <button
               v-for="item in quickPrompts"
               :key="item.label"
-              size="small"
+              type="button"
+              class="prompt-card"
               @click="input = item.query"
             >
-              {{ item.label }}
-            </el-button>
+              <span class="prompt-title">{{ item.label }}</span>
+              <span class="prompt-desc">{{ item.query }}</span>
+            </button>
           </div>
-        </el-empty>
+        </div>
 
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
+          <div v-if="m.role === 'assistant'" class="msg-avatar ai">✦</div>
           <div class="bubble">
             <template v-if="m.role === 'user'">{{ m.content }}</template>
             <template v-else>
@@ -402,28 +410,69 @@ const suggestions = [
       </div>
     </div>
 
-    <div class="input-bar">
-      <el-input v-model="input" :disabled="sending" placeholder="输入问题, Enter 发送" size="large"
-                @keyup.enter="send" />
-      <el-button v-if="sending" type="danger" plain size="large" @click="stopStream">停止</el-button>
-      <el-button type="primary" size="large" :loading="sending" @click="send">发送</el-button>
+    <div class="composer-wrap">
+      <div class="input-bar">
+        <el-input
+          v-model="input"
+          :disabled="sending"
+          placeholder="输入您的问题，按 Enter 发送（切换页面后仍在后台持续生成）"
+          size="large"
+          @keyup.enter="send"
+        />
+        <el-button v-if="sending" type="danger" plain size="large" @click="stopStream">停止</el-button>
+        <el-button type="primary" size="large" :loading="sending" @click="send">发送</el-button>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.page-header {
+.chat-shell {
+  height: calc(100dvh - 104px);
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+  border-radius: 16px;
+  box-shadow: 0 2px 12px -4px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+}
+
+.chat-header {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
+  padding: 14px 22px;
+  border-bottom: 1px solid #edf1f7;
+  background: #ffffff;
 }
 
 .header-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.ai-emblem {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  box-shadow: 0 3px 10px -2px rgba(37, 99, 235, 0.45);
 }
 
 .arch-badges {
@@ -434,7 +483,7 @@ const suggestions = [
 }
 
 .specialist-bar {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .header-right {
@@ -444,74 +493,181 @@ const suggestions = [
   flex-wrap: wrap;
 }
 
-.header-hint {
-  color: #909399;
-  font-size: 13px;
-}
-
 .agent-switch {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: #f8fafc;
+  border: 1px solid #e6ebf2;
 }
 
 .agent-switch-label {
-  color: #606266;
-  font-size: 13px;
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .ai-notice {
-  margin: 8px 0 4px;
+  margin: 10px 22px 0;
 }
 
 .chat-list {
   flex: 1;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 8px 4px;
+  background: #f8fafc;
+  padding: 20px 22px;
+}
+
+.chat-stream {
+  max-width: 920px;
+  margin: 0 auto;
+}
+
+.welcome-stage {
+  padding: 36px 8px 20px;
+  text-align: center;
+}
+
+.welcome-badge {
+  display: inline-block;
+  padding: 4px 11px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: #2563eb;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  margin-bottom: 14px;
+}
+
+.welcome-stage h2 {
+  margin: 0 0 8px;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: #0f172a;
+}
+
+.welcome-sub {
+  margin: 0 auto 28px;
+  max-width: 56ch;
+  font-size: 14px;
+  color: #64748b;
+}
+
+.prompt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  text-align: left;
+}
+
+.prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 15px 17px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  cursor: pointer;
+  text-align: left;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.prompt-card:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 6px 18px -6px rgba(37, 99, 235, 0.14);
+  transform: translateY(-1px);
+}
+
+.prompt-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.prompt-desc {
+  font-size: 12.5px;
+  color: #64748b;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .msg {
   display: flex;
-  margin-bottom: 14px;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 18px;
 }
 
 .msg.user {
   justify-content: flex-end;
 }
 
+.msg-avatar.ai {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: #0b1220;
+  color: #60a5fa;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
 .bubble {
-  max-width: 76%;
-  padding: 10px 14px;
-  border-radius: 10px;
+  max-width: 82%;
+  padding: 13px 17px;
+  border-radius: 14px;
   font-size: 14px;
-  line-height: 1.7;
+  line-height: 1.75;
 }
 
 .msg.user .bubble {
-  background: #409eff;
-  color: #fff;
-  border-bottom-right-radius: 2px;
+  background: #2563eb;
+  color: #ffffff;
+  border-bottom-right-radius: 4px;
+  box-shadow: 0 4px 14px -4px rgba(37, 99, 235, 0.45);
   white-space: pre-wrap;
 }
 
 .msg.assistant .bubble {
-  background: #f4f4f5;
-  border-bottom-left-radius: 2px;
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+  border-top-left-radius: 4px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  flex: 1;
+  max-width: 100%;
 }
 
 .step-collapse {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
   border-top: none;
-  border-bottom: 1px solid #e4e7ed;
+  border-bottom: 1px solid #edf1f7;
+  background: #f8fafc;
+  border-radius: 10px;
+  padding: 2px 12px;
 }
 
 .step-collapse :deep(.el-collapse-item__header) {
   background: transparent;
   border-bottom: none;
-  height: 32px;
+  height: 34px;
   font-size: 13px;
-  color: #606266;
+  color: #475569;
+  font-weight: 500;
 }
 
 .step-collapse :deep(.el-collapse-item__wrap) {
@@ -520,20 +676,20 @@ const suggestions = [
 }
 
 .step-collapse :deep(.el-collapse-item__content) {
-  padding-bottom: 8px;
+  padding-bottom: 10px;
 }
 
 .step-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .step-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .step-row {
@@ -542,16 +698,17 @@ const suggestions = [
   gap: 8px;
   flex-wrap: wrap;
   font-size: 12px;
-  color: #606266;
+  color: #475569;
 }
 
 .step-row.forced .step-thought {
-  color: #e6a23c;
+  color: #d97706;
 }
 
 .step-tool {
-  color: #409eff;
-  font-family: ui-monospace, Menlo, monospace;
+  color: #2563eb;
+  font-weight: 500;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .step-thought {
@@ -561,23 +718,25 @@ const suggestions = [
 }
 
 .step-meta {
-  color: #a8abb2;
+  color: #94a3b8;
 }
 
 .step-observation {
   flex-basis: 100%;
-  margin: 2px 0 0 0;
-  padding: 4px 8px;
-  background: #fff;
-  border-left: 2px solid #c0c4cc;
-  color: #909399;
+  margin: 2px 0 0;
+  padding: 6px 10px;
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+  border-left: 3px solid #94a3b8;
+  border-radius: 6px;
+  color: #64748b;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .cursor {
   animation: blink 0.8s infinite;
-  color: #409eff;
+  color: #2563eb;
 }
 
 @keyframes blink {
@@ -585,32 +744,37 @@ const suggestions = [
 }
 
 .citations {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px dashed #dcdfe6;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e6ebf2;
 }
 
 .citations-head {
-  color: #909399;
+  color: #475569;
+  font-weight: 600;
   font-size: 12px;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .citation-row {
   display: flex;
   gap: 6px;
   font-size: 12px;
-  color: #606266;
+  color: #475569;
   line-height: 1.6;
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 
 .citation-no {
-  color: #909399;
+  color: #64748b;
+  font-weight: 600;
 }
 
 .citation-meta {
-  color: #409eff;
+  color: #2563eb;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -622,7 +786,7 @@ const suggestions = [
 .unverified-hint {
   margin-top: 8px;
   font-size: 12px;
-  color: #a8abb2;
+  color: #94a3b8;
 }
 
 .verify-alert {
@@ -632,13 +796,27 @@ const suggestions = [
 .degraded-hint {
   margin-top: 8px;
   font-size: 12px;
-  color: #b88230;
+  color: #b45309;
+}
+
+.composer-wrap {
+  padding: 14px 22px 16px;
+  background: #ffffff;
+  border-top: 1px solid #edf1f7;
 }
 
 .input-bar {
+  max-width: 920px;
+  margin: 0 auto;
   display: flex;
-  gap: 12px;
-  padding-top: 12px;
-  border-top: 1px solid #ebeef5;
+  gap: 10px;
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  .prompt-grid { grid-template-columns: 1fr; }
+  .chat-list { padding: 14px; }
+  .composer-wrap { padding: 12px 14px; }
+  .msg-avatar.ai { display: none; }
 }
 </style>

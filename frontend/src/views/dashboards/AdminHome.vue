@@ -75,19 +75,19 @@ function pct(value: number, total: number) { return total ? Math.round(value / t
  * 卡片角标由它决定(completed_count=current_year, student_count/teacher_count/topic_count=all_years)。
  */
 const statCards = computed(() => [
-  { label: '学生总数', value: cards.student_count, icon: 'users', color: '#2563eb', bg: '#d7f0fe',
+  { label: '学生总数', value: cards.student_count, icon: 'users', color: '#2563eb', bg: '#eff6ff',
     scope: scopeLabel(analyticsMeta.value, 'cards.student_count') },
-  { label: '教师总数', value: cards.teacher_count, icon: 'person', color: '#22c55e', bg: '#ddfef0',
+  { label: '教师总数', value: cards.teacher_count, icon: 'person', color: '#059669', bg: '#ecfdf5',
     scope: scopeLabel(analyticsMeta.value, 'cards.teacher_count') },
-  { label: '题目总数', value: cards.topic_count, icon: 'doc', color: '#8b5cf6', bg: '#edeafd',
+  { label: '题目总数', value: cards.topic_count, icon: 'doc', color: '#6366f1', bg: '#eef2ff',
     scope: scopeLabel(analyticsMeta.value, 'cards.topic_count') },
-  { label: '已选题人数', value: cards.selected_count, icon: 'case', color: '#f59e0b', bg: '#fef5ea',
-    ring: pct(cards.selected_count, cards.student_count), ringColor: '#f59e0b',
+  { label: '已选题人数', value: cards.selected_count, icon: 'case', color: '#d97706', bg: '#fffbeb',
+    ring: pct(cards.selected_count, cards.student_count), ringColor: '#d97706',
     scope: scopeLabel(analyticsMeta.value, 'cards.selected_count') },
-  { label: '已完成', value: cards.completed_count, icon: 'cap', color: '#ef4444', bg: '#fee7ed',
-    ring: pct(cards.completed_count, cards.student_count), ringColor: '#ef4444',
+  { label: '已完成', value: cards.completed_count, icon: 'cap', color: '#059669', bg: '#ecfdf5',
+    ring: pct(cards.completed_count, cards.student_count), ringColor: '#059669',
     scope: scopeLabel(analyticsMeta.value, 'cards.completed_count') },
-  { label: '待审核事项', value: cards.pending_count, icon: 'bars', color: '#3b82f6', bg: '#dcf9fe',
+  { label: '待审核事项', value: cards.pending_count, icon: 'bars', color: '#e11d48', bg: '#fff1f2',
     scope: scopeLabel(analyticsMeta.value, 'cards.pending_count') },
 ])
 const barRef = ref<HTMLElement>()
@@ -198,74 +198,23 @@ onUnmounted(() => window.clearInterval(slideTimer))
 
 <template>
   <div class="admin-home">
-    <!-- ===== 欢迎横幅 ===== -->
+    <!-- ===== 顶部教务总览横幅 ===== -->
     <div class="banner">
+      <div class="banner-glow" aria-hidden="true" />
       <transition name="banner-fade" mode="out-in">
         <div :key="slideIndex" class="banner-inner">
           <div class="banner-text">
+            <div class="banner-eyebrow">ADMINISTRATION CONSOLE</div>
             <h1>{{ slides[slideIndex].title }}</h1>
             <p>{{ slides[slideIndex].sub }}</p>
           </div>
-          <div class="banner-art">
-            <span>{{ slides[slideIndex].art1 }}</span>
-            <span>{{ slides[slideIndex].art2 }}</span>
+          <div class="banner-actions">
+            <el-button type="primary" @click="router.push('/admin/ai-assistant')">Super-Agent 运维助手</el-button>
+            <el-button class="banner-ghost" @click="router.push('/admin/defense-schedule')">答辩排期</el-button>
+            <el-button class="banner-ghost" @click="router.push('/admin/settings')">系统设置</el-button>
           </div>
         </div>
       </transition>
-      <!-- 校园插画 -->
-      <svg class="banner-illus" viewBox="0 0 560 170" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
-        <!-- 远处教学楼 -->
-        <g>
-          <rect x="18" y="52" width="86" height="118" rx="3" fill="#c3dbfb" />
-          <rect x="18" y="52" width="86" height="7" rx="3" fill="#a8ccf7" />
-          <g fill="#e9f4ff">
-            <rect v-for="c in 3" :key="'fa' + c" :x="28 + (c - 1) * 26" y="68" width="16" height="12" rx="1.5" />
-            <rect v-for="c in 3" :key="'fb' + c" :x="28 + (c - 1) * 26" y="88" width="16" height="12" rx="1.5" />
-            <rect v-for="c in 3" :key="'fc' + c" :x="28 + (c - 1) * 26" y="108" width="16" height="12" rx="1.5" />
-            <rect v-for="c in 3" :key="'fd' + c" :x="28 + (c - 1) * 26" y="128" width="16" height="12" rx="1.5" />
-          </g>
-          <rect x="46" y="148" width="30" height="22" rx="2" fill="#9fc7f4" />
-        </g>
-        <!-- 主教学楼 -->
-        <g>
-          <rect x="128" y="16" width="168" height="154" rx="4" fill="#b7d5fa" />
-          <rect x="122" y="10" width="180" height="10" rx="4" fill="#8fbdf5" />
-          <g fill="#e9f4ff">
-            <rect v-for="c in 4" :key="'ma' + c" :x="140 + (c - 1) * 38" y="30" width="26" height="18" rx="2" />
-            <rect v-for="c in 4" :key="'mb' + c" :x="140 + (c - 1) * 38" y="56" width="26" height="18" rx="2" />
-            <rect v-for="c in 4" :key="'mc' + c" :x="140 + (c - 1) * 38" y="82" width="26" height="18" rx="2" />
-            <rect v-for="c in 4" :key="'md' + c" :x="140 + (c - 1) * 38" y="108" width="26" height="18" rx="2" />
-          </g>
-          <rect x="188" y="132" width="48" height="38" rx="3" fill="#8fbdf5" />
-          <rect x="194" y="138" width="36" height="32" rx="2" fill="#7fb1f2" />
-          <circle cx="212" cy="26" r="4" fill="#fff" opacity=".9" />
-        </g>
-        <!-- 侧楼 -->
-        <g>
-          <rect x="304" y="76" width="104" height="94" rx="4" fill="#cbe0fb" />
-          <rect x="304" y="76" width="104" height="8" rx="4" fill="#a8ccf7" />
-          <g fill="#e9f4ff">
-            <rect v-for="c in 3" :key="'sa' + c" :x="314 + (c - 1) * 32" y="92" width="22" height="14" rx="2" />
-            <rect v-for="c in 3" :key="'sb' + c" :x="314 + (c - 1) * 32" y="114" width="22" height="14" rx="2" />
-          </g>
-          <rect x="336" y="138" width="40" height="32" rx="3" fill="#9fc7f4" />
-        </g>
-        <!-- 树木与灌木 -->
-        <g>
-          <rect x="428" y="126" width="5" height="40" rx="2" fill="#b5836a" />
-          <circle cx="430.5" cy="118" r="22" fill="#7ecfa9" />
-          <circle cx="418" cy="130" r="13" fill="#5eb98c" />
-          <circle cx="443" cy="132" r="11" fill="#93dab8" />
-          <rect x="468" y="136" width="4" height="30" rx="2" fill="#b5836a" />
-          <circle cx="470" cy="130" r="16" fill="#6cc79a" />
-          <circle cx="508" cy="152" r="12" fill="#8ed6b2" />
-          <circle cx="530" cy="156" r="10" fill="#a4e0c2" />
-          <circle cx="488" cy="158" r="9" fill="#93dab8" />
-        </g>
-        <!-- 地面 -->
-        <rect x="0" y="164" width="560" height="6" fill="#dcf0fe" />
-      </svg>
-      <!-- 轮播指示点 -->
       <div class="banner-dots">
         <span
           v-for="(_, i) in slides"
@@ -427,71 +376,75 @@ onUnmounted(() => window.clearInterval(slideTimer))
 /* ---------- 欢迎横幅 ---------- */
 .banner {
   position: relative;
-  height: 140px;
-  border-radius: 10px;
+  min-height: 124px;
+  padding: 24px 30px;
+  border-radius: 16px;
   overflow: hidden;
-  background: linear-gradient(115deg, #cfe9fd 0%, #e0f1ff 42%, #eef7ff 100%);
-  box-shadow: 0 2px 8px rgba(15, 33, 68, 0.04);
+  background: #0b1220;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow: 0 10px 28px -14px rgba(15, 23, 42, 0.35);
+}
+
+.banner-glow {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(500px circle at 85% 20%, rgba(37, 99, 235, 0.32), transparent 60%),
+    radial-gradient(360px circle at 10% 95%, rgba(14, 165, 233, 0.16), transparent 60%);
+  pointer-events: none;
 }
 
 .banner-inner {
-  position: absolute;
-  inset: 0;
+  position: relative;
   z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
 }
 
-.banner-text {
-  position: absolute;
-  left: 32px;
-  top: 50%;
-  transform: translateY(-50%);
+.banner-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: #60a5fa;
+  margin-bottom: 6px;
 }
 
 .banner-text h1 {
-  margin: 0 0 8px;
-  font-size: 22px;
+  margin: 0 0 6px;
+  font-size: 23px;
   font-weight: 700;
-  color: #1f2d3d;
-  letter-spacing: 1px;
+  color: #ffffff;
+  letter-spacing: -0.02em;
 }
 
 .banner-text p {
   margin: 0;
-  font-size: 13px;
-  color: #6d7d94;
-  letter-spacing: 1px;
+  font-size: 13.5px;
+  color: #94a3b8;
 }
 
-.banner-art {
-  position: absolute;
-  right: 330px;
-  top: 50%;
-  transform: translateY(-50%);
+.banner-actions {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  text-align: center;
-  font-family: 'STKaiti', 'KaiTi', 'Songti SC', serif;
-  font-style: italic;
-  font-size: 19px;
-  letter-spacing: 3px;
-  color: #1f6ff0;
-  line-height: 1.3;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.8);
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
-.banner-illus {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  height: 100%;
-  width: 52%;
-  z-index: 1;
+.banner-ghost {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border-color: rgba(148, 163, 184, 0.28) !important;
+  color: #f8fafc !important;
+}
+
+.banner-ghost:hover {
+  background: rgba(255, 255, 255, 0.16) !important;
 }
 
 .banner-dots {
   position: absolute;
-  right: 20px;
+  right: 22px;
   bottom: 12px;
   z-index: 3;
   display: flex;
@@ -499,23 +452,22 @@ onUnmounted(() => window.clearInterval(slideTimer))
 }
 
 .banner-dots .dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.95);
-  box-shadow: 0 0 0 1px rgba(31, 110, 240, 0.25);
+  background: rgba(148, 163, 184, 0.45);
   cursor: pointer;
   transition: all 0.25s;
 }
 
 .banner-dots .dot.active {
   width: 20px;
-  background: #1878fd;
+  background: #60a5fa;
 }
 
 .banner-fade-enter-active,
 .banner-fade-leave-active {
-  transition: opacity 0.4s;
+  transition: opacity 0.35s;
 }
 
 .banner-fade-enter-from,
@@ -527,19 +479,21 @@ onUnmounted(() => window.clearInterval(slideTimer))
 .stat-card {
   position: relative;
   background: #fff;
-  border-radius: 8px;
-  padding: 14px 12px;
+  border: 1px solid #e6ebf2;
+  border-radius: 14px;
+  padding: 16px 14px;
   display: flex;
   align-items: flex-start;
   gap: 11px;
-  box-shadow: 0 2px 8px rgba(15, 33, 68, 0.04);
-  transition: transform 0.2s, box-shadow 0.2s;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
   min-height: 100px;
 }
 
 .stat-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 6px 18px rgba(15, 33, 68, 0.08);
+  transform: translateY(-2px);
+  border-color: #cbd8ea;
+  box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.1);
 }
 
 .stat-icon {
