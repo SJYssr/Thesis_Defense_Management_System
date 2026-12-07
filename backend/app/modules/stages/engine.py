@@ -147,12 +147,19 @@ class StageEngine:
         ).scalar_one_or_none()
 
     def student_view(self, db: Session, student_id: int) -> dict:
+        from app.shared.progress import ProgressService
+
         report = self.get_report(db, student_id)
         status = report.status if report is not None else "NOT_SUBMITTED"
         editable = status in EDITABLE_STATUSES
         reason = stage_edit_block_reason(self.cfg.require_check, db, student_id) if editable else None
-        permissions = {"can_edit": editable and reason is None, "edit_block_reason": reason,
-                       "allowed_actions": [] if reason else sm.allowed_actions(self.entity, status)}
+        permissions = {
+            "can_edit": editable and reason is None,
+            "can_withdraw": status == "SUBMITTED",
+            "edit_block_reason": reason,
+            "allowed_actions": [] if reason else sm.allowed_actions(self.entity, status),
+            "deadline_info": ProgressService.stage_deadline_info(db, self.cfg.stage.value),
+        }
         if report is None:
             return {"status": status, "status_cn": STATUS_CN[status], "can_submit": False, "content": {}, **permissions}
         data = {f: getattr(report, f) for f in self.cfg.fields}
@@ -239,6 +246,18 @@ class StageEngine:
                           title=f"{self.cfg.label}待审核: {student_name}",
                           content=f"学生 {student_name} 提交了{self.cfg.label} v{report.current_version}, 请及时审核",
                           business_type=self.cfg.business_type.value, business_id=report.id)
+        db.commit()
+        return self.student_view(db, student_id)
+
+    def student_withdraw(self, db: Session, student_id: int, user_id: int):
+        """学生撤回待审核的阶段材料为草稿，便于修改后重新提交."""
+        from app.shared.progress import ProgressService
+
+        report = self.get_report(db, student_id)
+        if report is None:
+            raise BusinessException(f"尚未提交{self.cfg.label}，无需撤回")
+        sm.transition(db, self.entity, report, "withdraw", Actor.student(student_id, user_id))
+        ProgressService.recompute(db, student_id, cycle_id=getattr(report, "cycle_id", None))
         db.commit()
         return self.student_view(db, student_id)
 

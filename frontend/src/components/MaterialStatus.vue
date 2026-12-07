@@ -40,36 +40,39 @@ defineEmits<{ retryVersions: [] }>()
 </template>
 
 <style scoped>
-.material-status { padding: 22px 24px; min-width: 0; overflow-wrap: anywhere; }
-.ms-title { font-size: 16px; color: #1f2d3d; margin: 0 0 12px; }
+.material-status { padding: 20px 22px; min-width: 0; overflow-wrap: anywhere; }
+.ms-title { font-size: 15px; font-weight: 600; color: #18181b; margin: 0 0 12px; }
 .ms-status :deep(.el-tag) { font-size: 12px; }
-h4 { font-size: 14px; color: #1f2d3d; margin: 24px 0 12px; }
+h4 { font-size: 13.5px; font-weight: 600; color: #18181b; margin: 22px 0 10px; }
 .prereq {
   display: inline-block;
-  padding: 3px 12px;
-  border-radius: 4px;
+  padding: 3px 10px;
+  border-radius: 6px;
   font-size: 12px;
   line-height: 20px;
+  font-weight: 500;
 }
-.prereq.ok { color: #16a34a; background: #dcfce7; }
-.prereq.locked { color: #8a97ad; background: #eef1f5; }
+.prereq.ok { color: #1b5e4a; background: #edf5f1; }
+.prereq.locked { color: #71717a; background: #f3f3ef; }
 .version-list { display: flex; flex-direction: column; gap: 8px; }
 .version-row {
-  background: #f5f8fd;
-  border-radius: 6px;
-  padding: 10px 14px;
+  background: #fafaf8;
+  border: 1px solid #efefe9;
+  border-radius: 7px;
+  padding: 9px 12px;
   font-size: 12.5px;
-  color: #3b4a5f;
+  color: #3f3f46;
 }
-.version-row.muted { color: #a8b3c5; }
+.version-row.muted { color: #a1a1aa; }
 .teacher-note {
-  background: #fef6e7;
+  background: #fdf6e7;
+  border: 1px solid #f2e4c4;
   border-radius: 8px;
-  padding: 14px 16px;
+  padding: 12px 14px;
   font-size: 13px;
-  color: #8a6116;
-  line-height: 1.8;
+  color: #7c4d08;
+  line-height: 1.75;
   white-space: pre-wrap;
 }
-.teacher-note.empty { color: #b8a37e; }
+.teacher-note.empty { background: #fafaf8; border-color: #efefe9; color: #a1a1aa; }
 </style>

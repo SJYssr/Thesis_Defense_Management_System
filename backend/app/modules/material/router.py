@@ -231,6 +231,8 @@ def my_material(user: CurrentUser = Depends(require_student), db: Session = Depe
     if item["can_edit"]:
         reason = stage_edit_block_reason(GraduationWorkflowService.require_can_submit_material, db, user.profile_id)
         item.update(can_edit=reason is None, edit_block_reason=reason)
+    item["can_withdraw"] = m is not None and m.status == "SUBMITTED"
+    item["deadline_info"] = ProgressService.stage_deadline_info(db, "MATERIAL")
     return ResponseUtil.success(item)
 
 
@@ -352,6 +354,26 @@ def submit_material(user: CurrentUser = Depends(require_student), db: Session = 
                       business_type=BusinessType.GRADUATION_MATERIAL.value, business_id=m.id)
     db.commit()
     return ResponseUtil.success(_material_item(db, m))
+
+
+@router.post("/withdraw")
+def withdraw_material(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+    """学生撤回待审核的毕业材料为草稿，允许增删文件后重新提交."""
+    from app.shared.cycle import get_active_cycle
+
+    cycle = get_active_cycle(db, user.profile_id)
+    m = db.execute(
+        select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
+    ).scalar_one_or_none() if cycle else None
+    if m is None:
+        raise BusinessException("尚未提交毕业材料，无需撤回")
+    sm.transition(db, sm.MATERIAL, m, "withdraw", user)
+    ProgressService.recompute(db, user.profile_id, cycle_id=m.cycle_id)
+    db.commit()
+    item = _material_item(db, m, with_history=True)
+    item["can_withdraw"] = False
+    item["deadline_info"] = ProgressService.stage_deadline_info(db, "MATERIAL")
+    return ResponseUtil.success(item, message="已撤回为草稿，可修改后重新提交")
 
 
 # ---------- 教师 ----------

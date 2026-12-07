@@ -1,25 +1,30 @@
 <script setup lang="ts">
 import FileDownload from '@/components/FileDownload.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialApi } from '@/api/business'
 import { uploadApi } from '@/api/common'
 import { aiEnabled } from '@/stores/app'
 import type { UploadKind, UploadPolicy } from '@/types/api'
 import MaterialStatus from '@/components/MaterialStatus.vue'
+import StageStepperBar from '@/components/StageStepperBar.vue'
 import { materialWriteScope } from '@/utils/materialWrites'
 
+const router = useRouter()
 const view = ref<any>(null)
 const { runWrite, previousWrite } = materialWriteScope('material')
 const readFailed = ref(false)
 const uploading = ref<string | null>(null)
 const deletingId = ref<number | null>(null)
 const submitting = ref(false)
+const withdrawing = ref(false)
 
 const policy = ref<UploadPolicy | null>(null)
 const policyFailed = ref(false)
-const busy = computed(() => !!uploading.value || deletingId.value !== null || submitting.value)
+const busy = computed(() => !!uploading.value || deletingId.value !== null || submitting.value || withdrawing.value)
 const canEdit = computed(() => !!view.value?.can_edit && !readFailed.value)
+const canWithdraw = computed(() => !!view.value?.can_withdraw && !readFailed.value)
 let mounted = true
 
 /**
@@ -155,6 +160,32 @@ async function submit() {
   }
 }
 
+async function withdraw() {
+  if (!canWithdraw.value || busy.value) return
+  try {
+    await ElMessageBox.confirm('确定撤回已提交的毕业材料为草稿吗？撤回后可继续增删文件并重新提交。', '撤回修改', {
+      type: 'warning',
+      confirmButtonText: '确认撤回',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  if (!mounted) return
+  withdrawing.value = true
+  try {
+    const res = await materialApi.withdraw()
+    if (!mounted) return
+    view.value = { ...view.value, ...res.data }
+    ElMessage.success('已撤回为草稿，可修改文件后重新提交')
+    await load()
+  } catch {
+    /* 请求层已提示 */
+  } finally {
+    withdrawing.value = false
+  }
+}
+
 onMounted(async () => {
   void loadPolicy()
   await previousWrite
@@ -164,14 +195,36 @@ onBeforeUnmount(() => { mounted = false })
 </script>
 
 <template>
-  <header class="student-heading"><h1>毕业材料提交</h1><p>上传毕业设计相关文档，完成最终材料归档</p></header>
+  <StageStepperBar active-key="MATERIAL" />
+  <header class="student-heading"><h1>毕业材料提交</h1><p>上传毕业论文、源码与设计附件，提交审核后将自动同步至 AI 知识库</p></header>
   <div class="student-split">
     <section class="page-card student-form">
       <h3 class="block-title">材料信息</h3>
       <div v-if="readFailed" role="status">毕业材料读取失败。<el-button link type="primary" @click="load">重试</el-button></div>
       <el-skeleton v-else-if="!view" :rows="6" aria-label="正在读取毕业材料" aria-busy="true" />
       <template v-else>
-        <el-alert v-if="view.edit_block_reason" type="info" :closable="false" :title="view.edit_block_reason" />
+        <div v-if="view.edit_block_reason" class="guide-banner blocked">
+          <div class="guide-copy">
+            <strong>毕业材料尚未解锁</strong>
+            <span>{{ view.edit_block_reason }}</span>
+          </div>
+          <el-button size="small" type="primary" @click="router.push('/student/final')">前往终期答辩材料 →</el-button>
+        </div>
+        <div v-else-if="view.status === 'APPROVED'" class="guide-banner done">
+          <div class="guide-copy">
+            <strong>毕业材料已审核通过</strong>
+            <span>请前往「正式答辩」确认答辩场次安排，答辩通过后即可办理成果归档。</span>
+          </div>
+          <el-button size="small" type="primary" @click="router.push('/student/my-defense')">查看正式答辩 →</el-button>
+        </div>
+        <div v-else-if="canWithdraw" class="guide-banner pending">
+          <div class="guide-copy">
+            <strong>毕业材料已提交，等待教师审核</strong>
+            <span>审核前如需替换论文或补充附件，可先撤回为草稿。</span>
+          </div>
+          <el-button size="small" :loading="withdrawing" :disabled="busy" @click="runWrite(withdraw)">撤回修改</el-button>
+        </div>
+
         <div v-if="policyFailed && canEdit" role="status">上传规则读取失败。<el-button link type="primary" @click="loadPolicy">重试</el-button></div>
         <p v-else-if="!policy && canEdit" role="status" class="upload-hint">正在读取上传规则…</p>
         <p v-else-if="policyHint" class="upload-hint">{{ policyHint }}</p>
@@ -186,23 +239,43 @@ onBeforeUnmount(() => { mounted = false })
             <el-button v-if="view?.can_edit" link type="danger" :disabled="busy" :loading="deletingId === f.id" @click="runWrite(() => removeFile(f))">删除</el-button>
           </div>
         </div>
-        <div class="form-actions"><el-button v-if="aiEnabled" @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button><el-button type="primary" :disabled="!canEdit || busy" :loading="submitting" @click="runWrite(submit)">提交</el-button></div>
+        <div class="form-actions">
+          <el-button v-if="aiEnabled" @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button>
+          <el-button v-if="canEdit" type="primary" :disabled="!canEdit || busy" :loading="submitting" @click="runWrite(submit)">提交审核</el-button>
+        </div>
       </template>
     </section>
     <MaterialStatus :view="view" :failed="readFailed" :history="view?.review_history || []" />
   </div>
 </template>
 <style scoped>
-.upload-field { margin-bottom: 23px; }
-.upload-field label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 10px; }
-.required { color: #ff4965; }
-.upload-hint { margin: -6px 0 16px; font-size: 12px; color: #98a1b0; }
+.guide-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border-radius: 9px;
+  margin-bottom: 18px;
+  border: 1px solid #e6e6e1;
+  background: #fafaf8;
+}
+.guide-banner.done { background: #f4faf7; border-color: #cfe3d9; }
+.guide-banner.pending { background: #fdf9ef; border-color: #efe1be; }
+.guide-copy { display: flex; flex-direction: column; gap: 3px; }
+.guide-copy strong { font-size: 13.5px; color: #18181b; }
+.guide-copy span { font-size: 12.5px; color: #52525b; }
+.upload-field { margin-bottom: 20px; }
+.upload-field label { display: block; font-size: 13px; font-weight: 500; color: #18181b; margin-bottom: 8px; }
+.required { color: #b43c44; }
+.upload-hint { margin: 0 0 16px; font-size: 12px; color: #71717a; }
 .upload-field :deep(.el-upload) { width: 100%; }
-.upload-control { width: 100%; text-align: left; border: 1px solid #e8ebf0; background: #f9fafc; color: #98a1b0; padding: 13px; border-radius: 5px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
-.upload-control:hover { border-color: #087cff; color: #087cff; }
-.upload-field :deep(.el-upload.is-disabled) .upload-control { cursor: not-allowed; opacity: .65; }
-.file-row { display: flex; gap: 8px; align-items: center; padding: 8px 0; font-size: 12px; }
-.file-name { color: #087cff; flex: 1; justify-content: flex-start; min-width: 0; height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.upload-control { width: 100%; text-align: left; border: 1px dashed #d4d4cd; background: #fafaf8; color: #52525b; padding: 12px 14px; border-radius: 8px; cursor: pointer; display: flex; gap: 8px; align-items: center; transition: border-color 0.15s ease, color 0.15s ease; }
+.upload-control:hover { border-color: #1b5e4a; color: #1b5e4a; background: #f6faf8; }
+.upload-field :deep(.el-upload.is-disabled) .upload-control { cursor: not-allowed; opacity: .6; }
+.file-row { display: flex; gap: 8px; align-items: center; padding: 8px 0; font-size: 12.5px; }
+.file-name { color: #1b5e4a; flex: 1; justify-content: flex-start; min-width: 0; height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .file-name :deep(span) { display: block; min-width: 0; }
-.file-row small { color: #98a1b0; }
+.file-row small { color: #71717a; font-variant-numeric: tabular-nums; }
 </style>
