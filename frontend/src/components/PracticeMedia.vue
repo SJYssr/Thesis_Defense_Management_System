@@ -6,7 +6,7 @@ import type { ApiEnvelope, PracticeSpeechCapabilities } from '@/types/api'
 import type { ObservationSignal } from '@/api/practiceObservations'
 import PracticeObservation from './PracticeObservation.vue'
 import { activeContext, localMandarinVoice, primePracticeVoice, speakLocally, speakWithServer } from '@/utils/practiceVoice'
-import { recordAnswer } from '@/utils/practiceRecorder'
+import { prepareAnswerRecorder, recordAnswer } from '@/utils/practiceRecorder'
 
 const props = defineProps<{
   stream: MediaStream; sessionId: number | null; turnNo: number | null; question: string
@@ -33,7 +33,7 @@ const parentGuidance = computed(() => {
 const status = computed(() => {
   if (videoFault.value) return '视频预览中断，请重试'
   if (parentGuidance.value) return parentGuidance.value
-  return { waiting: '请稍候', speaking: '老师正在提问', listening: '请回答，讲完后停顿三秒', transcribing: '正在识别回答', fault: '语音中断，请重试' }[stage.value]
+  return { waiting: '请稍候', speaking: '老师正在提问', listening: '正在听你回答，讲完后停顿片刻', transcribing: '正在识别回答', fault: '语音中断，请重试' }[stage.value]
 })
 const fault = computed(() => !!props.parentError || videoFault.value || stage.value === 'fault')
 const retryIndex = ref(0)
@@ -68,27 +68,33 @@ async function ask(path: string, question: string, signal: AbortSignal, serverSp
     if (!reported) emit('audioStart')
     reported = true
   }
-  // A verified device-local Mandarin voice avoids the round trip for a full WAV.
+  // A downloaded enhanced Mandarin voice avoids the round trip without choosing a compact/system voice over neural TTS.
   // An unverified or cloud-backed system voice never receives student-specific questions.
-  const localFirst = !serverSpeech || !!localMandarinVoice() || performance.now() < retryServerAfter
-  if (localFirst) {
-    try { await speakLocally(question, signal, started); return }
+  const serverReady = serverSpeech && performance.now() >= retryServerAfter
+  if (!serverReady || localMandarinVoice(true)) {
+    try { await speakLocally(question, signal, started, serverReady ? 'server' : 'offline'); return }
     catch (error) {
       signal.throwIfAborted()
-      if (!serverSpeech || reported) throw error
+      if (!serverReady || reported) throw error
     }
   }
   let candidate = cachedSpeech
   const voice = await speakWithServer(question, signal, async preparing => {
     const options = { responseType: 'blob' as const, _silent: true, signal: preparing, timeout: 60000 }
-    candidate ??= await request.get<Blob, Blob>(path + '/speech', options)
+    try { candidate ??= await request.get<Blob, Blob>(path + '/speech', options) }
+    catch (error) {
+      preparing.throwIfAborted()
+      const status = (error as { response?: { status?: number } }).response?.status
+      // Respect a busy provider. One slow or cancelled request must not switch every following question to eSpeak.
+      if (status === 429) retryServerAfter = performance.now() + 60000
+      else if (status && status >= 500) retryServerAfter = performance.now() + 5000
+      throw error
+    }
     preparing.throwIfAborted()
     return candidate
   }, started)
   signal.throwIfAborted()
   if (voice === 'server') cachedSpeech = candidate
-  // Avoid submitting another slow synthesis on every turn; try the bound service again after a minute.
-  retryServerAfter = voice === 'offline' ? performance.now() + 60000 : 0
 }
 
 async function transcribe(path: string, wav: Blob, signal: AbortSignal) {
@@ -112,7 +118,11 @@ async function conduct(sid: number, turn: number, question: string, stream: Medi
   signal.throwIfAborted()
   if (!caps.transcription) throw new Error('请在系统设置绑定语音转写服务')
   const maxSeconds = Math.max(1, Math.min(90, Math.floor(caps.max_recording_seconds || 90)))
-  if (!retryAudio) await ask(path, question, signal, caps.speech)
+  if (!retryAudio) {
+    // Load the worklet while the teacher speaks. Connect the microphone only after playback ends.
+    void activeContext(signal).then(prepareAnswerRecorder).catch(() => {})
+    await ask(path, question, signal, caps.speech)
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     signal.throwIfAborted()
     if (!retryAudio) {
