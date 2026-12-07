@@ -49,6 +49,10 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
     def submit(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
         return ResponseUtil.success(engine.student_submit(db, user.profile_id, user.id))
 
+    @router.post("/withdraw")
+    def withdraw(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+        return ResponseUtil.success(engine.student_withdraw(db, user.profile_id, user.id), message="已撤回为草稿，可修改后重新提交")
+
     @router.get("/versions")
     def versions(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
         return ResponseUtil.success(engine.student_versions(db, user.profile_id))

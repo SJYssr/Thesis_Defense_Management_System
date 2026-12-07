@@ -17,6 +17,8 @@ const topic = computed(() => progress.data?.selection?.topic_title || progress.d
 const stage = computed(() => home.data?.cards?.current_stage_cn || progress.data?.current_stage_cn)
 const deadline = computed(() => home.data?.deadline_info?.deadline || progress.data?.deadline_info?.deadline)
 const percent = computed(() => home.data?.cards?.progress_percent ?? progress.data?.progress_percent)
+const nextAction = computed(() => progress.data?.next_action || null)
+const blockers = computed<string[]>(() => progress.data?.blockers || [])
 </script>
 
 <template>
@@ -28,8 +30,10 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
         <p>按阶段节点推进毕业设计材料提交与答辩准备。</p>
       </div>
       <div class="head-actions">
-        <el-button v-if="!topic" type="primary" @click="router.push('/student/topics')">前往题目中心</el-button>
+        <el-button v-if="nextAction" type="primary" @click="router.push(nextAction.route)">{{ nextAction.cta_label }} →</el-button>
+        <el-button v-else-if="!topic" type="primary" @click="router.push('/student/topics')">前往题目中心</el-button>
         <el-button v-else type="primary" @click="router.push('/student/my-tasks')">查看我的任务</el-button>
+        <el-button @click="router.push('/student/progress')">全流程档案</el-button>
         <el-button v-if="aiEnabled" @click="router.push('/student/ai-chat')">知识问答</el-button>
       </div>
     </header>
@@ -70,9 +74,26 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
           </div>
         </div>
 
+        <div v-if="nextAction" class="next-strip" :class="`u-${nextAction.urgency}`">
+          <div>
+            <strong>{{ nextAction.title }}</strong>
+            <span>{{ nextAction.description }}</span>
+          </div>
+          <el-button size="small" type="primary" plain @click="router.push(nextAction.route)">{{ nextAction.cta_label }}</el-button>
+        </div>
+
         <div class="timeline-wrap">
-          <ProcessTimeline v-if="progress.data?.timeline?.length" :timeline="progress.data.timeline" />
+          <ProcessTimeline
+            v-if="progress.data?.full_lifecycle?.length || progress.data?.timeline?.length"
+            :steps="progress.data?.full_lifecycle"
+            :timeline="progress.data?.timeline"
+          />
           <el-empty v-else description="选题通过后展示各阶段流程节点" :image-size="44" />
+        </div>
+
+        <div v-if="blockers.length" class="blocker-bar">
+          <span>距离毕业尚需达成：</span>
+          <span v-for="b in blockers" :key="b" class="b-chip">{{ b }}</span>
         </div>
       </template>
     </section>
@@ -260,6 +281,43 @@ const percent = computed(() => home.data?.cards?.progress_percent ?? progress.da
 
 .timeline-wrap {
   padding-top: 22px;
+}
+
+.next-strip {
+  margin-top: 14px;
+  padding: 12px 15px;
+  border-radius: 8px;
+  border: 1px solid #e6e6e1;
+  border-left: 3px solid #18181b;
+  background: #fafaf8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.next-strip.u-done { border-left-color: #1b5e4a; background: #f4faf7; }
+.next-strip.u-warning { border-left-color: #c08a34; }
+.next-strip.u-danger { border-left-color: #b43c44; background: #fdf7f7; }
+.next-strip strong { display: block; font-size: 13.5px; color: #18181b; }
+.next-strip span { display: block; margin-top: 2px; font-size: 12.5px; color: #52525b; }
+
+.blocker-bar {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #efefe9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #71717a;
+}
+.b-chip {
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: #f3f3ef;
+  color: #52525b;
 }
 
 .card-head-row {

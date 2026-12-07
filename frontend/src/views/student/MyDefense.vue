@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import SectionContent from '@/components/SectionContent.vue'
+import StageStepperBar from '@/components/StageStepperBar.vue'
 import { usePageSection } from '@/utils/usePageSection'
 import { ElMessage } from 'element-plus'
 import { defenseApi } from '@/api/defense'
@@ -54,6 +55,7 @@ async function ack(s: any) {
 </script>
 
 <template>
+  <StageStepperBar active-key="DEFENSE" />
   <header class="student-heading"><h1>我的答辩</h1><p>正式答辩场次、评委名单与发布后的结论</p></header>
 
   <section v-if="aiEnabled" class="page-card ai-tip">
@@ -143,14 +145,14 @@ async function ack(s: any) {
 </template>
 
 <style scoped>
-.ai-tip { padding: 12px 18px; font-size: 13px; color: #606266; margin-bottom: 16px; border-left: 4px solid #e6a23c; }
+.ai-tip { padding: 12px 18px; font-size: 13px; color: #52525b; margin-bottom: 16px; border-left: 3px solid #c08a34; }
 .session-card { min-width: 0; overflow-wrap: anywhere; margin-bottom: 18px; }
 .progress-bar { display: flex; gap: 4px; margin-bottom: 18px; }
-.step { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 12px; color: #a8abb2; }
-.step .dot { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: #eef0f3; color: #909399; align-items: center; justify-content: center; font-size: 11px; margin-bottom: 4px; }
-.step.active { color: #1878fd; }
-.step.active .dot { background: #1878fd; color: #fff; }
-.step.passed .dot { background: #d9ecff; color: #1878fd; }
+.step { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 12px; color: #a1a1aa; }
+.step .dot { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: #f3f3ef; color: #71717a; align-items: center; justify-content: center; font-size: 11px; margin-bottom: 4px; }
+.step.active { color: #1b5e4a; }
+.step.active .dot { background: #1b5e4a; color: #ffffff; }
+.step.passed .dot { background: #edf5f1; color: #1b5e4a; }
 .session-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .session-head > div, .info-grid > div { min-width: 0; max-width: 100%; }
 .session-head .title { margin: 0 10px; font-size: 15px; }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import FileDownload from '@/components/FileDownload.vue'
+import StageStepperBar from '@/components/StageStepperBar.vue'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { archiveApi } from '@/api/defense'
@@ -275,6 +276,7 @@ onMounted(() => {
 </script>
 
 <template>
+  <StageStepperBar active-key="ARCHIVE" />
   <header class="student-heading"><h1>毕业成果</h1><p>归档清单、最终版本与公开范围管理</p></header>
 
   <div class="archive-actions">

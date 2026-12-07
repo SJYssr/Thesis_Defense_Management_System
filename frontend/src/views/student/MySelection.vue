@@ -1,5 +1,6 @@
 <template>
   <div class="my-selection">
+    <StageStepperBar active-key="SELECTION" />
     <header class="page-heading"><h1>我的选题</h1><p>查看当前选题申请及审核状态</p></header>
 
     <!-- 当前选题 -->
@@ -19,6 +20,9 @@
         <div class="cc-comment">
           <span class="k">审核意见</span>
           <p>{{ current.review_comment || '暂无审核意见' }}</p>
+        </div>
+        <div v-if="current.status === 'APPROVED'" style="margin-top: 14px; display: flex; justify-content: flex-end;">
+          <el-button type="primary" size="small" @click="$router.push('/student/opening')">选题已通过，进入开题报告 →</el-button>
         </div>
       </template>
       <el-empty v-else :description="items.length ? '当前没有进行中的选题申请' : '尚未申请题目'" :image-size="80">
@@ -67,6 +71,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { selectionApi } from '@/api/business'
+import StageStepperBar from '@/components/StageStepperBar.vue'
 
 const items = ref<any[]>([])
 const page = ref(1)

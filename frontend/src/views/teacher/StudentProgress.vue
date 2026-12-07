@@ -68,15 +68,25 @@
                 <span class="topic-title">{{ row.topic_title || '暂未选题' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="当前进度" width="168" align="center">
+            <el-table-column label="7 阶段流程全景" min-width="290">
               <template #default="{ row }">
-                <div class="dot-trail">
-                  <template v-for="(st, i) in STAGES" :key="st">
-                    <span class="dot" :class="dotClass(row.current_stage, i)" />
-                    <i v-if="i < STAGES.length - 1" class="dot-line" :class="dotClass(row.current_stage, i)" />
-                    <span class="dot-label">{{ st }}</span>
-                  </template>
+                <div v-if="row.lifecycle_steps?.length" class="matrix-trail">
+                  <el-tooltip
+                    v-for="s in row.lifecycle_steps"
+                    :key="s.key"
+                    :content="`${s.short_label}：${s.status_cn}`"
+                    placement="top"
+                  >
+                    <span class="mx-cell" :class="cellClass(s)">{{ s.short_label }}</span>
+                  </el-tooltip>
                 </div>
+                <span v-else class="topic-title">{{ row.current_stage_cn || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="当前卡点" min-width="130" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span v-if="row.blockers?.length" class="blocker-text">{{ row.blockers[0] }}</span>
+                <span v-else class="blocker-ok">已达成</span>
               </template>
             </el-table-column>
             <el-table-column label="总体进度" width="140" align="center">
@@ -146,13 +156,17 @@
               <div class="info-row"><span class="k">进度状态</span><span class="status-tag" :class="riskClass(detail.risk_level)">{{ riskCn(detail.risk_level) }}</span></div>
             </div>
 
-            <div class="sec-title"><i class="sec-icon cyan" />阶段完成情况</div>
+            <div class="sec-title"><i class="sec-icon cyan" />7 阶段全生命周期情况</div>
+            <div v-if="detail.blockers?.length" class="detail-blockers">
+              <span>距离毕业尚缺：</span>
+              <span v-for="b in detail.blockers" :key="b" class="db-chip">{{ b }}</span>
+            </div>
             <div class="stage-list">
-              <div v-for="t in detail.timeline || []" :key="t.stage" class="stage-item">
-                <i class="stage-dot" :class="t.done ? 'done' : t.status === 'NOT_SUBMITTED' ? 'todo' : 'doing'" />
-                <span class="stage-name">{{ t.stage_cn }}</span>
-                <span class="stage-date">{{ t.reviewed_at || t.submitted_at ? (t.reviewed_at || t.submitted_at).slice(0, 10) : '—' }}</span>
-                <span class="status-tag" :class="t.status === 'APPROVED' ? 's-passed' : t.status === 'NOT_SUBMITTED' ? 's-withdraw' : 's-pending'">{{ t.status_cn }}</span>
+              <div v-for="t in (detail.full_lifecycle?.length ? detail.full_lifecycle : detail.timeline || [])" :key="t.key || t.stage" class="stage-item">
+                <i class="stage-dot" :class="t.done ? 'done' : t.status === 'NOT_SUBMITTED' || t.locked ? 'todo' : 'doing'" />
+                <span class="stage-name">{{ t.label || t.stage_cn }}</span>
+                <span class="stage-date">{{ t.reviewed_at || t.submitted_at ? (t.reviewed_at || t.submitted_at).slice(0, 10) : (t.deadline ? `截止 ${t.deadline.slice(0, 10)}` : '—') }}</span>
+                <span class="status-tag" :class="t.done ? 's-passed' : (t.status === 'REJECTED' || t.status === 'RESUBMIT_REQUIRED' || t.overdue) ? 's-high' : t.locked || t.status === 'NOT_SUBMITTED' ? 's-withdraw' : 's-warn'">{{ t.status_cn }}</span>
               </div>
             </div>
 
@@ -221,7 +235,6 @@ const CHECK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L
 const CLOCK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.9V6.5h-2v6.4l5 2.9 1-1.7-4-2.3z"/>'
 const WARN_ICON = '<path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/>'
 
-const STAGES = ['选题', '开题', '中期', '终期', '材料']
 const STAGE_VALUE_CN: Record<string, string> = {
   SELECTION: '选题', OPENING: '开题', MIDTERM: '中期', FINAL: '终期', MATERIAL: '毕业材料', COMPLETED: '已完成',
 }
@@ -234,13 +247,13 @@ const query = reactive({ page: 1, page_size: 10, keyword: '', stage: '', risk_le
 
 const counts = reactive<Record<string, number | null>>({ all: null, normal: null, warning: null, high: null })
 const statCards = computed(() => [
-  { label: '本学年指导学生', value: counts.all, icon: CAP_ICON, tileBg: '#d7f0fe', iconColor: '#2563eb' },
-  { label: '进度正常', value: counts.normal, icon: CHECK_ICON, tileBg: '#ddfef0', iconColor: '#22c55e',
-    ring: pct(counts.normal, counts.all), ringColor: '#22c55e' },
-  { label: '进度滞后', value: counts.warning, icon: CLOCK_ICON, tileBg: '#fef5ea', iconColor: '#f59e0b',
-    ring: pct(counts.warning, counts.all), ringColor: '#f59e0b' },
-  { label: '严重滞后', value: counts.high, icon: WARN_ICON, tileBg: '#fee7ed', iconColor: '#ef4444',
-    ring: pct(counts.high, counts.all), ringColor: '#ef4444' },
+  { label: '本学年指导学生', value: counts.all, icon: CAP_ICON, tileBg: '#f3f3ef', iconColor: '#3f3f46' },
+  { label: '进度正常', value: counts.normal, icon: CHECK_ICON, tileBg: '#edf5f1', iconColor: '#1b5e4a',
+    ring: pct(counts.normal, counts.all), ringColor: '#1b5e4a' },
+  { label: '进度滞后', value: counts.warning, icon: CLOCK_ICON, tileBg: '#fdf6e7', iconColor: '#925b0a',
+    ring: pct(counts.warning, counts.all), ringColor: '#c08a34' },
+  { label: '严重滞后', value: counts.high, icon: WARN_ICON, tileBg: '#fceef0', iconColor: '#9f2831',
+    ring: pct(counts.high, counts.all), ringColor: '#9e474e' },
 ])
 function pct(value: number | null, all: number | null) {
   return value !== null && all ? Math.round((value / all) * 100) : 0
@@ -277,18 +290,17 @@ function onReset() {
   load()
 }
 
-function dotClass(currentStage: string, index: number) {
-  const order = ['SELECTION', 'OPENING', 'MIDTERM', 'FINAL', 'MATERIAL']
-  const cur = order.indexOf(currentStage === 'COMPLETED' ? 'MATERIAL' : currentStage)
-  if (cur < 0) return index === 0 ? 'current' : 'todo'
-  if (index < cur) return 'done'
-  if (index === cur) return currentStage === 'COMPLETED' ? 'done' : 'current'
-  return 'todo'
+function cellClass(step: { done: boolean; status: string; current?: boolean; overdue?: boolean }) {
+  if (step.done) return 'mx-done'
+  if (step.status === 'REJECTED' || step.status === 'RESUBMIT_REQUIRED' || step.overdue) return 'mx-err'
+  if (step.status === 'SUBMITTED' || step.status === 'PENDING' || step.status === 'SCHEDULED') return 'mx-wait'
+  if (step.current) return 'mx-cur'
+  return 'mx-todo'
 }
 function barColor(risk: string) {
-  if (risk === 'HIGH') return '#ef4444'
-  if (risk === 'WARNING') return '#f59e0b'
-  return '#22c55e'
+  if (risk === 'HIGH') return '#9e474e'
+  if (risk === 'WARNING') return '#c08a34'
+  return '#1b5e4a'
 }
 function riskCn(risk: string) {
   return risk === 'HIGH' ? '严重滞后' : risk === 'WARNING' ? '进度滞后' : '正常'
@@ -585,9 +597,49 @@ onMounted(refresh)
 }
 .stage-item:last-child::before { display: none; }
 .stage-dot { width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0; }
-.stage-dot.done { background: #22c55e; }
-.stage-dot.doing { background: #1878fd; }
-.stage-dot.todo { background: #d5dde8; }
+.stage-dot.done { background: #1b5e4a; }
+.stage-dot.doing { background: #c08a34; }
+.stage-dot.todo { background: #d4d4cd; }
+.matrix-trail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.mx-cell {
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.mx-done { background: #edf5f1; color: #1b5e4a; border-color: #cfe3d9; font-weight: 500; }
+.mx-cur { background: #18181b; color: #ffffff; font-weight: 500; }
+.mx-wait { background: #fdf6e7; color: #925b0a; border-color: #f0dfba; }
+.mx-err { background: #fceef0; color: #9f2831; border-color: #f0ccd1; }
+.mx-todo { background: #f3f3ef; color: #a1a1aa; }
+.blocker-text { font-size: 12px; color: #52525b; }
+.blocker-ok { font-size: 12px; color: #1b5e4a; font-weight: 500; }
+.detail-blockers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #fafaf8;
+  border: 1px solid #efefe9;
+  font-size: 12px;
+  color: #71717a;
+}
+.db-chip {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #f3f3ef;
+  color: #3f3f46;
+}
 .stage-name { color: #1f2d3d; font-weight: 500; }
 .stage-date { flex: 1; color: #8a97ad; font-size: 11.5px; text-align: right; margin-right: 8px; }
 

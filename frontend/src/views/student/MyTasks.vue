@@ -84,10 +84,10 @@ function statusType(s: string) {
 </template>
 
 <style scoped>
-.task-list { display: flex; flex-direction: column; gap: 16px; }
-.task-card { min-width: 0; overflow-wrap: anywhere; border-left: 4px solid #1878fd; }
-.task-card.overdue { border-left-color: #f56c6c; }
-.task-card.done { border-left-color: #67c23a; }
+.task-list { display: flex; flex-direction: column; gap: 14px; }
+.task-card { min-width: 0; overflow-wrap: anywhere; border-left: 3px solid #18181b; }
+.task-card.overdue { border-left-color: #b43c44; }
+.task-card.done { border-left-color: #1b5e4a; }
 .task-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
 .task-title { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; align-items: center; gap: 10px; font-size: 15px; }
 .task-due { font-size: 13px; color: #606266; }

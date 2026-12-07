@@ -1,13 +1,28 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { stageApi } from '@/api/business'
 import MaterialStatus from '@/components/MaterialStatus.vue'
+import StageStepperBar from '@/components/StageStepperBar.vue'
 import { materialWriteScope } from '@/utils/materialWrites'
 
 // 每个路由实例只处理一个阶段；提交的第二步可能在用户切页后才执行。
+const router = useRouter()
 const stage = (useRoute().meta.stage as string) || 'opening'
+
+const STAGE_META: Record<string, {
+  key: 'OPENING' | 'MIDTERM' | 'FINAL'
+  prevLabel: string
+  prevRoute: string
+  nextLabel: string
+  nextRoute: string
+}> = {
+  opening: { key: 'OPENING', prevLabel: '我的选题', prevRoute: '/student/topics', nextLabel: '中期检查', nextRoute: '/student/midterm' },
+  midterm: { key: 'MIDTERM', prevLabel: '开题报告', prevRoute: '/student/opening', nextLabel: '终期答辩材料', nextRoute: '/student/final' },
+  final: { key: 'FINAL', prevLabel: '中期检查', prevRoute: '/student/midterm', nextLabel: '毕业材料提交', nextRoute: '/student/material' },
+}
+const stageMeta = STAGE_META[stage] || STAGE_META.opening
 
 interface FieldConf {
   key: string
@@ -60,9 +75,21 @@ const view = ref<any>(null)
 const failed = ref(false)
 const versions = ref<any[]>([])
 const versionState = ref<'loading' | 'ready' | 'error'>('loading')
-const operation = ref<'save' | 'submit' | null>(null)
+const operation = ref<'save' | 'submit' | 'withdraw' | null>(null)
 const form = reactive<Record<string, string>>({})
 const canEdit = computed(() => !!view.value?.can_edit && !failed.value)
+const canWithdraw = computed(() => !!view.value?.can_withdraw && !failed.value)
+const deadlineText = computed(() => {
+  const info = view.value?.deadline_info
+  if (!info?.deadline) return ''
+  const dateStr = String(info.deadline).slice(0, 10)
+  if (typeof info.days_left === 'number') {
+    return info.days_left < 0
+      ? `截止 ${dateStr}（已逾期 ${Math.abs(info.days_left)} 天）`
+      : `截止 ${dateStr}（剩余 ${info.days_left} 天）`
+  }
+  return `截止 ${dateStr}`
+})
 let mounted = true
 let versionRequest = 0
 
@@ -116,6 +143,32 @@ async function persist(action: 'save' | 'submit') {
   }
 }
 
+async function withdraw() {
+  if (!canWithdraw.value || operation.value) return
+  try {
+    await ElMessageBox.confirm('确定撤回本次提交并转为草稿吗？撤回后可继续修改并重新提交。', '撤回修改', {
+      type: 'warning',
+      confirmButtonText: '确认撤回',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  if (!mounted) return
+  operation.value = 'withdraw'
+  try {
+    const res = await stageApi.withdraw(stage)
+    if (!mounted) return
+    view.value = { ...view.value, ...res.data }
+    ElMessage.success('已撤回为草稿，现在可以继续修改')
+    await loadView()
+  } catch {
+    /* 请求层已显示服务端原因 */
+  } finally {
+    operation.value = null
+  }
+}
+
 onMounted(async () => {
   await previousWrite
   if (!mounted) return
@@ -126,14 +179,50 @@ onBeforeUnmount(() => { mounted = false })
 </script>
 
 <template>
-  <header class="student-heading"><h1>{{ conf.title }}</h1><p>完善各阶段材料，提交后等待指导教师审核</p></header>
+  <StageStepperBar :active-key="stageMeta.key" />
+  <header class="student-heading stage-head-row">
+    <div>
+      <h1>{{ conf.title }}</h1>
+      <p>完善本阶段内容并提交指导教师审核，审核前支持随时撤回修改</p>
+    </div>
+    <span v-if="deadlineText" class="stage-deadline">{{ deadlineText }}</span>
+  </header>
   <div class="student-split">
     <section class="page-card student-form">
       <h3 class="block-title">材料信息</h3>
       <div v-if="failed" role="status">阶段材料读取失败。<el-button link type="primary" @click="loadView">重试</el-button></div>
       <el-skeleton v-else-if="!view" :rows="6" aria-label="正在读取阶段材料" aria-busy="true" />
       <template v-else>
-        <el-alert v-if="view.edit_block_reason" type="info" :closable="false" :title="view.edit_block_reason" />
+        <div v-if="view.edit_block_reason" class="guide-banner blocked">
+          <div class="guide-copy">
+            <strong>当前阶段尚未解锁</strong>
+            <span>{{ view.edit_block_reason }}</span>
+          </div>
+          <el-button size="small" type="primary" @click="router.push(stageMeta.prevRoute)">
+            前往{{ stageMeta.prevLabel }} →
+          </el-button>
+        </div>
+
+        <div v-else-if="view.status === 'APPROVED'" class="guide-banner done">
+          <div class="guide-copy">
+            <strong>本阶段已审核通过</strong>
+            <span>您已满足前置条件，可继续推进下一阶段任务。</span>
+          </div>
+          <el-button size="small" type="primary" @click="router.push(stageMeta.nextRoute)">
+            进入{{ stageMeta.nextLabel }} →
+          </el-button>
+        </div>
+
+        <div v-else-if="canWithdraw" class="guide-banner pending">
+          <div class="guide-copy">
+            <strong>已提交，等待指导教师审核</strong>
+            <span>如发现内容需要补充或修改，可在教师审核前撤回为草稿。</span>
+          </div>
+          <el-button size="small" :loading="operation === 'withdraw'" :disabled="!!operation" @click="runWrite(withdraw)">
+            撤回修改
+          </el-button>
+        </div>
+
         <el-form label-position="top" :disabled="!canEdit || !!operation">
           <el-form-item v-for="f in primaryFields" :key="f.key" :label="f.label" :required="f.required">
             <el-input v-model="form[f.key]" :type="f.textarea ? 'textarea' : 'text'" :rows="2" :placeholder="`请输入${f.label}`" />
@@ -142,11 +231,62 @@ onBeforeUnmount(() => { mounted = false })
         </el-form>
         <div v-if="canEdit" class="form-actions">
           <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
-          <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交</el-button>
+          <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交审核</el-button>
         </div>
-        <el-alert v-else-if="!view.edit_block_reason" type="info" :closable="false" :title="view?.status === 'APPROVED' ? '该阶段已审核通过' : '材料已提交，等待教师审核'" />
       </template>
     </section>
     <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState" :history="view?.review_history" @retry-versions="loadVersions" />
   </div>
 </template>
+
+<style scoped>
+.stage-head-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.stage-deadline {
+  font-size: 12.5px;
+  color: #52525b;
+  padding: 5px 11px;
+  border-radius: 7px;
+  background: #ffffff;
+  border: 1px solid #e6e6e1;
+  font-variant-numeric: tabular-nums;
+}
+.guide-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border-radius: 9px;
+  margin-bottom: 18px;
+  border: 1px solid #e6e6e1;
+  background: #fafaf8;
+}
+.guide-banner.done {
+  background: #f4faf7;
+  border-color: #cfe3d9;
+}
+.guide-banner.pending {
+  background: #fdf9ef;
+  border-color: #efe1be;
+}
+.guide-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.guide-copy strong {
+  font-size: 13.5px;
+  color: #18181b;
+}
+.guide-copy span {
+  font-size: 12.5px;
+  color: #52525b;
+}
+</style>

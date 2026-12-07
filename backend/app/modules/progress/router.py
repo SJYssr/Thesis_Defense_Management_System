@@ -26,6 +26,7 @@ from app.models.system import OperationLog, Reminder
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared.cycle import academic_year_for, active_cycle_ids, formal_defense_snapshot
 from app.shared.events import push_notification
+from app.shared.lifecycle import build_full_lifecycle, compact_lifecycle_steps
 from app.shared.progress import STAGE_LABELS, ProgressService
 from app.shared.query import paginate
 from app.shared.workflow import GraduationWorkflowService
@@ -127,6 +128,11 @@ def my_progress(user: CurrentUser = Depends(require_student), db: Session = Depe
     item["timeline"] = _timeline(db, student_id)
     item["formal_defense"] = formal_defense_snapshot(db, student_id)
     item["deadline_info"] = ProgressService.stage_deadline_info(db, item["current_stage"])
+    lifecycle = build_full_lifecycle(db, student_id)
+    item["completed"] = lifecycle["completed"]
+    item["blockers"] = lifecycle["blockers"]
+    item["full_lifecycle"] = lifecycle["steps"]
+    item["next_action"] = lifecycle["next_action"]
     reminders = db.execute(select(Reminder).where(Reminder.student_id == student_id)
                            .order_by(Reminder.id.desc()).limit(5)).scalars().all()
     item["reminders"] = [{"id": reminder.id, "title": reminder.title,
@@ -170,7 +176,11 @@ def teacher_students_progress(risk_level: str | None = None, stage: str | None =
         db, select(GraduationProcess).order_by(risk_order, GraduationProcess.progress_percent, GraduationProcess.id),
         filters=conds, page=page, size=page_size,
     )
-    items = [_progress_item(db, p, p.student_id) for p in processes]
+    items = []
+    for p in processes:
+        row = _progress_item(db, p, p.student_id)
+        row["lifecycle_steps"], row["blockers"] = compact_lifecycle_steps(db, p.student_id)
+        items.append(row)
     return ResponseUtil.page(items, total, page, page_size)
 
 
@@ -181,7 +191,13 @@ def student_progress_detail(student_id: int, user: CurrentUser = Depends(require
     process = GraduationWorkflowService.get_process(db, student_id)
     item = _progress_item(db, process, student_id) if process else _student_base(db, student_id)
     item["timeline"] = _timeline(db, student_id)
+    item["formal_defense"] = formal_defense_snapshot(db, student_id)
     item["deadline_info"] = ProgressService.stage_deadline_info(db, item.get("current_stage", "SELECTION"))
+    lifecycle = build_full_lifecycle(db, student_id)
+    item["completed"] = lifecycle["completed"]
+    item["blockers"] = lifecycle["blockers"]
+    item["full_lifecycle"] = lifecycle["steps"]
+    item["next_action"] = lifecycle["next_action"]
     return ResponseUtil.success(item)
 
 
@@ -246,7 +262,12 @@ def admin_progress(risk_level: str | None = None, stage: str | None = None,
     )
     processes, total = paginate(db, select(GraduationProcess).order_by(
         risk_order, GraduationProcess.id), page=page, size=page_size, filters=conds)
-    return ResponseUtil.page([_progress_item(db, p, p.student_id) for p in processes], total, page, page_size)
+    items = []
+    for p in processes:
+        row = _progress_item(db, p, p.student_id)
+        row["lifecycle_steps"], row["blockers"] = compact_lifecycle_steps(db, p.student_id)
+        items.append(row)
+    return ResponseUtil.page(items, total, page, page_size)
 
 
 @admin_router.get("/summary")
