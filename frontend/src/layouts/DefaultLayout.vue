@@ -6,6 +6,7 @@ import { useUserStore } from '@/stores/user'
 import { useAiTasksStore, type BackgroundTaskItem } from '@/stores/aiTasks'
 import { aiEnabled, loadPublicConfig, schoolName, systemName } from '@/stores/app'
 import { notificationApi } from '@/api/common'
+import { prefetchRoute, prefetchRoleRoutes } from '@/router'
 import { useMainScroll } from './useMainScroll'
 
 const router = useRouter()
@@ -393,6 +394,7 @@ onMounted(() => {
   mobileQuery.addEventListener('change', syncViewport)
   loadPublicConfig()
   loadNotifications()
+  prefetchRoleRoutes(userStore.role)
   timer = window.setInterval(loadNotifications, 30000)
 })
 onUnmounted(() => {
@@ -438,6 +440,8 @@ onUnmounted(() => {
               class="menu-item"
               :class="{ active: isExactActive(node) }"
               :title="compact ? node.title : undefined"
+              @mouseenter="prefetchRoute(node.path)"
+              @focus="prefetchRoute(node.path)"
               @click="go(node.path!, node.query)"
             >
               <svg class="m-icon" viewBox="0 0 24 24" fill="currentColor" v-html="ICONS[node.icon]" />
@@ -462,17 +466,21 @@ onUnmounted(() => {
                   <path d="M2.5 4.2 6 7.7l3.5-3.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
               </div>
-              <div v-if="expanded.has(node.title) && !compact" class="sub-menu">
-                <div
-                  v-for="leaf in node.children"
-                  :key="leaf.title"
-                  class="menu-sub-item"
-                  :class="{ active: isLeafActive(leaf) }"
-                  @click="go(leaf.path, leaf.query)"
-                >
-                  <svg class="sub-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h6"/></svg><span class="sub-title">{{ leaf.title }}</span>
+              <Transition name="submenu-fade">
+                <div v-if="expanded.has(node.title) && !compact" class="sub-menu">
+                  <div
+                    v-for="leaf in node.children"
+                    :key="leaf.title"
+                    class="menu-sub-item"
+                    :class="{ active: isLeafActive(leaf) }"
+                    @mouseenter="prefetchRoute(leaf.path)"
+                    @focus="prefetchRoute(leaf.path)"
+                    @click="go(leaf.path, leaf.query)"
+                  >
+                    <svg class="sub-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h6"/></svg><span class="sub-title">{{ leaf.title }}</span>
+                  </div>
                 </div>
-              </div>
+              </Transition>
             </template>
           </template>
         </div>
@@ -610,7 +618,13 @@ onUnmounted(() => {
 
       <el-main class="main-area" :style="route.meta.pageBg ? { background: String(route.meta.pageBg) } : undefined">
         <div ref="mainContent" class="route-content">
-          <router-view :key="route.path" />
+          <router-view v-slot="{ Component, route: viewRoute }">
+            <Transition name="route-slide" mode="out-in">
+              <div :key="viewRoute.path" class="route-stage">
+                <component :is="Component" />
+              </div>
+            </Transition>
+          </router-view>
         </div>
       </el-main>
     </el-container>
@@ -949,10 +963,47 @@ onUnmounted(() => {
 }
 
 .route-content { display: flow-root; }
+.route-stage {
+  will-change: opacity, transform;
+}
+.route-slide-enter-active {
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.route-slide-leave-active {
+  transition: opacity 105ms cubic-bezier(0.4, 0, 1, 1), transform 105ms cubic-bezier(0.4, 0, 1, 1);
+}
+.route-slide-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.route-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
+.submenu-fade-enter-active {
+  transition: opacity 160ms ease-out, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.submenu-fade-leave-active {
+  transition: opacity 110ms ease-in, transform 110ms ease-in;
+}
+.submenu-fade-enter-from,
+.submenu-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-slide-enter-active,
+  .route-slide-leave-active,
+  .submenu-fade-enter-active,
+  .submenu-fade-leave-active {
+    transition: none;
+  }
+}
 .main-area {
   padding: 22px 26px;
   overflow-y: auto;
   min-width: 0;
+  scroll-behavior: smooth;
 }
 @media (max-width: 1100px) {
   .topbar-search { display: none; }
@@ -994,7 +1045,7 @@ onUnmounted(() => {
 }
 
 .notif-item:hover {
-  background: #eef7ff;
+  background: #f3f3ef;
 }
 
 .notif-item.unread .notif-title {

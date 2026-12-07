@@ -134,4 +134,46 @@ router.beforeEach(async (to) => {
   return true
 })
 
+/* ---------- 路由分包智能预加载（悬停/空闲零感预热） ---------- */
+const prefetchedLoaders = new Set<unknown>()
+
+export function prefetchRoute(path?: string): void {
+  if (!path) return
+  try {
+    const resolved = router.resolve(path)
+    for (const rec of resolved.matched) {
+      const comp = rec.components?.default
+      if (typeof comp === 'function' && !prefetchedLoaders.has(comp)) {
+        prefetchedLoaders.add(comp)
+        Promise.resolve((comp as () => Promise<unknown>)()).catch(() => {
+          prefetchedLoaders.delete(comp)
+        })
+      }
+    }
+  } catch {
+    /* 预加载失败不影响正常跳转 */
+  }
+}
+
+const ROLE_PREFETCH_PATHS: Record<string, string[]> = {
+  STUDENT: ['/student/progress', '/student/topics', '/student/my-tasks', '/student/opening', '/student/ai-knowledge', '/student/ai-defense', '/announcements'],
+  TEACHER: ['/teacher/students', '/teacher/topics', '/teacher/selections', '/teacher/opening', '/teacher/materials', '/teacher/tasks', '/announcements'],
+  ADMIN: ['/admin/topics', '/admin/progress', '/admin/users', '/admin/materials', '/admin/announcements', '/admin/settings'],
+}
+
+export function prefetchRoleRoutes(role?: string): void {
+  const list = ROLE_PREFETCH_PATHS[role || ''] || []
+  const run = () => {
+    list.forEach((p, idx) => {
+      window.setTimeout(() => prefetchRoute(p), idx * 140)
+    })
+  }
+  const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }
+  if (typeof win.requestIdleCallback === 'function') {
+    win.requestIdleCallback(run, { timeout: 1500 })
+  } else {
+    window.setTimeout(run, 600)
+  }
+}
+
 export default router

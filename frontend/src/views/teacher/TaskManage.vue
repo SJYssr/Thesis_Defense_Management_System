@@ -170,14 +170,14 @@ onMounted(async () => {
 
 <template>
   <div class="page-wrap">
-    <div class="table-card">
-      <div class="tab-bar">
-        <div class="tabs"><div class="tab active">指导任务</div></div>
-        <div class="tab-actions">
-          <el-button type="primary" @click="openCreate">+ 新建任务</el-button>
-        </div>
+    <header class="page-heading">
+      <div>
+        <h1>指导任务</h1>
+        <p>按学年向所指导学生发布阶段任务、材料要求与截止时间</p>
       </div>
-
+      <el-button type="primary" @click="openCreate">+ 新建任务</el-button>
+    </header>
+    <div class="table-card">
       <div class="filter-row">
         <el-select v-model="query.academic_year" style="width: 140px">
           <el-option v-for="year in years" :key="year" :label="year" :value="year" />
@@ -302,8 +302,18 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.page-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.page-heading h1 { font-size: 22px; font-weight: 600; color: #18181b; letter-spacing: -0.02em; margin: 0 0 4px; }
+.page-heading p { font-size: 13px; color: #71717a; margin: 0; }
 .scope-fields { display: grid; gap: 6px; width: 100%; }
-.filter-row { display: flex; gap: 12px; margin-bottom: 16px; }
-.time-cell { font-size: 12px; color: #606266; line-height: 1.6; }
-.muted { color: #909399; font-size: 12px; }
+.filter-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.time-cell { font-size: 12px; color: #52525b; line-height: 1.6; }
+.muted { color: #a1a1aa; font-size: 12px; }
 </style>

@@ -1,10 +1,16 @@
 <template>
   <div class="my-selection">
     <StageStepperBar active-key="SELECTION" />
-    <header class="page-heading"><h1>我的选题</h1><p>查看当前选题申请及审核状态</p></header>
+    <header class="page-heading">
+      <div>
+        <h1>我的选题</h1>
+        <p>查看当前选题申请及审核状态</p>
+      </div>
+      <el-button @click="$router.push('/student/topics')">浏览题目中心</el-button>
+    </header>
 
     <!-- 当前选题 -->
-    <section class="current-card">
+    <section class="page-card current-card">
       <div class="cc-head">
         <h3>当前选题</h3>
         <span v-if="current" class="status-tag" :class="statusClass(current.status)">{{ statusCn(current.status) }}</span>
@@ -21,7 +27,7 @@
           <span class="k">审核意见</span>
           <p>{{ current.review_comment || '暂无审核意见' }}</p>
         </div>
-        <div v-if="current.status === 'APPROVED'" style="margin-top: 14px; display: flex; justify-content: flex-end;">
+        <div v-if="current.status === 'APPROVED'" class="cc-next">
           <el-button type="primary" size="small" @click="$router.push('/student/opening')">选题已通过，进入开题报告 →</el-button>
         </div>
       </template>
@@ -30,37 +36,31 @@
       </el-empty>
     </section>
 
-    <!-- 选题记录 -->
-    <section class="record-card">
+    <!-- 选题记录（统一 el-table 范式） -->
+    <section class="table-card record-card">
       <h3 class="rc-title">选题记录</h3>
-      <div class="record-table-wrap">
-        <table class="record-table">
-          <thead>
-            <tr><th>时间</th><th>题目</th><th>操作</th><th>操作人</th><th>状态</th><th class="op-col">操作</th></tr>
-          </thead>
-          <tbody>
-            <template v-for="rec in pagedRecords" :key="rec.key">
-              <tr>
-                <td>{{ rec.time }}</td>
-                <td class="topic-cell" :title="rec.topic">{{ rec.topic }}</td>
-                <td>{{ rec.action }}</td>
-                <td>{{ rec.operator }}</td>
-                <td><span class="status-tag" :class="rec.cls">{{ rec.status }}</span></td>
-                <td class="op-col">
-                  <el-button v-if="rec.cancelable" link type="danger" size="small" @click="cancel(rec.raw)">撤销申请</el-button>
-                  <span v-else class="muted">—</span>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
-        <el-empty v-if="!records.length" description="暂无选题记录" :image-size="70" />
-      </div>
+      <el-table :data="pagedRecords" empty-text="暂无选题记录">
+        <el-table-column prop="time" label="时间" width="150" />
+        <el-table-column prop="topic" label="题目名称" min-width="240" />
+        <el-table-column prop="action" label="操作" width="126" />
+        <el-table-column prop="operator" label="操作人" width="96" align="center" />
+        <el-table-column label="状态" width="94" align="center">
+          <template #default="{ row }">
+            <span class="status-tag" :class="row.cls">{{ row.status }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="96" align="center">
+          <template #default="{ row }">
+            <el-button v-if="row.cancelable" link type="danger" size="small" @click="cancel(row.raw)">撤销申请</el-button>
+            <span v-else class="muted">—</span>
+          </template>
+        </el-table-column>
+      </el-table>
       <div v-if="records.length > pageSize" class="record-pager">
         <span class="page-total">共 {{ records.length }} 条</span>
         <el-pagination
           v-model:current-page="page" :page-size="pageSize" :total="records.length"
-          background layout="prev, pager, next" small
+          background layout="prev, pager, next" size="small"
         />
       </div>
     </section>
@@ -138,78 +138,67 @@ onMounted(load)
 </script>
 
 <style scoped>
-.page-heading { margin-bottom: 18px; }
-.page-heading h1 { font-size: 26px; color: #1f2d3d; margin: 0 0 6px; }
-.page-heading p { color: #93a0b4; font-size: 13px; margin: 0; }
-
-/* 当前选题卡 */
-.current-card {
-  background: #fff;
-  border-radius: 10px;
-  padding: 24px 28px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+.page-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 }
+.page-heading h1 { font-size: 22px; font-weight: 600; color: #18181b; letter-spacing: -0.02em; margin: 0 0 4px; }
+.page-heading p { color: #71717a; font-size: 13px; margin: 0; }
+
+.current-card { margin-bottom: 16px; }
 .cc-head { display: flex; align-items: center; justify-content: space-between; }
-.cc-head h3 { font-size: 16px; color: #1f2d3d; margin: 0; }
-.cc-title { font-size: 24px; color: #1f2d3d; margin: 22px 0 24px; line-height: 1.4; }
+.cc-head h3 { font-size: 15px; font-weight: 600; color: #18181b; margin: 0; }
+.cc-title { font-size: 20px; font-weight: 600; color: #18181b; margin: 16px 0 18px; line-height: 1.45; }
 .cc-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 40px;
-  margin-bottom: 20px;
+  gap: 16px 36px;
+  margin-bottom: 18px;
 }
-.cc-field { display: flex; align-items: baseline; gap: 16px; font-size: 13.5px; }
-.cc-field .k { width: 64px; flex-shrink: 0; color: #93a0b4; font-size: 12.5px; }
-.cc-field b { color: #1f2d3d; font-weight: 600; }
-.cc-comment { display: flex; gap: 16px; font-size: 13.5px; }
-.cc-comment .k { width: 64px; flex-shrink: 0; color: #93a0b4; font-size: 12.5px; padding-top: 2px; }
-.cc-comment p { flex: 1; margin: 0; color: #3b4a5f; line-height: 1.7; background: #f8fafc; border-radius: 8px; padding: 10px 14px; }
+.cc-field { display: flex; align-items: baseline; gap: 14px; font-size: 13.5px; }
+.cc-field .k { width: 64px; flex-shrink: 0; color: #71717a; font-size: 12.5px; }
+.cc-field b { color: #18181b; font-weight: 600; }
+.cc-comment { display: flex; gap: 14px; font-size: 13.5px; }
+.cc-comment .k { width: 64px; flex-shrink: 0; color: #71717a; font-size: 12.5px; padding-top: 2px; }
+.cc-comment p {
+  flex: 1;
+  margin: 0;
+  color: #3f3f46;
+  line-height: 1.7;
+  background: #fafaf8;
+  border: 1px solid #efefe9;
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+.cc-next { margin-top: 14px; display: flex; justify-content: flex-end; }
 
-/* 选题记录 */
-.record-card {
-  background: #fff;
-  border-radius: 10px;
-  padding: 24px 28px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
-}
-.rc-title { font-size: 16px; color: #1f2d3d; margin: 0 0 18px; }
-.record-table-wrap { border: 1px solid #eef2f8; border-radius: 10px; overflow-x: auto; }
-.record-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.record-table th {
-  background: #f5f8fd;
-  color: #5a6b80;
-  font-weight: 600;
-  font-size: 12.5px;
-  text-align: left;
-  padding: 11px 16px;
-  white-space: nowrap;
-}
-.record-table td { padding: 12px 16px; border-top: 1px solid #f0f3f8; color: #3b4a5f; vertical-align: middle; }
-.topic-cell { line-height: 1.5; word-break: break-word; min-width: 180px; }
-.op-col { width: 90px; text-align: center; }
-.muted { color: #c2cbd8; }
+.rc-title { font-size: 15px; font-weight: 600; color: #18181b; margin: 0 0 14px; }
+.muted { color: #a1a1aa; }
 .record-pager { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding-top: 14px; }
-.page-total { font-size: 12.5px; color: #8a97a8; }
+.page-total { font-size: 12.5px; color: #71717a; }
 
-/* 状态标签 */
+/* 统一语义标签 */
 .status-tag {
   display: inline-block;
-  padding: 2px 10px;
-  border-radius: 10px;
-  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 5px;
+  font-size: 11.5px;
   line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
 }
-.s-pending { color: #e67e22; background: #fdf1e3; }
-.s-passed { color: #27ae60; background: #e4f7ec; }
-.s-failed { color: #e74c3c; background: #fdeaea; }
-.s-info { color: #1878fd; background: #e3effe; }
-.s-withdraw { color: #8a97ad; background: #eef1f5; }
+.s-passed { color: #1b5e4a; background: #edf5f1; }
+.s-pending { color: #925b0a; background: #fdf6e7; }
+.s-info { color: #3b5e73; background: #eef2f4; }
+.s-failed { color: #9f2831; background: #fceef0; }
+.s-withdraw { color: #71717a; background: #f3f3ef; }
 
-@media (max-width: 700px) {
+@media (max-width: 720px) {
   .cc-grid { grid-template-columns: 1fr; gap: 12px; }
-  .record-table th:nth-child(2), .record-table td:nth-child(2) { display: none; }
-  .record-table-wrap { overflow-x: auto; }
-  .record-table { min-width: 560px; }
+  .cc-comment { flex-direction: column; gap: 6px; }
 }
 </style>

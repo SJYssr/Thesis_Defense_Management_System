@@ -129,8 +129,8 @@ onMounted(load)
       <el-table-column label="输出 Token" width="96" align="right">
         <template #default="{ row }">{{ row.output_tokens }}</template>
       </el-table-column>
-      <el-table-column label="耗时" width="84" align="right">
-        <template #default="{ row }">{{ row.latency_ms }} ms</template>
+      <el-table-column label="耗时" width="102" align="right">
+        <template #default="{ row }"><span class="latency-cell">{{ row.latency_ms }} ms</span></template>
       </el-table-column>
     </el-table>
 
@@ -150,6 +150,7 @@ onMounted(load)
 .usage-table :deep(thead th .cell) { white-space: nowrap; }
 .usage-table :deep(td .cell) { white-space: normal; line-height: 1.45; }
 .model-cell { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; color: #27272a; word-break: break-all; }
+.latency-cell { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .log-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 20px; }
 .log-filters .el-select { width: 140px; }
 .log-filters .el-input { width: 220px; }

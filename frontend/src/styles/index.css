@@ -622,7 +622,44 @@ body {
   padding-bottom: 6px;
 }
 
-/* ---------- 角色工作区统一样式 ---------- */
+/* ---------- 三端统一数据工作台表面与丝滑微交互 ---------- */
+.app-shell .main-area :is(.stat-card, .filter-card, .table-card, .chart-card, .detail-card, .page-card, .current-card, .record-card) {
+  background: var(--gx-surface);
+  border: 1px solid var(--gx-border);
+  border-radius: var(--gx-radius-lg);
+  box-shadow: var(--gx-shadow-xs);
+  transition: border-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-shell .main-area .el-table thead th.el-table__cell {
+  background: #fafaf8 !important;
+  color: #52525b !important;
+  border-bottom: 1px solid #e6e6e1 !important;
+}
+
+.app-shell .main-area .el-table__row {
+  transition: background-color 0.14s ease;
+}
+
+.app-shell .main-area .tab.active {
+  color: #18181b !important;
+  border-bottom-color: #18181b !important;
+}
+
+.app-shell .main-area .status-tag,
+.app-shell .main-area .type-tag {
+  border-radius: 5px;
+  font-weight: 500;
+}
+
+/* 统一弹窗与抽屉进出平滑度 */
+.el-dialog,
+.el-drawer {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+/* 角色工作区统一样式 */
 .app-shell .main-area {
   background: var(--gx-page-bg);
 }

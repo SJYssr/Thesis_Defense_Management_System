@@ -228,8 +228,8 @@ onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStat
 .cell-stack.center { align-items:center; }
 .cell-stack small { font-size:11px; color:#71717a; font-variant-numeric:tabular-nums; }
 .wrap-text { word-break:break-word; }
-.status-tag { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; white-space:nowrap; }
-.s-pending { color:#e67e22; background:#fdf1e3; }.s-passed { color:#27ae60; background:#e4f7ec; }.s-failed { color:#e74c3c; background:#fdeaea; }.s-missing { color:#8b5cf6; background:#ede9fe; }
+.status-tag { display:inline-block; padding:2px 8px; border-radius:5px; font-size:11.5px; font-weight:500; white-space:nowrap; }
+.s-pending { color:#925b0a; background:#fdf6e7; }.s-passed { color:#1b5e4a; background:#edf5f1; }.s-failed { color:#9f2831; background:#fceef0; }.s-missing { color:#71717a; background:#f3f3ef; }
 .pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; padding-top:12px; color:#8a97a8; font-size:12px; flex-wrap:wrap; }
 .detail-file { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid #eef1f6; overflow-wrap:anywhere; }
 .detail-file a { flex-shrink:0; }
