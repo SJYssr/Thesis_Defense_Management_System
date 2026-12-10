@@ -118,6 +118,7 @@ export const archiveApi = {
   returnPackage: (id: number, comment: string) => request.post(`/archive-packages/${id}/return`, { comment }),
   revokePackage: (id: number) => request.post(`/archive-packages/${id}/revoke`),
   exportList: () => request.get('/archive-packages/export/list', { responseType: 'blob' }),
+  exportZip: (id: number) => request.get(`/archive-packages/${id}/export-zip`, { responseType: 'blob' }),
 }
 
 // ---------- 答辩运营统计(P4) ----------

@@ -109,6 +109,19 @@ async function exportList() {
   downloadBlob(new Blob([res as any], { type: 'text/csv;charset=utf-8' }), 'archive_list.csv')
 }
 
+const zippingId = ref<number | null>(null)
+async function exportZip(p: any) {
+  if (zippingId.value === p.id) return
+  zippingId.value = p.id
+  try {
+    const res: any = await archiveApi.exportZip(p.id)
+    const blob = res instanceof Blob ? res : new Blob([res], { type: 'application/zip' })
+    downloadBlob(blob, `毕业归档包_${p.academic_year || ''}_${p.student_no || p.id}_${p.student_name || ''}.zip`)
+    ElMessage.success('归档包 ZIP 导出成功')
+  } catch { /* 已提示 */ }
+  finally { zippingId.value = null }
+}
+
 onMounted(async () => {
   const { data } = await academicYearApi.list()
   years.value = data.years
@@ -165,9 +178,10 @@ onMounted(async () => {
             <el-tag size="small" :type="row.visibility === 'PRIVATE' ? 'info' : 'warning'">{{ row.visibility_cn }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="160">
+        <el-table-column label="操作" width="220">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openDetail(row)">文件</el-button>
+            <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="primary" :loading="zippingId === row.id" @click="exportZip(row)">打包ZIP</el-button>
             <el-button v-if="row.status === 'PENDING'" size="small" text type="success" @click="approvePackage(row)">确认归档</el-button>
             <el-button v-if="row.status === 'PENDING'" size="small" text type="warning" @click="returnPackage(row)">退回修改</el-button>
             <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="danger" @click="revokePackage(row)">撤回</el-button>
@@ -190,7 +204,10 @@ onMounted(async () => {
 
     <el-dialog v-model="detailVisible" title="归档文件" width="680px" destroy-on-close>
       <template v-if="detail">
-        <p class="d-title">{{ detail.title || detail.topic_title }}</p>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px">
+          <p class="d-title" style="margin:0">{{ detail.title || detail.topic_title }}</p>
+          <el-button v-if="detail.can_download" size="small" type="primary" plain :loading="zippingId === detail.id" @click="exportZip(detail)">一键打包 ZIP（含 SHA-256 清单）</el-button>
+        </div>
         <p class="d-abstract">{{ detail.abstract }}</p>
         <el-table :data="detail.files" size="small">
           <el-table-column label="类型" width="110">

@@ -121,6 +121,16 @@ export const userAdminApi = {
   create: (role: string, data: Record<string, unknown>) => request.post(`/admin/users/${role}`, data),
   update: (role: string, id: number, data: Record<string, unknown>) => request.put(`/admin/users/${role}/${id}`, data),
   remove: (role: string, id: number) => request.delete(`/admin/users/${role}/${id}`),
+  downloadImportTemplate: (role: 'STUDENT' | 'TEACHER') =>
+    request.get('/admin/users/import-template', { params: { role }, responseType: 'blob' }),
+  batchImport: (role: 'STUDENT' | 'TEACHER', file: File, dryRun: boolean) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request.post('/admin/users/batch-import', form, {
+      params: { role, dry_run: dryRun },
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
   colleges: () => request.get('/org/colleges'),
   classes: () => request.get('/org/classes'),
   majors: (collegeId?: number) => request.get('/org/majors', { params: { college_id: collegeId } }),
