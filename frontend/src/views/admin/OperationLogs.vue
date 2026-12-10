@@ -2,6 +2,7 @@
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import { onMounted, reactive, ref } from 'vue'
 import { operationLogApi } from '@/api/common'
+import { formatDateTime } from '@/utils/datetime'
 
 interface LogRow {
   id: number
@@ -69,8 +70,8 @@ onMounted(load)
       <el-button @click="reset">重置</el-button>
     </div>
     <el-table v-loading="loading" :data="rows" empty-text="暂无符合条件的操作记录">
-      <el-table-column label="时间" min-width="170">
-        <template #default="{ row }">{{ row.created_at?.replace('T', ' ') || '未记录' }}</template>
+      <el-table-column label="时间" width="168">
+        <template #default="{ row }"><span class="time-text">{{ formatDateTime(row.created_at, '未记录') }}</span></template>
       </el-table-column>
       <el-table-column label="操作者" min-width="130">
         <template #default="{ row }">{{ row.real_name || row.username || `用户 #${row.user_id || '未知'}` }}<small v-if="row.username && row.real_name"> ({{ row.username }})</small></template>
@@ -94,6 +95,7 @@ onMounted(load)
 .audit-filters .el-select { width: 150px; }
 .audit-filters .el-input { width: 220px; }
 .audit-pagination { justify-content: flex-end; margin-top: 20px; }
+.time-text { white-space: nowrap; font-variant-numeric: tabular-nums; }
 small { color: #8492a6; }
 @media (max-width: 700px) {
   .audit-filters > :is(.el-select, .el-input, .el-date-editor) { width: 100%; }

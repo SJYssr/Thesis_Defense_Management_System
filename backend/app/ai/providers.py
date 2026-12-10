@@ -248,10 +248,10 @@ def view_of(row: AIProvider) -> dict:
         "key_hint": key_hint(api_key),
         "cipher_broken": bool(row.api_key_enc) and not api_key,
         "models": list(_decode_models(row.models_json)),
-        "models_refreshed_at": row.models_refreshed_at.isoformat() if row.models_refreshed_at else None,
+        "models_refreshed_at": row.models_refreshed_at.isoformat(timespec="seconds") if row.models_refreshed_at else None,
         "last_status": row.last_status,
         "last_detail": row.last_detail,
-        "last_probe_at": row.last_probe_at.isoformat() if row.last_probe_at else None,
+        "last_probe_at": row.last_probe_at.isoformat(timespec="seconds") if row.last_probe_at else None,
     }
 
 

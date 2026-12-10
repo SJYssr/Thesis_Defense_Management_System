@@ -71,7 +71,7 @@ def list_operation_logs(
         "detail": row.detail,
         # D23: 历史数据 result 可能为空, 统一显示 UNKNOWN 而不是伪造 SUCCESS
         "result": row.result or "UNKNOWN",
-        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "created_at": row.created_at.isoformat(timespec="seconds") if row.created_at else None,
     } for row in rows], total, page, page_size)
 
 
@@ -132,7 +132,7 @@ def list_ai_usage_logs(
             "input_tokens": row.input_tokens or 0,
             "output_tokens": row.output_tokens or 0,
             "latency_ms": row.latency_ms or 0,
-            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "created_at": row.created_at.isoformat(timespec="seconds") if row.created_at else None,
         } for row in rows],
         "total": total,
         "page": page,

@@ -3,12 +3,36 @@
 D11: 错误响应不再一律 200, 由业务 code 映射到真实 HTTP 状态码, 传输层可区分.
 响应体结构保持 {code, message, data} 不变, 调用方仍可只读 body.
 """
+from datetime import datetime
+import re
 from typing import Any, Generic, TypeVar
 
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 T = TypeVar("T")
+
+_ISO_FRACTIONAL_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})\.\d+([Zz]|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def strip_datetime_microseconds(value: Any) -> Any:
+    """递归裁剪响应载荷中的微秒/小数秒，保证全局时间展示最小精度为秒。"""
+    if isinstance(value, datetime):
+        return value.replace(microsecond=0).isoformat(timespec="seconds")
+    if isinstance(value, str):
+        m = _ISO_FRACTIONAL_RE.match(value)
+        if m:
+            return f"{m.group(1)}{m.group(2) or ''}"
+        return value
+    if isinstance(value, dict):
+        return {k: strip_datetime_microseconds(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_datetime_microseconds(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(strip_datetime_microseconds(item) for item in value)
+    return value
 
 # 显式映射: 语义明确、且不能由 code//100 推导的业务码
 EXPLICIT_HTTP_STATUS: dict[int, int] = {
@@ -48,7 +72,7 @@ class PageData(BaseModel, Generic[T]):  # noqa: UP046 - pydantic 泛型基类保
 class ResponseUtil:
     @staticmethod
     def success(data: Any = None, message: str = "success") -> JSONResponse:
-        return JSONResponse({"code": 0, "message": message, "data": data})
+        return JSONResponse({"code": 0, "message": message, "data": strip_datetime_microseconds(data)})
 
     @staticmethod
     def error(message: str, code: int = 400) -> JSONResponse:
