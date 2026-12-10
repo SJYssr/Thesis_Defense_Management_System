@@ -235,6 +235,27 @@ class ThesisEvaluation(Base, TimestampMixin):
     __table_args__ = (UniqueConstraint("cycle_id", "evaluator_role", name="uq_eval_cycle_role"),)
 
 
+class DefenseDeferralRequest(Base, TimestampMixin):
+    """缓/延期答辩二级审批申请(G4): 学生提交 -> 导师初审 -> 教务终审(自动延期席位进入二辩池)."""
+
+    __tablename__ = "defense_deferral_request"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    cycle_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    teacher_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    stage: Mapped[str] = mapped_column(String(16), comment="OPENING/MIDTERM/FINAL")
+    assignment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("defense_assignment.id"))
+    reason: Mapped[str] = mapped_column(Text)
+    attachment_file_id: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING_TEACHER", index=True)
+    teacher_comment: Mapped[str | None] = mapped_column(String(500))
+    teacher_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    admin_comment: Mapped[str | None] = mapped_column(String(500))
+    admin_reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    admin_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 # ============ P3 毕业成果归档 ============
 
 class ArchivePackage(Base, TimestampMixin):

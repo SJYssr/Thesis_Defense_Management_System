@@ -17,9 +17,19 @@ from app.core.exceptions import BusinessException, ConflictException, Permission
 from app.core.permissions import CurrentUser, get_current_user, require_admin
 from app.core.response import ResponseUtil, page_dict
 from app.db.session import get_db
-from app.models.business import GraduationCycle, GraduationTopic
+from app.models.business import (
+    FinalDefense,
+    GraduationCycle,
+    GraduationMaterial,
+    GraduationTopic,
+    GuidanceRecord,
+    MidtermReport,
+    OpeningReport,
+    TaskBook,
+)
 from app.models.defense import (
     DefenseAssignment,
+    DefenseDeferralRequest,
     DefenseExaminer,
     DefenseResult,
     DefenseScheduleChange,
@@ -28,6 +38,7 @@ from app.models.defense import (
     ReviewRubric,
     ThesisEvaluation,
 )
+from app.shared import state_machine as sm
 from app.models.enums import ResultStatus, ScoreStatus, SeatStatus, SessionStatus
 from app.models.system import OperationLog
 from app.models.user import StudentProfile, SysUser, TeacherProfile
@@ -296,6 +307,203 @@ def retake_candidates(
             "reason": reason,
         })
     return ResponseUtil.success({"academic_year": year, "stage": stage, "items": candidates})
+
+
+@router.get("/defense-sessions/eligibility-check")
+def eligibility_check(
+    academic_year: str | None = None,
+    stage: str = Query(default="FINAL", pattern="^(OPENING|MIDTERM|FINAL)$"),
+    _: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """答辩资格审查「红绿灯」清单(G4): 批量核验选题/任务书/指导次数/前置阶段报告/查重率五项达标情况."""
+    from app.shared import sysconfig
+    from app.shared.cycle import academic_year_for
+
+    year = academic_year or academic_year_for(db)
+    cfg = sysconfig.get_all(db, use_cache=False)
+    require_tb = cfg.get("require_task_book_ack") == "true"
+    min_guidance = int(cfg.get("min_guidance_records") or 0)
+    max_plag = float(cfg.get("max_plagiarism_rate") or 30)
+    enforce_plag = cfg.get("enforce_plagiarism_gate") == "true"
+
+    cycles = db.execute(
+        select(GraduationCycle).where(
+            GraduationCycle.academic_year == year,
+            GraduationCycle.status == "ACTIVE",
+            GraduationCycle.topic_id.is_not(None),
+        ).order_by(GraduationCycle.id.asc())
+    ).scalars().all()
+    if not cycles:
+        return ResponseUtil.success({
+            "academic_year": year,
+            "stage": stage,
+            "thresholds": {
+                "require_task_book_ack": require_tb,
+                "min_guidance_records": min_guidance,
+                "max_plagiarism_rate": max_plag,
+                "enforce_plagiarism_gate": enforce_plag,
+            },
+            "summary": {"total": 0, "passed": 0, "unscheduled_passed": 0, "already_scheduled": 0},
+            "items": [],
+        })
+
+    cycle_ids = [c.id for c in cycles]
+    stu_ids = [c.student_id for c in cycles]
+    tea_ids = {c.teacher_id for c in cycles if c.teacher_id}
+    topic_ids = {c.topic_id for c in cycles if c.topic_id}
+
+    stu_map = {
+        sp.id: (u.real_name, sp.student_no)
+        for sp, u in db.execute(
+            select(StudentProfile, SysUser).join(SysUser, SysUser.id == StudentProfile.user_id)
+            .where(StudentProfile.id.in_(stu_ids))
+        ).all()
+    }
+    tea_map = dict(db.execute(
+        select(TeacherProfile.id, SysUser.real_name)
+        .join(SysUser, SysUser.id == TeacherProfile.user_id)
+        .where(TeacherProfile.id.in_(tea_ids))
+    ).all()) if tea_ids else {}
+    topic_map = dict(db.execute(
+        select(GraduationTopic.id, GraduationTopic.title).where(GraduationTopic.id.in_(topic_ids))
+    ).all()) if topic_ids else {}
+
+    tb_map = {
+        tb.student_id: tb.status
+        for tb in db.scalars(select(TaskBook).where(TaskBook.student_id.in_(stu_ids))).all()
+    }
+    guidance_counts = dict(db.execute(
+        select(GuidanceRecord.student_id, func.count(GuidanceRecord.id))
+        .where(GuidanceRecord.student_id.in_(stu_ids), GuidanceRecord.status == "CONFIRMED")
+        .group_by(GuidanceRecord.student_id)
+    ).all())
+    opening_map = {
+        r.student_id: r.status
+        for r in db.scalars(select(OpeningReport).where(OpeningReport.student_id.in_(stu_ids))).all()
+    }
+    midterm_map = {
+        r.student_id: r.status
+        for r in db.scalars(select(MidtermReport).where(MidtermReport.student_id.in_(stu_ids))).all()
+    }
+    final_map = {
+        r.student_id: r.status
+        for r in db.scalars(select(FinalDefense).where(FinalDefense.student_id.in_(stu_ids))).all()
+    }
+    mat_map = {
+        m.student_id: (m.status, float(m.plagiarism_rate) if m.plagiarism_rate is not None else None)
+        for m in db.scalars(select(GraduationMaterial).where(GraduationMaterial.student_id.in_(stu_ids))).all()
+    }
+    scheduled_cycles = set(db.scalars(
+        select(DefenseAssignment.cycle_id)
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .where(
+            DefenseAssignment.cycle_id.in_(cycle_ids),
+            DefenseSession.stage == stage,
+            DefenseSession.status != SessionStatus.CANCELLED.value,
+            DefenseAssignment.seat_status.in_([SeatStatus.SCHEDULED.value, SeatStatus.ATTENDED.value]),
+        )
+    ).all())
+
+    items = []
+    passed_cnt = 0
+    unscheduled_passed_cnt = 0
+    for c in cycles:
+        sname, sno = stu_map.get(c.student_id, ("—", "—"))
+        topic_ok = c.topic_id is not None
+
+        tb_status = tb_map.get(c.student_id)
+        tb_acked = tb_status == "ACKNOWLEDGED"
+        task_book_ok = tb_acked or (not require_tb)
+        tb_detail = "已签收" if tb_acked else ("未签收(未开硬门槛)" if not require_tb else "未签收")
+
+        g_cnt = int(guidance_counts.get(c.student_id, 0))
+        guidance_ok = g_cnt >= min_guidance
+        g_detail = f"{g_cnt}/{min_guidance} 次" if min_guidance > 0 else f"{g_cnt} 次"
+
+        op_st = opening_map.get(c.student_id, "NOT_SUBMITTED")
+        mid_st = midterm_map.get(c.student_id, "NOT_SUBMITTED")
+        fin_st = final_map.get(c.student_id, "NOT_SUBMITTED")
+        if stage == "OPENING":
+            stage_reports_ok = op_st in ("SUBMITTED", "APPROVED")
+            stage_detail = "开题已交" if stage_reports_ok else "开题未提交"
+        elif stage == "MIDTERM":
+            stage_reports_ok = (op_st == "APPROVED") and (mid_st in ("SUBMITTED", "APPROVED"))
+            stage_detail = "开题通过且中期已交" if stage_reports_ok else (
+                "开题未通过" if op_st != "APPROVED" else "中期未提交"
+            )
+        else:
+            stage_reports_ok = (
+                op_st == "APPROVED" and mid_st == "APPROVED" and fin_st in ("SUBMITTED", "APPROVED")
+            )
+            missing_parts = []
+            if op_st != "APPROVED":
+                missing_parts.append("开题未过")
+            if mid_st != "APPROVED":
+                missing_parts.append("中期未过")
+            if fin_st not in ("SUBMITTED", "APPROVED"):
+                missing_parts.append("终期未交")
+            stage_detail = "前置阶段齐全" if stage_reports_ok else "、".join(missing_parts)
+
+        _, plag_rate = mat_map.get(c.student_id, (None, None))
+        if stage != "FINAL":
+            plagiarism_ok = True
+            plag_detail = "非终期免查"
+        elif plag_rate is not None:
+            plagiarism_ok = plag_rate <= max_plag
+            plag_detail = f"{plag_rate:.1f}% (≤{max_plag:g}%)" if plagiarism_ok else f"{plag_rate:.1f}% 超标(>{max_plag:g}%)"
+        else:
+            plagiarism_ok = not enforce_plag
+            plag_detail = "未登记(未开硬门槛)" if not enforce_plag else "未登记查重率"
+
+        all_passed = topic_ok and task_book_ok and guidance_ok and stage_reports_ok and plagiarism_ok
+        already_scheduled = c.id in scheduled_cycles
+        if all_passed:
+            passed_cnt += 1
+            if not already_scheduled:
+                unscheduled_passed_cnt += 1
+
+        items.append({
+            "cycle_id": c.id,
+            "student_id": c.student_id,
+            "student_name": sname,
+            "student_no": sno,
+            "topic_title": topic_map.get(c.topic_id, "—"),
+            "teacher_name": tea_map.get(c.teacher_id, "—"),
+            "already_scheduled": already_scheduled,
+            "all_passed": all_passed,
+            "checks": {
+                "topic_ok": topic_ok,
+                "task_book_ok": task_book_ok,
+                "task_book_detail": tb_detail,
+                "guidance_ok": guidance_ok,
+                "guidance_count": g_cnt,
+                "guidance_detail": g_detail,
+                "stage_reports_ok": stage_reports_ok,
+                "stage_reports_detail": stage_detail,
+                "plagiarism_ok": plagiarism_ok,
+                "plagiarism_rate": plag_rate,
+                "plagiarism_detail": plag_detail,
+            },
+        })
+
+    return ResponseUtil.success({
+        "academic_year": year,
+        "stage": stage,
+        "thresholds": {
+            "require_task_book_ack": require_tb,
+            "min_guidance_records": min_guidance,
+            "max_plagiarism_rate": max_plag,
+            "enforce_plagiarism_gate": enforce_plag,
+        },
+        "summary": {
+            "total": len(items),
+            "passed": passed_cnt,
+            "unscheduled_passed": unscheduled_passed_cnt,
+            "already_scheduled": len(scheduled_cycles),
+        },
+        "items": items,
+    })
 
 
 @router.get("/defense-sessions/{session_id}")
@@ -1650,3 +1858,368 @@ def teacher_submit_evaluation(
         "id": ev.id, "score": float(ev.score), "status": ev.status,
         "submitted_at": ev.submitted_at.isoformat() if ev.submitted_at else None,
     }, message="评阅评分已提交" if body.submit else "评阅草稿已暂存")
+
+
+# ---------- G4: 缓/延期答辩二级审批流 ----------
+
+DEFERRAL_STATUS_CN = {
+    "PENDING_TEACHER": "待导师初审",
+    "PENDING_ADMIN": "待教务终审",
+    "APPROVED": "已批准缓答辩",
+    "REJECTED": "已驳回",
+    "CANCELLED": "已撤回",
+}
+
+
+class DeferralCreateRequest(BaseModel):
+    stage: str = Field(default="FINAL", pattern="^(OPENING|MIDTERM|FINAL)$")
+    assignment_id: int | None = None
+    reason: str = Field(min_length=5, max_length=2000)
+    attachment_file_id: int | None = None
+
+
+class DeferralReviewRequest(BaseModel):
+    comment: str | None = Field(default=None, max_length=500)
+
+
+def _deferral_dict(db: Session, req: DefenseDeferralRequest) -> dict:
+    sp = db.get(StudentProfile, req.student_id)
+    stu_u = db.get(SysUser, sp.user_id) if sp else None
+    tp = db.get(TeacherProfile, req.teacher_id)
+    tea_u = db.get(SysUser, tp.user_id) if tp else None
+    cycle = db.get(GraduationCycle, req.cycle_id)
+    topic = db.get(GraduationTopic, cycle.topic_id) if (cycle and cycle.topic_id) else None
+    session_title = None
+    if req.assignment_id:
+        asgn = db.get(DefenseAssignment, req.assignment_id)
+        if asgn:
+            sess = db.get(DefenseSession, asgn.session_id)
+            if sess:
+                session_title = sess.title or f"场次#{sess.id}"
+    return {
+        "id": req.id,
+        "cycle_id": req.cycle_id,
+        "student_id": req.student_id,
+        "student_name": stu_u.real_name if stu_u else "—",
+        "student_no": sp.student_no if sp else "—",
+        "teacher_id": req.teacher_id,
+        "teacher_name": tea_u.real_name if tea_u else "—",
+        "topic_title": topic.title if topic else "—",
+        "stage": req.stage,
+        "stage_cn": STAGE_CN.get(req.stage, req.stage),
+        "assignment_id": req.assignment_id,
+        "session_title": session_title,
+        "reason": req.reason,
+        "attachment_file_id": req.attachment_file_id,
+        "status": req.status,
+        "status_cn": DEFERRAL_STATUS_CN.get(req.status, req.status),
+        "teacher_comment": req.teacher_comment,
+        "teacher_reviewed_at": req.teacher_reviewed_at.isoformat() if req.teacher_reviewed_at else None,
+        "admin_comment": req.admin_comment,
+        "admin_reviewed_at": req.admin_reviewed_at.isoformat() if req.admin_reviewed_at else None,
+        "created_at": req.created_at.isoformat() if req.created_at else None,
+    }
+
+
+@router.get("/student/defense-deferrals")
+def student_list_deferrals(
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role != "STUDENT":
+        raise PermissionDeniedException("仅学生可查看本人的缓答辩申请")
+    rows = db.scalars(
+        select(DefenseDeferralRequest)
+        .where(DefenseDeferralRequest.student_id == user.profile_id)
+        .order_by(DefenseDeferralRequest.id.desc())
+    ).all()
+    return ResponseUtil.success([_deferral_dict(db, r) for r in rows])
+
+
+@router.post("/student/defense-deferrals")
+def student_create_deferral(
+    body: DeferralCreateRequest,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.shared.cycle import get_active_cycle
+
+    if user.role != "STUDENT":
+        raise PermissionDeniedException("仅学生可发起缓/延期答辩申请")
+    cycle = get_active_cycle(db, user.profile_id)
+    if cycle is None or cycle.teacher_id is None:
+        raise BusinessException("当前学年尚未确定指导教师，无法发起缓答辩申请")
+
+    dup = db.scalar(
+        select(DefenseDeferralRequest.id).where(
+            DefenseDeferralRequest.cycle_id == cycle.id,
+            DefenseDeferralRequest.stage == body.stage,
+            DefenseDeferralRequest.status.in_(["PENDING_TEACHER", "PENDING_ADMIN"]),
+        )
+    )
+    if dup is not None:
+        raise ConflictException("该阶段已有进行中的缓答辩申请，请勿重复提交")
+
+    asgn_id = body.assignment_id
+    if asgn_id is not None:
+        asgn = db.get(DefenseAssignment, asgn_id)
+        if asgn is None or asgn.cycle_id != cycle.id:
+            raise ResourceNotFoundException("关联的答辩席位不存在或不属于本人")
+    else:
+        latest_asgn = db.scalar(
+            select(DefenseAssignment.id)
+            .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+            .where(
+                DefenseAssignment.cycle_id == cycle.id,
+                DefenseSession.stage == body.stage,
+                DefenseSession.status != SessionStatus.CANCELLED.value,
+                DefenseAssignment.seat_status.in_([SeatStatus.SCHEDULED.value, SeatStatus.ATTENDED.value]),
+            )
+            .order_by(DefenseAssignment.id.desc())
+            .limit(1)
+        )
+        asgn_id = latest_asgn
+
+    req = DefenseDeferralRequest(
+        cycle_id=cycle.id,
+        student_id=user.profile_id,
+        teacher_id=cycle.teacher_id,
+        stage=body.stage,
+        assignment_id=asgn_id,
+        reason=body.reason.strip(),
+        attachment_file_id=body.attachment_file_id,
+        status="PENDING_TEACHER",
+    )
+    db.add(req)
+    db.flush()
+    tp = db.get(TeacherProfile, cycle.teacher_id)
+    if tp:
+        push_notification(
+            db, user_id=tp.user_id, type="SYSTEM",
+            title="学生提交缓答辩申请",
+            content=f"学生已提交{STAGE_CN.get(body.stage, body.stage)}缓/延期答辩申请，请尽快初审。",
+            business_type="DEFENSE_DEFERRAL", business_id=req.id,
+        )
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="CREATE_DEFERRAL",
+        detail=f"发起{body.stage}缓答辩申请#{req.id}",
+    ))
+    db.commit()
+    return ResponseUtil.success(_deferral_dict(db, req), message="缓答辩申请已提交，等待指导教师初审")
+
+
+@router.post("/student/defense-deferrals/{req_id}/cancel")
+def student_cancel_deferral(
+    req_id: int,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role != "STUDENT":
+        raise PermissionDeniedException("仅学生可撤回本人的缓答辩申请")
+    req = db.get(DefenseDeferralRequest, req_id, with_for_update=True)
+    if req is None or req.student_id != user.profile_id:
+        raise ResourceNotFoundException("缓答辩申请不存在")
+    sm.transition(db, sm.DEFENSE_DEFERRAL, req, "cancel", user)
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="CANCEL_DEFERRAL",
+        detail=f"学生撤回缓答辩申请#{req.id}",
+    ))
+    db.commit()
+    return ResponseUtil.success(_deferral_dict(db, req), message="已撤回缓答辩申请")
+
+
+@router.get("/teacher/defense-deferrals")
+def teacher_list_deferrals(
+    status: str | None = None,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role != "TEACHER":
+        raise PermissionDeniedException("仅教师可查看指导学生的缓答辩申请")
+    stmt = select(DefenseDeferralRequest).where(DefenseDeferralRequest.teacher_id == user.profile_id)
+    if status:
+        stmt = stmt.where(DefenseDeferralRequest.status == status)
+    rows = db.scalars(stmt.order_by(DefenseDeferralRequest.id.desc())).all()
+    return ResponseUtil.success([_deferral_dict(db, r) for r in rows])
+
+
+@router.post("/teacher/defense-deferrals/{req_id}/approve")
+def teacher_approve_deferral(
+    req_id: int,
+    body: DeferralReviewRequest = DeferralReviewRequest(),
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role != "TEACHER":
+        raise PermissionDeniedException("仅指导教师可初审缓答辩申请")
+    req = db.get(DefenseDeferralRequest, req_id, with_for_update=True)
+    if req is None or req.teacher_id != user.profile_id:
+        raise ResourceNotFoundException("缓答辩申请不存在或无权审批")
+    comment = (body.comment or "").strip() or None
+    sm.transition(db, sm.DEFENSE_DEFERRAL, req, "teacher_approve", user, comment=comment)
+    req.teacher_comment = comment
+    req.teacher_reviewed_at = datetime.now()
+    for admin_uid in db.scalars(select(SysUser.id).where(SysUser.role == "ADMIN", SysUser.status == 1)).all():
+        push_notification(
+            db, user_id=admin_uid, type="SYSTEM",
+            title="待终审：学生缓答辩申请",
+            content=f"缓答辩申请#{req.id}（{STAGE_CN.get(req.stage, req.stage)}）已获指导教师同意，请教务终审。",
+            business_type="DEFENSE_DEFERRAL", business_id=req.id,
+        )
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="TEACHER_APPROVE_DEFERRAL",
+        detail=f"导师初审通过缓答辩申请#{req.id}",
+    ))
+    db.commit()
+    return ResponseUtil.success(_deferral_dict(db, req), message="已同意并流转至教务终审")
+
+
+@router.post("/teacher/defense-deferrals/{req_id}/reject")
+def teacher_reject_deferral(
+    req_id: int,
+    body: DeferralReviewRequest,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if user.role != "TEACHER":
+        raise PermissionDeniedException("仅指导教师可初审缓答辩申请")
+    req = db.get(DefenseDeferralRequest, req_id, with_for_update=True)
+    if req is None or req.teacher_id != user.profile_id:
+        raise ResourceNotFoundException("缓答辩申请不存在或无权审批")
+    reason = (body.comment or "").strip()
+    if not reason:
+        raise BusinessException("驳回缓答辩申请必须填写原因")
+    sm.transition(db, sm.DEFENSE_DEFERRAL, req, "teacher_reject", user, comment=reason)
+    req.teacher_comment = reason
+    req.teacher_reviewed_at = datetime.now()
+    sp = db.get(StudentProfile, req.student_id)
+    if sp:
+        push_notification(
+            db, user_id=sp.user_id, type="REVIEW_RESULT",
+            title="缓答辩申请未通过导师初审",
+            content=f"您的{STAGE_CN.get(req.stage, req.stage)}缓答辩申请被导师驳回：{reason}",
+            business_type="DEFENSE_DEFERRAL", business_id=req.id,
+        )
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="TEACHER_REJECT_DEFERRAL",
+        detail=f"导师驳回缓答辩申请#{req.id}: {reason}",
+    ))
+    db.commit()
+    return ResponseUtil.success(_deferral_dict(db, req), message="已驳回该缓答辩申请")
+
+
+@router.get("/admin/defense-deferrals")
+def admin_list_deferrals(
+    status: str | None = None,
+    academic_year: str | None = None,
+    _: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    stmt = (
+        select(DefenseDeferralRequest)
+        .join(GraduationCycle, GraduationCycle.id == DefenseDeferralRequest.cycle_id)
+    )
+    if status:
+        stmt = stmt.where(DefenseDeferralRequest.status == status)
+    if academic_year:
+        stmt = stmt.where(GraduationCycle.academic_year == academic_year)
+    rows = db.scalars(stmt.order_by(DefenseDeferralRequest.id.desc())).all()
+    return ResponseUtil.success([_deferral_dict(db, r) for r in rows])
+
+
+@router.post("/admin/defense-deferrals/{req_id}/approve")
+def admin_approve_deferral(
+    req_id: int,
+    body: DeferralReviewRequest = DeferralReviewRequest(),
+    user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """教务终审通过缓答辩申请: 自动将对应席位标记 POSTPONED, 学生自动进入二辩候选池."""
+    req = db.get(DefenseDeferralRequest, req_id, with_for_update=True)
+    if req is None:
+        raise ResourceNotFoundException("缓答辩申请不存在")
+    comment = (body.comment or "").strip() or None
+    sm.transition(db, sm.DEFENSE_DEFERRAL, req, "admin_approve", user, comment=comment)
+    req.admin_comment = comment
+    req.admin_reviewed_by = user.id
+    req.admin_reviewed_at = datetime.now()
+
+    target_asgn = None
+    if req.assignment_id:
+        target_asgn = db.get(DefenseAssignment, req.assignment_id)
+    if target_asgn is None:
+        target_asgn = db.scalar(
+            select(DefenseAssignment)
+            .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+            .where(
+                DefenseAssignment.cycle_id == req.cycle_id,
+                DefenseSession.stage == req.stage,
+                DefenseSession.status != SessionStatus.CANCELLED.value,
+                DefenseAssignment.seat_status.in_([SeatStatus.SCHEDULED.value, SeatStatus.ATTENDED.value]),
+            )
+            .order_by(DefenseAssignment.id.desc())
+            .limit(1)
+        )
+    seat_postponed = False
+    if target_asgn is not None and target_asgn.seat_status in (SeatStatus.SCHEDULED.value, SeatStatus.ATTENDED.value):
+        mark_seat(db, target_asgn, SeatStatus.POSTPONED.value, user, remark=f"缓答辩申请#{req.id}已批准: {req.reason[:120]}")
+        req.assignment_id = target_asgn.id
+        seat_postponed = True
+
+    sp = db.get(StudentProfile, req.student_id)
+    if sp:
+        push_notification(
+            db, user_id=sp.user_id, type="REVIEW_RESULT",
+            title="缓答辩申请已获教务批准",
+            content=f"您的{STAGE_CN.get(req.stage, req.stage)}缓答辩申请已批准，请等待教务安排补/二辩场次。",
+            business_type="DEFENSE_DEFERRAL", business_id=req.id,
+        )
+    tp = db.get(TeacherProfile, req.teacher_id)
+    if tp:
+        push_notification(
+            db, user_id=tp.user_id, type="SYSTEM",
+            title="指导学生缓答辩已批准",
+            content=f"缓答辩申请#{req.id}已获教务批准，该生已转入延期/二辩候选名单。",
+            business_type="DEFENSE_DEFERRAL", business_id=req.id,
+        )
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="ADMIN_APPROVE_DEFERRAL",
+        detail=f"教务批准缓答辩申请#{req.id} (seat_postponed={seat_postponed})",
+    ))
+    db.commit()
+    out = _deferral_dict(db, req)
+    out["seat_postponed"] = seat_postponed
+    return ResponseUtil.success(out, message="已批准缓答辩申请" + ("，原席位已自动标记延期并转入二辩池" if seat_postponed else ""))
+
+
+@router.post("/admin/defense-deferrals/{req_id}/reject")
+def admin_reject_deferral(
+    req_id: int,
+    body: DeferralReviewRequest,
+    user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    req = db.get(DefenseDeferralRequest, req_id, with_for_update=True)
+    if req is None:
+        raise ResourceNotFoundException("缓答辩申请不存在")
+    reason = (body.comment or "").strip()
+    if not reason:
+        raise BusinessException("驳回缓答辩申请必须填写原因")
+    sm.transition(db, sm.DEFENSE_DEFERRAL, req, "admin_reject", user, comment=reason)
+    req.admin_comment = reason
+    req.admin_reviewed_by = user.id
+    req.admin_reviewed_at = datetime.now()
+    sp = db.get(StudentProfile, req.student_id)
+    if sp:
+        push_notification(
+            db, user_id=sp.user_id, type="REVIEW_RESULT",
+            title="缓答辩申请未通过教务终审",
+            content=f"您的{STAGE_CN.get(req.stage, req.stage)}缓答辩申请被教务驳回：{reason}",
+            business_type="DEFENSE_DEFERRAL", business_id=req.id,
+        )
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="ADMIN_REJECT_DEFERRAL",
+        detail=f"教务驳回缓答辩申请#{req.id}: {reason}",
+    ))
+    db.commit()
+    return ResponseUtil.success(_deferral_dict(db, req), message="已驳回该缓答辩申请")

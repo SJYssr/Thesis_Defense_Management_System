@@ -50,6 +50,7 @@ PRACTICE_SESSION = "PRACTICE_SESSION"
 TASK_BOOK = "TASK_BOOK"
 GUIDANCE = "GUIDANCE"
 TOPIC_CHANGE = "TOPIC_CHANGE"
+DEFENSE_DEFERRAL = "DEFENSE_DEFERRAL"
 
 STAGE_ENTITIES: tuple[str, ...] = (OPENING, MIDTERM, FINAL, MATERIAL)
 
@@ -63,6 +64,7 @@ _ENTITY_OF_STAGE: dict[str, str] = {
 BUSINESS_TYPES: dict[str, str] = {
     SELECTION: BusinessType.TOPIC_SELECTION.value,
     TOPIC_CHANGE: BusinessType.TOPIC_CHANGE.value,
+    DEFENSE_DEFERRAL: BusinessType.DEFENSE_DEFERRAL.value,
     TASK_BOOK: BusinessType.TASK_BOOK.value,
     GUIDANCE: BusinessType.GUIDANCE_RECORD.value,
     OPENING: BusinessType.OPENING_REPORT.value,
@@ -227,6 +229,12 @@ _RULES = _RULES + (  # noqa: RUF005 - 转移表分段追加, 保留元组拼接�
     Rule(TOPIC_CHANGE, "admin_approve", frozenset({"PENDING_ADMIN"}), "APPROVED", _ADMIN),
     Rule(TOPIC_CHANGE, "admin_reject", frozenset({"PENDING_ADMIN"}), "REJECTED", _ADMIN, require_comment=True),
     Rule(TOPIC_CHANGE, "cancel", frozenset({"PENDING_TEACHER", "PENDING_ADMIN"}), "CANCELLED", _STUDENT),
+    # --- 缓/延期答辩二级审批(G4) ---
+    Rule(DEFENSE_DEFERRAL, "teacher_approve", frozenset({"PENDING_TEACHER"}), "PENDING_ADMIN", _REVIEWER),
+    Rule(DEFENSE_DEFERRAL, "teacher_reject", frozenset({"PENDING_TEACHER"}), "REJECTED", _REVIEWER, require_comment=True),
+    Rule(DEFENSE_DEFERRAL, "admin_approve", frozenset({"PENDING_ADMIN"}), "APPROVED", _ADMIN),
+    Rule(DEFENSE_DEFERRAL, "admin_reject", frozenset({"PENDING_ADMIN"}), "REJECTED", _ADMIN, require_comment=True),
+    Rule(DEFENSE_DEFERRAL, "cancel", frozenset({"PENDING_TEACHER", "PENDING_ADMIN"}), "CANCELLED", _STUDENT),
 )
 
 TRANSITIONS: dict[str, dict[str, frozenset[str]]] = {}

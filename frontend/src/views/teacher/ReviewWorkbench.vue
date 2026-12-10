@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import FileDownload from '@/components/FileDownload.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useReviewDetail } from '@/utils/useReviewDetail'
-import { evaluationApi, reviewApi } from '@/api/defense'
+import { deferralApi, evaluationApi, reviewApi } from '@/api/defense'
 
 const queue = ref<any[]>([])
 const queueState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -16,6 +16,12 @@ const evalScore = ref<number>(85)
 const evalComment = ref('')
 const evalSaving = ref(false)
 const evalPendingCount = computed(() => evalList.value.filter((e) => e.status !== 'SUBMITTED').length)
+const deferralList = ref<any[]>([])
+const deferralLoading = ref(false)
+const deferralPendingCount = computed(() => deferralList.value.filter((d) => d.status === 'PENDING_TEACHER').length)
+const DEFERRAL_TAG: Record<string, string> = {
+  PENDING_TEACHER: 'warning', PENDING_ADMIN: 'primary', APPROVED: 'success', REJECTED: 'danger', CANCELLED: 'info',
+}
 const { visible: detailVisible, detail, open, failed: detailFailed, retry } =
   useReviewDetail(async (id, signal) => (await reviewApi.getReview(id, signal)).data)
 const scores = reactive<Record<string, number>>({})
@@ -156,9 +162,37 @@ async function submitEval(isFinal: boolean) {
   finally { evalSaving.value = false }
 }
 
+async function loadDeferrals() {
+  deferralLoading.value = true
+  try {
+    const res = await deferralApi.teacherList()
+    deferralList.value = res.data || []
+  } catch { /* 已提示 */ }
+  finally { deferralLoading.value = false }
+}
+
+async function approveDeferral(row: any) {
+  const { value } = await ElMessageBox.prompt('指导教师初审意见（可选）', '同意缓答辩申请', {
+    confirmButtonText: '同意并上报教务', cancelButtonText: '取消', inputValue: '情况属实，同意延期答辩',
+  })
+  await deferralApi.teacherApprove(row.id, value || '')
+  ElMessage.success('已初审通过并流转至教务终审')
+  await loadDeferrals()
+}
+
+async function rejectDeferral(row: any) {
+  const { value } = await ElMessageBox.prompt('请填写驳回原因（必填）', '驳回缓答辩申请', {
+    inputPattern: /\S+/, inputErrorMessage: '驳回原因必填', confirmButtonText: '确认驳回', cancelButtonText: '取消',
+  })
+  await deferralApi.teacherReject(row.id, value)
+  ElMessage.success('已驳回该缓答辩申请')
+  await loadDeferrals()
+}
+
 onMounted(() => {
   load()
   loadEvaluations()
+  loadDeferrals()
 })
 </script>
 
@@ -170,10 +204,42 @@ onMounted(() => {
           <div class="tab" :class="{ active: activeTab === 'todo' }" @click="activeTab = 'todo'">我的待评（{{ queueState === 'ready' ? todo.length : '—' }}）</div>
           <div class="tab" :class="{ active: activeTab === 'done' }" @click="activeTab = 'done'">已提交（{{ queueState === 'ready' ? mySubmitted.length : '—' }}）</div>
           <div class="tab" :class="{ active: activeTab === 'eval' }" @click="activeTab = 'eval'">导师 / 交叉评阅（{{ evalPendingCount }} 待评）</div>
+          <div class="tab" :class="{ active: activeTab === 'deferral' }" @click="activeTab = 'deferral'">缓答辩初审（{{ deferralPendingCount }} 待审）</div>
         </div>
       </div>
 
-      <template v-if="activeTab === 'eval'">
+      <template v-if="activeTab === 'deferral'">
+        <div v-loading="deferralLoading">
+          <el-empty v-if="!deferralList.length" description="暂无指导学生的缓答辩申请" />
+          <el-table v-else :data="deferralList" class="mat-table">
+            <el-table-column label="学生" width="130">
+              <template #default="{ row }">
+                <strong>{{ row.student_name }}</strong>
+                <div class="muted">{{ row.student_no }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="topic_title" label="课题" min-width="180" />
+            <el-table-column prop="stage_cn" label="阶段" width="95" />
+            <el-table-column prop="reason" label="申请理由" min-width="220" />
+            <el-table-column label="状态" width="110" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" :type="(DEFERRAL_TAG[row.status] as any) || 'info'">{{ row.status_cn }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="140">
+              <template #default="{ row }">
+                <template v-if="row.status === 'PENDING_TEACHER'">
+                  <el-button size="small" type="success" text @click="approveDeferral(row)">同意</el-button>
+                  <el-button size="small" type="danger" text @click="rejectDeferral(row)">驳回</el-button>
+                </template>
+                <span v-else class="muted">{{ row.teacher_comment || '—' }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </template>
+
+      <template v-else-if="activeTab === 'eval'">
         <div v-loading="evalLoading">
           <el-empty v-if="!evalList.length" description="当前学年暂无导师评阅或交叉评阅任务" />
           <el-table v-else :data="evalList" class="mat-table">

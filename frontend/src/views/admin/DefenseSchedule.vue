@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { defenseApi } from '@/api/defense'
+import { defenseApi, deferralApi } from '@/api/defense'
 import { academicYearApi, userAdminApi } from '@/api/common'
 import { progressApi } from '@/api/business'
 
@@ -137,6 +137,78 @@ const selectedTeacher = ref<number | null>(null)
 const examinerRole = ref('EXAMINER')
 let candidateRequest = 0
 
+const onlyEligible = ref(false)
+const eligibilityVisible = ref(false)
+const eligibilityLoading = ref(false)
+const eligibilityStage = ref('FINAL')
+const eligibilityOnlyReady = ref(false)
+const eligibilityData = ref<any>(null)
+
+const filteredEligibility = computed(() => {
+  const items = eligibilityData.value?.items || []
+  if (!eligibilityOnlyReady.value) return items
+  return items.filter((it: any) => it.all_passed && !it.already_scheduled)
+})
+
+async function openEligibility() {
+  eligibilityVisible.value = true
+  eligibilityStage.value = query.stage || 'FINAL'
+  await loadEligibility()
+}
+
+async function loadEligibility() {
+  eligibilityLoading.value = true
+  try {
+    const res = await defenseApi.eligibilityCheck({
+      academic_year: query.academic_year || activeYear.value || undefined,
+      stage: eligibilityStage.value,
+    })
+    eligibilityData.value = res.data
+  } catch { /* 已提示 */ }
+  finally { eligibilityLoading.value = false }
+}
+
+const deferralVisible = ref(false)
+const deferralLoading = ref(false)
+const deferralRows = ref<any[]>([])
+const pendingDeferralCount = computed(() => deferralRows.value.filter((r) => r.status === 'PENDING_ADMIN').length)
+
+async function loadDeferrals() {
+  deferralLoading.value = true
+  try {
+    const res = await deferralApi.adminList({ academic_year: query.academic_year || activeYear.value || undefined })
+    deferralRows.value = res.data || []
+  } catch { /* 已提示 */ }
+  finally { deferralLoading.value = false }
+}
+
+async function openDeferralDrawer() {
+  deferralVisible.value = true
+  await loadDeferrals()
+}
+
+async function approveDeferral(row: any) {
+  const { value } = await ElMessageBox.prompt('教务审批意见（可选，批准后原席位将自动延期并进入二辩池）', '批准缓答辩', {
+    confirmButtonText: '确认批准', cancelButtonText: '取消', inputValue: '情况属实，同意延期参加二辩',
+  })
+  const res: any = await deferralApi.adminApprove(row.id, value || '')
+  ElMessage.success(res.message || '已批准缓答辩申请')
+  await Promise.all([loadDeferrals(), load(), loadStats()])
+}
+
+async function rejectDeferral(row: any) {
+  const { value } = await ElMessageBox.prompt('请填写驳回原因（必填）', '驳回缓答辩', {
+    inputPattern: /\S+/, inputErrorMessage: '驳回原因必填', confirmButtonText: '确认驳回', cancelButtonText: '取消',
+  })
+  await deferralApi.adminReject(row.id, value)
+  ElMessage.success('已驳回缓答辩申请')
+  await loadDeferrals()
+}
+
+const DEFERRAL_TAG: Record<string, string> = {
+  PENDING_TEACHER: 'info', PENDING_ADMIN: 'warning', APPROVED: 'success', REJECTED: 'danger', CANCELLED: 'info',
+}
+
 async function loadCandidates() {
   const mode = picker.value
   if (!mode || !detail.value) return
@@ -159,6 +231,25 @@ async function loadCandidates() {
         name: row.student_name,
         number: row.student_no,
         reason: row.reason,
+        alreadyAdded: session.assignments.some((a: any) => a.cycle_id === row.cycle_id),
+      }))
+      return
+    }
+    if (mode === 'students' && onlyEligible.value) {
+      const res = await defenseApi.eligibilityCheck({ academic_year: session.academic_year, stage: session.stage })
+      if (request !== candidateRequest) return
+      const kw = keyword.value.trim().toLowerCase()
+      const allItems = (res.data?.items || []).filter((row: any) =>
+        row.all_passed && !row.already_scheduled && (
+          !kw || String(row.student_name || '').toLowerCase().includes(kw) || String(row.student_no || '').toLowerCase().includes(kw)
+        )
+      )
+      candidateTotal.value = allItems.length
+      candidates.value = allItems.map((row: any) => ({
+        id: row.cycle_id,
+        name: row.student_name,
+        number: row.student_no,
+        reason: '资格全绿',
         alreadyAdded: session.assignments.some((a: any) => a.cycle_id === row.cycle_id),
       }))
       return
@@ -279,7 +370,7 @@ onMounted(async () => {
   activeYear.value = data.active_year
   query.academic_year = data.active_year
   createForm.academic_year = data.active_year
-  await Promise.all([load(), loadStats()])
+  await Promise.all([load(), loadStats(), loadDeferrals()])
 })
 </script>
 
@@ -302,7 +393,13 @@ onMounted(async () => {
     <div class="table-card">
       <div class="tab-bar">
         <div class="tabs"><div class="tab active">答辩排期</div></div>
-        <div class="tab-actions"><el-button type="primary" @click="openCreate">+ 新建场次</el-button></div>
+        <div class="tab-actions">
+          <el-button @click="openEligibility">资格审查红绿灯</el-button>
+          <el-badge :value="pendingDeferralCount" :hidden="!pendingDeferralCount">
+            <el-button @click="openDeferralDrawer">缓答辩审批</el-button>
+          </el-badge>
+          <el-button type="primary" @click="openCreate">+ 新建场次</el-button>
+        </div>
       </div>
 
       <div class="filter-row">
@@ -428,6 +525,9 @@ onMounted(async () => {
                   @keyup.enter="searchCandidates" @clear="searchCandidates" />
         <el-button @click="searchCandidates">查询</el-button>
       </div>
+      <div v-if="picker === 'students'" style="margin-top: 8px">
+        <el-checkbox v-model="onlyEligible" @change="searchCandidates">仅显示资格审查全绿且未排期的学生</el-checkbox>
+      </div>
       <div v-loading="candidateLoading" class="person-list">
         <label v-for="person in candidates" :key="person.id || person.number" class="person-option">
           <input v-if="picker === 'students' || picker === 'retake'" v-model="selectedCycles" type="checkbox" :value="person.id"
@@ -439,7 +539,7 @@ onMounted(async () => {
         </label>
         <el-empty v-if="!candidateLoading && !candidates.length" :description="picker === 'retake' ? '当前阶段暂无待二辩/延期候选学生' : '未找到匹配人员'" :image-size="42" />
       </div>
-      <el-pagination v-if="picker !== 'retake' && candidateTotal > candidateSize" v-model:current-page="candidatePage" :page-size="candidateSize"
+      <el-pagination v-if="picker !== 'retake' && !(picker === 'students' && onlyEligible) && candidateTotal > candidateSize" v-model:current-page="candidatePage" :page-size="candidateSize"
                      :total="candidateTotal" layout="prev, pager, next" :pager-count="5" @current-change="loadCandidates" />
       <div v-if="picker === 'examiner' && detail" class="role-select">
         <span>评委角色</span>
@@ -501,6 +601,98 @@ onMounted(async () => {
         <el-button type="primary" @click="create">创建草稿</el-button>
       </template>
     </el-dialog>
+
+    <!-- 答辩资格审查红绿灯抽屉 -->
+    <el-drawer v-model="eligibilityVisible" size="min(960px, 100vw)" :title="`答辩资格审查红绿灯（${query.academic_year || activeYear}）`">
+      <div class="elig-toolbar">
+        <el-select v-model="eligibilityStage" style="width: 130px" @change="loadEligibility">
+          <el-option label="开题答辩" value="OPENING" />
+          <el-option label="中期答辩" value="MIDTERM" />
+          <el-option label="终期答辩" value="FINAL" />
+        </el-select>
+        <el-checkbox v-model="eligibilityOnlyReady">仅看资格全绿且未排期</el-checkbox>
+        <el-button @click="loadEligibility">刷新</el-button>
+        <div v-if="eligibilityData?.summary" class="muted" style="margin-left:auto">
+          共 {{ eligibilityData.summary.total }} 人 · 达标 <b>{{ eligibilityData.summary.passed }}</b> 人 · 未排期达标 <b>{{ eligibilityData.summary.unscheduled_passed }}</b> 人 · 已排期 {{ eligibilityData.summary.already_scheduled }} 人
+        </div>
+      </div>
+      <div v-loading="eligibilityLoading">
+        <el-empty v-if="!filteredEligibility.length" description="暂无符合条件的学生记录" />
+        <el-table v-else :data="filteredEligibility" size="small">
+          <el-table-column label="学生" width="120">
+            <template #default="{ row }">
+              <strong>{{ row.student_name }}</strong>
+              <div class="muted">{{ row.student_no }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="topic_title" label="课题" min-width="150" />
+          <el-table-column label="任务书" width="110" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.checks.task_book_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.task_book_detail }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="指导次数" width="90" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.checks.guidance_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.guidance_detail }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="前置阶段" width="130" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.checks.stage_reports_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.stage_reports_detail }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="查重率" width="120" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.checks.plagiarism_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.plagiarism_detail }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="综合结论" width="105" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.already_scheduled" size="small" type="info">已排期</el-tag>
+              <el-tag v-else-if="row.all_passed" size="small" type="success">具备资格</el-tag>
+              <el-tag v-else size="small" type="danger">未达标</el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </el-drawer>
+
+    <!-- 缓/延期答辩教务终审抽屉 -->
+    <el-drawer v-model="deferralVisible" size="min(860px, 100vw)" title="缓 / 延期答辩申请（教务终审）">
+      <div v-loading="deferralLoading">
+        <el-empty v-if="!deferralRows.length" description="暂无缓答辩申请记录" />
+        <el-table v-else :data="deferralRows" size="small">
+          <el-table-column label="学生" width="115">
+            <template #default="{ row }">
+              <strong>{{ row.student_name }}</strong>
+              <div class="muted">{{ row.student_no }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="stage_cn" label="阶段" width="90" />
+          <el-table-column prop="reason" label="申请理由" min-width="200" />
+          <el-table-column label="导师初审" min-width="130">
+            <template #default="{ row }">
+              <div>{{ row.teacher_name }}</div>
+              <div v-if="row.teacher_comment" class="muted">{{ row.teacher_comment }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="110" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="(DEFERRAL_TAG[row.status] as any) || 'info'">{{ row.status_cn }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="130">
+            <template #default="{ row }">
+              <template v-if="row.status === 'PENDING_ADMIN'">
+                <el-button size="small" type="success" text @click="approveDeferral(row)">批准</el-button>
+                <el-button size="small" type="danger" text @click="rejectDeferral(row)">驳回</el-button>
+              </template>
+              <span v-else class="muted">{{ row.admin_comment || '—' }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -533,6 +725,7 @@ onMounted(async () => {
 .person-option small { color: var(--el-text-color-secondary); }
 .role-select { margin-top: 12px; }
 .drawer-actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 6px; }
+.elig-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 @media (max-width: 900px) { .stat-cards { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 640px) {
   .stat-cards { grid-template-columns: repeat(2, 1fr); }

@@ -36,6 +36,7 @@ from app.models.defense import (  # noqa: F401
     ArchiveFile,
     ArchivePackage,
     DefenseAssignment,
+    DefenseDeferralRequest,
     DefenseExaminer,
     DefenseResult,
     DefenseScheduleChange,

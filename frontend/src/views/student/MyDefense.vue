@@ -1,12 +1,62 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import SectionContent from '@/components/SectionContent.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import { usePageSection } from '@/utils/usePageSection'
-import { ElMessage } from 'element-plus'
-import { defenseApi, reviewApi } from '@/api/defense'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { defenseApi, deferralApi, reviewApi } from '@/api/defense'
 import { downloadBlob } from '@/utils/download'
 import { aiEnabled } from '@/stores/app'
+
+const deferrals = ref<any[]>([])
+const deferralDialog = ref(false)
+const deferralSubmitting = ref(false)
+const deferralForm = reactive({ stage: 'FINAL', assignment_id: null as number | null, reason: '' })
+const DEFERRAL_TAG: Record<string, string> = {
+  PENDING_TEACHER: 'info', PENDING_ADMIN: 'warning', APPROVED: 'success', REJECTED: 'danger', CANCELLED: 'info',
+}
+
+async function loadDeferrals() {
+  try {
+    const res = await deferralApi.studentList()
+    deferrals.value = res.data || []
+  } catch { /* 静默 */ }
+}
+
+function openDeferralDialog(s?: any) {
+  deferralForm.stage = s?.stage || 'FINAL'
+  deferralForm.assignment_id = s?.assignment?.id || null
+  deferralForm.reason = ''
+  deferralDialog.value = true
+}
+
+async function submitDeferral() {
+  if (deferralForm.reason.trim().length < 5) {
+    ElMessage.warning('请填写不少于 5 个字的缓答辩理由')
+    return
+  }
+  deferralSubmitting.value = true
+  try {
+    await deferralApi.studentCreate({
+      stage: deferralForm.stage,
+      assignment_id: deferralForm.assignment_id,
+      reason: deferralForm.reason.trim(),
+    })
+    ElMessage.success('缓答辩申请已提交，等待指导教师初审')
+    deferralDialog.value = false
+    await loadDeferrals()
+  } catch { /* 已提示 */ }
+  finally { deferralSubmitting.value = false }
+}
+
+async function cancelDeferral(row: any) {
+  await ElMessageBox.confirm('确认撤回该缓答辩申请？', '撤回申请', { type: 'warning' })
+  await deferralApi.studentCancel(row.id)
+  ElMessage.success('已撤回申请')
+  await loadDeferrals()
+}
+
+onMounted(loadDeferrals)
 
 async function exportMySheet(s: any) {
   if (!s.result?.id) return
@@ -65,7 +115,10 @@ async function ack(s: any) {
 
 <template>
   <StageStepperBar active-key="DEFENSE" />
-  <header class="student-heading"><h1>我的答辩</h1><p>正式答辩场次、评委名单与发布后的结论</p></header>
+  <header class="student-heading" style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
+    <div><h1>我的答辩</h1><p>正式答辩场次、评委名单与发布后的结论</p></div>
+    <el-button plain type="warning" @click="openDeferralDialog()">申请缓 / 延期答辩</el-button>
+  </header>
 
   <section v-if="aiEnabled" class="page-card ai-tip">
     AI 模拟答辩为<b>练习功能，不计入正式成绩</b>。正式结论以下方场次发布为准。
@@ -151,13 +204,59 @@ async function ack(s: any) {
       </div>
 
       <div class="card-foot" v-if="['PUBLISHED', 'IN_PROGRESS'].includes(s.status) && s.assignment.seat_status === 'SCHEDULED' && !s.assignment.acknowledged_at">
+        <el-button size="small" text type="warning" @click="openDeferralDialog(s)">申请缓答辩</el-button>
         <el-button type="primary" size="small" :disabled="ackingId !== null" :loading="ackingId === s.assignment.id" @click="ack(s)">确认已读</el-button>
       </div>
       <div class="card-foot acknowledged" v-else-if="s.assignment.acknowledged_at">
+        <el-button v-if="s.assignment.seat_status === 'SCHEDULED'" size="small" text type="warning" style="margin-right:10px" @click="openDeferralDialog(s)">申请缓答辩</el-button>
         已于 {{ s.assignment.acknowledged_at.replace('T', ' ').slice(0, 16) }} 确认
       </div>
     </div>
   </SectionContent>
+
+  <section v-if="deferrals.length" class="page-card" style="margin-top: 16px">
+    <h3 style="margin: 0 0 12px; font-size: 15px">我的缓 / 延期答辩申请记录</h3>
+    <el-table :data="deferrals" size="small">
+      <el-table-column prop="stage_cn" label="阶段" width="95" />
+      <el-table-column prop="reason" label="申请理由" min-width="200" />
+      <el-table-column label="审批状态" width="120" align="center">
+        <template #default="{ row }">
+          <el-tag size="small" :type="(DEFERRAL_TAG[row.status] as any) || 'info'">{{ row.status_cn }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="审批意见" min-width="180">
+        <template #default="{ row }">
+          <div v-if="row.teacher_comment">导师：{{ row.teacher_comment }}</div>
+          <div v-if="row.admin_comment">教务：{{ row.admin_comment }}</div>
+          <span v-if="!row.teacher_comment && !row.admin_comment" class="muted">—</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="90">
+        <template #default="{ row }">
+          <el-button v-if="['PENDING_TEACHER', 'PENDING_ADMIN'].includes(row.status)" size="small" text type="danger" @click="cancelDeferral(row)">撤回</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+  </section>
+
+  <el-dialog v-model="deferralDialog" title="申请缓 / 延期答辩" width="min(500px, 94vw)">
+    <el-form label-width="85px">
+      <el-form-item label="答辩阶段">
+        <el-select v-model="deferralForm.stage" style="width: 180px">
+          <el-option label="开题答辩" value="OPENING" />
+          <el-option label="中期答辩" value="MIDTERM" />
+          <el-option label="终期答辩" value="FINAL" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="申请理由">
+        <el-input v-model="deferralForm.reason" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="请如实说明因病、竞赛、实习或实验进度等原因申请延期参加二辩的具体情况（提交后需经指导教师初审、教务终审）" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="deferralDialog = false">取消</el-button>
+      <el-button type="primary" :loading="deferralSubmitting" @click="submitDeferral">提交申请</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
