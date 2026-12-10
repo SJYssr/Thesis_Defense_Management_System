@@ -24,7 +24,7 @@ const detailVisible = ref(false)
 const createForm = reactive({
   academic_year: '', stage: 'MIDTERM', title: '',
   date: '' as any, startTime: '09:00', endTime: '12:00',
-  location: '', online_link: '', capacity: 10,
+  location: '', online_link: '', capacity: 10, is_blind: false,
 })
 
 const STATUS_TYPE: Record<string, string> = {
@@ -57,7 +57,7 @@ async function loadStats() {
 
 function openCreate() {
   Object.assign(createForm, { academic_year: query.academic_year || activeYear.value,
-    stage: 'MIDTERM', title: '', date: '', startTime: '09:00', endTime: '12:00', location: '', online_link: '', capacity: 10 })
+    stage: 'MIDTERM', title: '', date: '', startTime: '09:00', endTime: '12:00', location: '', online_link: '', capacity: 10, is_blind: false })
   createVisible.value = true
 }
 
@@ -68,6 +68,7 @@ async function create() {
     academic_year: createForm.academic_year, stage: createForm.stage, title: createForm.title,
     starts_at: `${date}T${createForm.startTime}:00`, ends_at: `${date}T${createForm.endTime}:00`,
     location: createForm.location, online_link: createForm.online_link, capacity: createForm.capacity,
+    is_blind: createForm.is_blind,
   })
   ElMessage.success('场次草稿已创建')
   createVisible.value = false
@@ -311,6 +312,7 @@ onMounted(async () => {
           <div class="s-main">
             <div class="s-title">
               <el-tag size="small">{{ s.stage_cn }}</el-tag>
+              <el-tag v-if="s.is_blind" size="small" type="warning" effect="dark">匿名盲审</el-tag>
               <b>{{ s.title || '未命名场次' }}</b>
               <el-tag size="small" :type="(STATUS_TYPE[s.status] as any)">{{ s.status_cn }}</el-tag>
             </div>
@@ -337,6 +339,7 @@ onMounted(async () => {
       <template v-if="detail">
         <div class="drawer-meta">
           <el-tag>{{ detail.stage_cn }}</el-tag>
+          <el-tag v-if="detail.is_blind" type="warning" effect="dark">匿名盲审</el-tag>
           <el-tag :type="(STATUS_TYPE[detail.status] as any)">{{ detail.status_cn }}</el-tag>
           <span>{{ detail.starts_at?.replace('T', ' ').slice(0, 16) }} ~ {{ detail.ends_at?.replace('T', ' ').slice(0, 16) }}</span>
           <span>{{ detail.is_online ? '线上' : detail.location }}</span>
@@ -354,6 +357,7 @@ onMounted(async () => {
 
         <div class="block-title">学生（{{ detail.assignments?.length || 0 }}/{{ detail.capacity }}）</div>
         <el-table :data="detail.assignments" size="small">
+          <el-table-column v-if="detail.is_blind" prop="anonymous_code" label="盲审编号" width="132" />
           <el-table-column prop="student_no" label="学号" width="90" />
           <el-table-column prop="student_name" label="姓名" width="80" />
           <el-table-column prop="topic_title" label="课题" min-width="180" />
@@ -462,6 +466,10 @@ onMounted(async () => {
         <el-form-item label="地点"><el-input v-model="createForm.location" placeholder="线下教室; 线上场留空并填链接" /></el-form-item>
         <el-form-item label="线上链接"><el-input v-model="createForm.online_link" placeholder="可选" /></el-form-item>
         <el-form-item label="容量"><el-input-number v-model="createForm.capacity" :min="1" :max="200" /></el-form-item>
+        <el-form-item label="盲审模式">
+          <el-switch v-model="createForm.is_blind" active-text="开启匿名交叉盲审" inactive-text="常规实名答辩" />
+          <div style="font-size:12px;color:#71717a;margin-top:4px;line-height:1.5">开启后系统自动生成盲审编号并强制直属导师回避，评委端全程脱敏学生与导师身份及文件名</div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
