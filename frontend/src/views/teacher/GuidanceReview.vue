@@ -75,6 +75,11 @@
     <!-- 批阅确认弹窗 -->
     <el-dialog v-model="confirmVisible" :title="`批阅 ${confirmTarget?.student_name || ''} · 第 ${confirmTarget?.week_no || ''} 周周报`" width="560px" append-to-body destroy-on-close>
       <div class="quote-box">{{ confirmTarget?.student_summary }}</div>
+      <div v-if="aiEnabled" style="display:flex;justify-content:flex-end;margin-bottom:8px">
+        <el-button size="small" type="primary" plain :loading="aiGenerating" @click="generateFeedback">
+          AI 结合历史周报生成指导意见
+        </el-button>
+      </div>
       <el-input
         v-model="confirmFeedback"
         type="textarea"
@@ -136,7 +141,28 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { guidanceApi } from '@/api/business'
+import { aiEnabled } from '@/stores/app'
+import { streamWorkflowAssist } from '@/utils/aiWorkflow'
 import { usePagedList } from '@/utils/usePagedList'
+
+const aiGenerating = ref(false)
+async function generateFeedback() {
+  if (!confirmTarget.value?.id || aiGenerating.value) return
+  aiGenerating.value = true
+  try {
+    const res = await streamWorkflowAssist('guidance_feedback', { record_id: confirmTarget.value.id }, {
+      onError: (m) => ElMessage.warning(m),
+    })
+    if (res?.feedback) {
+      confirmFeedback.value = res.feedback
+      ElMessage.success('已生成针对性指导意见，可微调后确认批阅')
+    }
+  } catch (e: any) {
+    ElMessage.warning(e?.message || 'AI 生成指导意见暂不可用')
+  } finally {
+    aiGenerating.value = false
+  }
+}
 import { downloadBlob } from '@/utils/download'
 
 const selectedRows = ref<any[]>([])
