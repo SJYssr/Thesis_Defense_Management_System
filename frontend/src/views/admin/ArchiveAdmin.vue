@@ -5,7 +5,7 @@ import { downloadBlob } from '@/utils/download'
 const FILE_ROLE_CN: Record<string, string> = {
   THESIS: '毕业论文', DESIGN: '设计作品', SOURCE_CODE: '源代码', MANUAL: '说明文档', VIDEO: '演示视频', OTHER: '其他附件',
 }
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { archiveApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
@@ -122,6 +122,24 @@ async function exportZip(p: any) {
   finally { zippingId.value = null }
 }
 
+const selectedPackages = ref<any[]>([])
+const selectedPendingArchiveIds = computed(() => selectedPackages.value.filter((p) => p.status === 'PENDING').map((p) => p.id))
+
+async function batchApprove() {
+  if (!selectedPendingArchiveIds.value.length) return
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `确认批量归档选中的 ${selectedPendingArchiveIds.value.length} 个待确认归档包？可填写统一确认意见（可留空）。`,
+      '批量确认归档',
+      { type: 'warning', inputPlaceholder: '统一确认意见(可空)', inputValue: '', inputValidator: () => true },
+    )
+    const res: any = await archiveApi.batchApprove(selectedPendingArchiveIds.value, (value || '').trim() || undefined)
+    ElMessage.success(res?.message || '批量归档完成')
+    selectedPackages.value = []
+    await Promise.all([load(), loadPendingTotal()])
+  } catch { /* 取消或失败 */ }
+}
+
 onMounted(async () => {
   const { data } = await academicYearApi.list()
   years.value = data.years
@@ -140,6 +158,9 @@ onMounted(async () => {
           </el-tag>
         </div>
         <div class="tab-actions">
+          <el-button v-if="selectedPendingArchiveIds.length" type="success" plain @click="batchApprove">
+            批量确认归档（{{ selectedPendingArchiveIds.length }}）
+          </el-button>
           <el-button @click="exportList">导出清单</el-button>
           <el-button type="primary" @click="createVisible = true">新建归档</el-button>
         </div>
@@ -158,7 +179,8 @@ onMounted(async () => {
       </div>
 
       <el-empty v-if="!packages.length && !loading" description="暂无归档成果" />
-      <el-table v-else v-loading="loading" :data="packages" class="mat-table">
+      <el-table v-else v-loading="loading" :data="packages" class="mat-table" @selection-change="(val: any[]) => selectedPackages = val">
+        <el-table-column type="selection" width="42" :selectable="(row: any) => row.status === 'PENDING'" />
         <el-table-column label="学生" width="102">
           <template #default="{ row }"><div><strong>{{ row.student_name }}</strong><div style="font-size:11px;color:#71717a">{{ row.student_no }}</div></div></template>
         </el-table-column>

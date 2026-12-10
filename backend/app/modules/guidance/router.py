@@ -248,6 +248,51 @@ def teacher_create_guidance(
     return ResponseUtil.success(_record_item(db, rec), message="过程指导记录已登记")
 
 
+class BatchGuidanceConfirm(BaseModel):
+    record_ids: list[int] = Field(min_length=1, max_length=100)
+    teacher_feedback: str = Field(min_length=2, max_length=4000)
+
+
+@router.post("/teacher/guidance-records/batch-confirm")
+def teacher_batch_confirm_guidance(
+    body: BatchGuidanceConfirm,
+    user: CurrentUser = Depends(require_teacher_or_admin),
+    db: Session = Depends(get_db),
+):
+    """导师批量批阅确认过程指导周报(逐条经状态机与归属校验)."""
+    feedback = body.teacher_feedback.strip()
+    succeeded: list[int] = []
+    errors: list[dict] = []
+    for rid in dict.fromkeys(body.record_ids):
+        try:
+            rec = db.execute(select(GuidanceRecord).where(GuidanceRecord.id == rid).with_for_update()).scalar_one_or_none()
+            if rec is None:
+                raise ResourceNotFoundException("指导记录不存在")
+            if user.role == "TEACHER" and rec.teacher_id != user.profile_id:
+                raise PermissionDeniedException("无权批阅非本人指导学生的周报")
+            rec.teacher_feedback = feedback
+            sm.transition(db, sm.GUIDANCE, rec, "confirm", user, comment=feedback)
+            student_user_id = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == rec.student_id))
+            if student_user_id:
+                push_notification(
+                    db, user_id=student_user_id, type="REVIEW_RESULT",
+                    title=f"第{rec.week_no}周过程周报已获导师批阅确认",
+                    content=f"导师意见：{feedback[:120]}",
+                    business_type=BusinessType.GUIDANCE_RECORD.value, business_id=rec.id,
+                )
+            succeeded.append(rid)
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"id": rid, "reason": getattr(exc, "message", None) or str(exc)})
+    if succeeded:
+        audit.record(db, user, "GUIDANCE", "BATCH_CONFIRM_GUIDANCE", commit=False,
+                     detail={"record_ids": succeeded[:30], "count": len(succeeded)})
+    db.commit()
+    return ResponseUtil.success(
+        {"succeeded": succeeded, "failed": len(errors), "errors": errors},
+        message=f"批量确认完成：成功 {len(succeeded)} 条，失败 {len(errors)} 条",
+    )
+
+
 @router.post("/teacher/guidance-records/{record_id}/confirm")
 def teacher_confirm_guidance(
     record_id: int,

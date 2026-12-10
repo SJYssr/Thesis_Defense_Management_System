@@ -339,10 +339,11 @@ async function onDelete(row: TopicRow) {
 async function onBatchPublish() {
   const drafts = selected.value.filter(s => s.rawStatus === 'DRAFT')
   if (!drafts.length) { ElMessage.warning('请先勾选待发布题目'); return }
-  await ElMessageBox.confirm(`确定发布 ${drafts.length} 个题目吗？`, '批量发布', { type: 'info' })
-  const results = await Promise.allSettled(drafts.map(s => topicApi.adminPublish(s.id)))
-  const success = results.filter(r => r.status === 'fulfilled').length
-  ElMessage[success === drafts.length ? 'success' : 'warning'](`成功发布 ${success}/${drafts.length} 个题目`)
+  await ElMessageBox.confirm(`确定批量发布选中的 ${drafts.length} 个草稿题目吗？`, '批量发布', { type: 'info' })
+  const res = await topicApi.adminBatchPublish(drafts.map(s => s.id))
+  const ok = res.data?.succeeded?.length ?? 0
+  const fail = res.data?.failed ?? 0
+  ElMessage[fail === 0 ? 'success' : 'warning'](`批量发布完成：成功 ${ok} 条，失败 ${fail} 条`)
   await refresh()
 }
 async function onBatchDelete() {

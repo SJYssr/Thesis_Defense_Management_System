@@ -123,12 +123,12 @@ async function cancelSession(s: any) {
   refreshDetailAndList(s.id)
 }
 
-const picker = ref<'students' | 'examiner' | null>(null)
+const picker = ref<'students' | 'retake' | 'examiner' | null>(null)
 const keyword = ref('')
 const candidatePage = ref(1)
 const candidateSize = 8
 const candidateTotal = ref(0)
-type Candidate = { id: number; name: string; number: string; alreadyAdded: boolean }
+type Candidate = { id: number; name: string; number: string; alreadyAdded: boolean; reason?: string }
 const candidates = ref<Candidate[]>([])
 const candidateLoading = ref(false)
 const savingMembers = ref(false)
@@ -146,6 +146,23 @@ async function loadCandidates() {
   candidateLoading.value = true
   candidates.value = []
   try {
+    if (mode === 'retake') {
+      const res = await defenseApi.retakeCandidates({ academic_year: session.academic_year, stage: session.stage })
+      if (request !== candidateRequest) return
+      const kw = keyword.value.trim().toLowerCase()
+      const allItems = (res.data?.items || []).filter((row: any) =>
+        !kw || String(row.student_name || '').toLowerCase().includes(kw) || String(row.student_no || '').toLowerCase().includes(kw)
+      )
+      candidateTotal.value = allItems.length
+      candidates.value = allItems.map((row: any) => ({
+        id: row.cycle_id,
+        name: row.student_name,
+        number: row.student_no,
+        reason: row.reason,
+        alreadyAdded: session.assignments.some((a: any) => a.cycle_id === row.cycle_id),
+      }))
+      return
+    }
     const res = mode === 'students'
       ? await progressApi.adminList({ ...paging, academic_year: session.academic_year, active_cycles_only: true, student: keyword.value.trim() })
       : await userAdminApi.list('TEACHER', { ...paging, status: 1, keyword: keyword.value.trim() })
@@ -159,7 +176,7 @@ async function loadCandidates() {
   }
 }
 
-function openPicker(mode: 'students' | 'examiner') {
+function openPicker(mode: 'students' | 'retake' | 'examiner') {
   picker.value = mode
   keyword.value = ''
   candidatePage.value = 1
@@ -181,9 +198,9 @@ async function saveMembers() {
   const sessionId = detail.value.id
   savingMembers.value = true
   try {
-    if (mode === 'students' && selectedCycles.value.length) {
+    if ((mode === 'students' || mode === 'retake') && selectedCycles.value.length) {
       await defenseApi.addAssignments(sessionId, selectedCycles.value)
-      ElMessage.success('学生已排入场次')
+      ElMessage.success(mode === 'retake' ? '二辩候选学生已排入场次' : '学生已排入场次')
     } else if (mode === 'examiner' && selectedTeacher.value) {
       await defenseApi.addExaminer(sessionId, { teacher_id: selectedTeacher.value, examiner_role: examinerRole.value })
       ElMessage.success('评委已加入场次')
@@ -359,7 +376,12 @@ onMounted(async () => {
         <el-table :data="detail.assignments" size="small">
           <el-table-column v-if="detail.is_blind" prop="anonymous_code" label="盲审编号" width="132" />
           <el-table-column prop="student_no" label="学号" width="90" />
-          <el-table-column prop="student_name" label="姓名" width="80" />
+          <el-table-column label="姓名" width="112">
+            <template #default="{ row }">
+              {{ row.student_name }}
+              <el-tag v-if="row.is_retake" size="small" type="warning" effect="plain" style="margin-left: 4px">二辩</el-tag>
+            </template>
+          </el-table-column>
           <el-table-column prop="topic_title" label="课题" min-width="180" />
           <el-table-column label="席位" width="90">
             <template #default="{ row }"><el-tag size="small">{{ row.seat_status_cn }}</el-tag></template>
@@ -389,6 +411,7 @@ onMounted(async () => {
           <el-button @click="validate()">校验冲突</el-button>
           <el-button v-if="detail.roster_editable" @click="openPicker('examiner')">添加评委</el-button>
           <el-button v-if="detail.roster_editable" :disabled="detail.assignment_count >= detail.capacity" @click="openPicker('students')">排入学生</el-button>
+          <el-button v-if="detail.roster_editable" plain type="warning" :disabled="detail.assignment_count >= detail.capacity" @click="openPicker('retake')">导入二辩候选</el-button>
           <el-button v-if="detail.status === 'PUBLISHED'" type="warning" @click="openReschedule">改期</el-button>
           <el-button v-if="detail.allowed_actions.includes('publish')" type="primary" @click="publish()">发布场次</el-button>
           <el-button v-if="detail.status === 'PUBLISHED'" type="success" @click="startSession()">开始答辩</el-button>
@@ -398,23 +421,25 @@ onMounted(async () => {
       </template>
     </el-drawer>
 
-    <el-dialog :model-value="!!picker" :title="picker === 'students' ? '排入学生' : '添加评委'"
-               width="min(480px, 94vw)" @close="picker = null">
+    <el-dialog :model-value="!!picker" :title="picker === 'students' ? '排入学生' : picker === 'retake' ? '导入二辩 / 延期候选学生' : '添加评委'"
+               width="min(500px, 94vw)" @close="picker = null">
       <div class="person-search">
-        <el-input v-model="keyword" clearable :placeholder="picker === 'students' ? '输入姓名或学号' : '输入姓名或工号'"
+        <el-input v-model="keyword" clearable :placeholder="picker === 'examiner' ? '输入姓名或工号' : '输入姓名或学号'"
                   @keyup.enter="searchCandidates" @clear="searchCandidates" />
         <el-button @click="searchCandidates">查询</el-button>
       </div>
       <div v-loading="candidateLoading" class="person-list">
         <label v-for="person in candidates" :key="person.id || person.number" class="person-option">
-          <input v-if="picker === 'students'" v-model="selectedCycles" type="checkbox" :value="person.id"
+          <input v-if="picker === 'students' || picker === 'retake'" v-model="selectedCycles" type="checkbox" :value="person.id"
                  :disabled="!person.id || person.alreadyAdded || (!selectedCycles.includes(person.id) && selectedCycles.length >= detail.capacity - detail.assignment_count)" />
           <input v-else v-model="selectedTeacher" type="radio" :value="person.id" :disabled="!person.id || person.alreadyAdded" />
-          <span>{{ person.name }}（{{ person.number }}）</span><small v-if="person.alreadyAdded">已加入</small>
+          <span>{{ person.name }}（{{ person.number }}）</span>
+          <el-tag v-if="person.reason" size="small" type="warning" effect="plain" style="margin-left: 4px">{{ person.reason }}</el-tag>
+          <small v-if="person.alreadyAdded">已加入</small>
         </label>
-        <el-empty v-if="!candidateLoading && !candidates.length" description="未找到匹配人员" :image-size="42" />
+        <el-empty v-if="!candidateLoading && !candidates.length" :description="picker === 'retake' ? '当前阶段暂无待二辩/延期候选学生' : '未找到匹配人员'" :image-size="42" />
       </div>
-      <el-pagination v-if="candidateTotal > candidateSize" v-model:current-page="candidatePage" :page-size="candidateSize"
+      <el-pagination v-if="picker !== 'retake' && candidateTotal > candidateSize" v-model:current-page="candidatePage" :page-size="candidateSize"
                      :total="candidateTotal" layout="prev, pager, next" :pager-count="5" @current-change="loadCandidates" />
       <div v-if="picker === 'examiner' && detail" class="role-select">
         <span>评委角色</span>
@@ -426,8 +451,8 @@ onMounted(async () => {
       <template #footer>
         <el-button @click="picker = null">取消</el-button>
         <el-button type="primary" :loading="savingMembers"
-                   :disabled="picker === 'students' ? !selectedCycles.length : !selectedTeacher"
-                   @click="saveMembers">{{ picker === 'students' ? '确认排入' : '确认添加' }}</el-button>
+                   :disabled="picker === 'examiner' ? !selectedTeacher : !selectedCycles.length"
+                   @click="saveMembers">{{ picker === 'examiner' ? '确认添加' : '确认排入' }}</el-button>
       </template>
     </el-dialog>
 
