@@ -46,9 +46,12 @@ const form = reactive({
   max_upload_size_mb: 50,
   /** max_upload_daily_mb: 默认 200, 整数, 已进后端 sysconfig FIELDS */
   max_upload_daily_mb: 200,
+  /** 流程规范开关(柔性引导/硬门槛) */
+  require_task_book_ack: false,
 })
 
 const INT_KEYS = ['ai_rate_limit_per_minute', 'max_upload_size_mb', 'max_upload_daily_mb']
+const BOOL_KEYS = ['require_task_book_ack']
 
 /** 后端 PUT /admin/system-configs 的 items 上限(pydantic max_length=20), 超出要分批 */
 const MAX_ITEMS_PER_PUT = 20
@@ -399,8 +402,9 @@ async function load(): Promise<void> {
     for (const key of Object.keys(form)) {
       if (!(key in values)) continue
       const raw = values[key]
-      if (INT_KEYS.includes(key)) (form as Record<string, string | number>)[key] = Number(raw) || 0
-      else (form as Record<string, string | number>)[key] = raw ?? ''
+      if (INT_KEYS.includes(key)) (form as Record<string, string | number | boolean>)[key] = Number(raw) || 0
+      else if (BOOL_KEYS.includes(key)) (form as Record<string, string | number | boolean>)[key] = raw === 'true'
+      else (form as Record<string, string | number | boolean>)[key] = raw ?? ''
     }
     legacyBaseline.value = Object.fromEntries(Object.entries(form).map(([key, value]) => [key, String(value)]))
   } catch {
@@ -645,6 +649,16 @@ onMounted(async () => {
             <el-input-number v-model="form.ai_rate_limit_per_minute" :min="1" :max="999" />
             <span class="unit">次 / 分钟 / 用户</span>
             <div class="field-hint">AI 总开关在上方状态带; 关闭后学生端 AI 模拟答辩、知识问答等接口统一停用</div>
+          </el-form-item>
+        </el-form>
+      </section>
+
+      <section class="settings-block">
+        <h3 class="block-title">流程规范开关</h3>
+        <el-form label-width="140px" label-position="left">
+          <el-form-item label="任务书签收门槛">
+            <el-switch v-model="form.require_task_book_ack" active-text="开启硬门槛" inactive-text="柔性引导" />
+            <div class="field-hint">开启后，学生必须先签收导师下发的《毕业设计任务书》才能提交开题报告；默认关闭</div>
           </el-form-item>
         </el-form>
       </section>

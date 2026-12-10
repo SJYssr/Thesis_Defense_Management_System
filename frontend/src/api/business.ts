@@ -39,6 +39,18 @@ export const selectionApi = {
   allocate: (data: { student_id: number; topic_id: number; reason?: string }) => request.post('/admin/selections/allocate', data),
 }
 
+// ---------- 任务书 ----------
+export const taskBookApi = {
+  teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/task-books', { params, signal }),
+  teacherDetail: (cycleId: number) => request.get(`/teacher/task-books/${cycleId}`),
+  save: (cycleId: number, data: Record<string, unknown>) => request.put(`/teacher/task-books/${cycleId}`, data),
+  issue: (cycleId: number) => request.post(`/teacher/task-books/${cycleId}/issue`),
+  revise: (cycleId: number) => request.post(`/teacher/task-books/${cycleId}/revise`),
+  studentMine: () => request.get('/student/task-book'),
+  acknowledge: (note?: string) => request.post('/student/task-book/acknowledge', { note }),
+  exportDocx: (cycleId: number) => request.get(`/task-books/${cycleId}/export-docx`, { responseType: 'blob' }),
+}
+
 // ---------- 阶段报告(开题/中期/终期 通用) ----------
 export interface StageApiConfig {
   studentBase: string

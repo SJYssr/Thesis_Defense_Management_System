@@ -20,6 +20,7 @@ from app.models.business import (
     GraduationTopic,
     MidtermReport,
     OpeningReport,
+    TaskBook,
     TopicSelection,
 )
 from app.models.enums import ProcessStage
@@ -139,7 +140,18 @@ class GraduationWorkflowService:
 
     @classmethod
     def require_can_submit_opening(cls, db: Session, student_id: int) -> TopicSelection:
-        return cls.require_selection_approved(db, student_id)
+        from app.shared import sysconfig
+
+        sel = cls.require_selection_approved(db, student_id)
+        if sysconfig.get_bool(db, "require_task_book_ack", False):
+            tb = db.execute(
+                select(TaskBook).where(TaskBook.cycle_id == sel.cycle_id)
+            ).scalar_one_or_none()
+            if tb is None or tb.status != "ACKNOWLEDGED":
+                raise StageValidationException(
+                    "教务已开启任务书签收门槛，请先等待导师下发任务书并完成签收后再提交开题报告"
+                )
+        return sel
 
     @classmethod
     def require_can_submit_midterm(cls, db: Session, student_id: int) -> None:

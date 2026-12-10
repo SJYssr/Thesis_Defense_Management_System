@@ -64,6 +64,27 @@ class TopicSelection(Base, TimestampMixin):
     )
 
 
+class TaskBook(Base, TimestampMixin):
+    """毕业设计(论文)任务书: 选题确定后由指导教师下发、学生签收确认."""
+    __tablename__ = "task_book"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    cycle_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), unique=True, index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
+    teacher_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("teacher_profile.id"), index=True)
+    topic_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_topic.id"), index=True)
+    main_tasks: Mapped[str | None] = mapped_column(Text, comment="主要任务与内容")
+    basic_requirements: Mapped[str | None] = mapped_column(Text, comment="基本要求与技术指标")
+    schedule_arrangement: Mapped[str | None] = mapped_column(Text, comment="进度安排")
+    reference_materials: Mapped[str | None] = mapped_column(Text, comment="主要参考资料")
+    status: Mapped[str] = mapped_column(String(24), default="DRAFT", index=True, comment="DRAFT/ISSUED/ACKNOWLEDGED")
+    issued_at: Mapped[datetime | None] = mapped_column(DateTime)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime)
+    student_ack_note: Mapped[str | None] = mapped_column(String(500), comment="学生签收备注")
+
+    __table_args__ = (Index("ix_task_book_teacher_status", "teacher_id", "status"),)
+
+
 class OpeningReport(Base, TimestampMixin):
     __tablename__ = "opening_report"
 
