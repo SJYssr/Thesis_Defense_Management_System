@@ -242,8 +242,28 @@
           </div>
         </div>
         <div class="panel-footer">
+          <el-button v-if="aiEnabled" plain type="primary" :loading="aiAuditing" @click="runTopicAudit">AI 选题体检与撞题预警</el-button>
           <el-button @click="formVisible = false">取消</el-button>
           <el-button type="primary" :loading="saving" @click="save">确定</el-button>
+        </div>
+        <div v-if="aiAuditResult || aiAuditing" class="ai-audit-box">
+          <div class="ai-audit-head">
+            <strong>AI 选题体检结果</strong>
+            <el-tag v-if="aiAuditResult" size="small" :type="aiAuditResult.score >= 80 ? 'success' : 'warning'">{{ aiAuditResult.score }} 分</el-tag>
+          </div>
+          <p v-if="aiAuditing && !aiAuditResult" class="ai-audit-stream">{{ aiAuditStream || '正在检索题库并分析可行性...' }}</p>
+          <template v-else-if="aiAuditResult">
+            <p class="ai-audit-verdict">{{ aiAuditResult.verdict }}</p>
+            <div v-if="aiAuditResult.similar_topics?.length" class="sim-list">
+              <span class="sim-label">题库相似预警：</span>
+              <el-tag v-for="s in aiAuditResult.similar_topics" :key="s.topic_id" size="small" :type="s.similarity >= 60 ? 'danger' : 'warning'" effect="plain">
+                {{ s.title }}（相似度 {{ s.similarity }}%）
+              </el-tag>
+            </div>
+            <div class="ai-audit-actions">
+              <el-button size="small" type="primary" plain @click="applyAuditPolish">一键回填润色简介与要求</el-button>
+            </div>
+          </template>
         </div>
     </el-dialog>
 
@@ -271,7 +291,46 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Plus, VideoPlay, Delete, ArrowDown } from '@element-plus/icons-vue'
 import { STAT_ICONS } from '@/components/statIcons'
 import { topicApi } from '@/api/business'
+import { aiEnabled } from '@/stores/app'
+import { streamWorkflowAssist } from '@/utils/aiWorkflow'
 import { usePagedList } from '@/utils/usePagedList'
+
+const aiAuditing = ref(false)
+const aiAuditStream = ref('')
+const aiAuditResult = ref<any>(null)
+
+async function runTopicAudit() {
+  if ((form.title || '').trim().length < 4) {
+    ElMessage.warning('请先填写至少 4 个字的题目名称')
+    return
+  }
+  aiAuditing.value = true
+  aiAuditStream.value = ''
+  aiAuditResult.value = null
+  try {
+    await streamWorkflowAssist('topic_audit', {
+      topic_id: form.id || undefined,
+      title: form.title,
+      description: form.description,
+      requirements: form.requirements,
+    }, {
+      onDelta: (c) => { aiAuditStream.value += c },
+      onResult: (r) => { aiAuditResult.value = r },
+      onError: (m) => ElMessage.warning(m),
+    })
+  } catch (e: any) {
+    ElMessage.warning(e?.message || 'AI 选题体检暂不可用')
+  } finally {
+    aiAuditing.value = false
+  }
+}
+
+function applyAuditPolish() {
+  if (!aiAuditResult.value) return
+  if (aiAuditResult.value.polished_description) form.description = aiAuditResult.value.polished_description.slice(0, 500)
+  if (aiAuditResult.value.polished_requirements) form.requirements = aiAuditResult.value.polished_requirements.slice(0, 500)
+  ElMessage.success('已回填润色后的课题简介与研究要求')
+}
 
 interface TopicItem {
   id: number; title: string; description: string | null; requirements: string | null
@@ -756,4 +815,10 @@ onMounted(() => {
 :deep(.el-dialog__body) { padding-top: 6px; }
 :deep(.el-dialog .panel-body) { max-height: 62vh; overflow-y: auto; }
 :deep(.el-dialog .panel-footer) { padding-top: 12px; }
+.ai-audit-box { margin-top: 12px; padding: 12px 14px; background: #fafaf8; border: 1px solid #e6e6e1; border-radius: 8px; font-size: 12.5px; }
+.ai-audit-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.ai-audit-verdict, .ai-audit-stream { margin: 0 0 8px; color: #27272a; line-height: 1.6; }
+.sim-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.sim-label { color: #71717a; font-size: 12px; }
+.ai-audit-actions { display: flex; justify-content: flex-end; }
 </style>

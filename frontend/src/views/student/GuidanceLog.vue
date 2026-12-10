@@ -85,7 +85,15 @@
             <el-radio value="OFFLINE">线下当面</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="本周进展、已完成内容与待解决难题（至少 5 字）" required>
+        <el-form-item required>
+          <template #label>
+            <div style="display:flex;align-items:center;justify-content:space-between;width:100%">
+              <span>本周进展、已完成内容与待解决难题（至少 5 字）</span>
+              <el-button v-if="aiEnabled" link type="primary" size="small" :loading="polishing" @click="polishSummary">
+                AI 一键整理为规范周报
+              </el-button>
+            </div>
+          </template>
           <el-input v-model="form.student_summary" type="textarea" :rows="5" maxlength="4000" show-word-limit placeholder="请简明汇报本周完成的工作、代码/实验结果以及需要导师解答的问题" />
         </el-form-item>
       </el-form>
@@ -101,7 +109,32 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { guidanceApi } from '@/api/business'
+import { aiEnabled } from '@/stores/app'
+import { streamWorkflowAssist } from '@/utils/aiWorkflow'
 import { downloadBlob } from '@/utils/download'
+
+const polishing = ref(false)
+async function polishSummary() {
+  if (form.student_summary.trim().length < 4) {
+    ElMessage.warning('请先输入至少 4 个字的本周工作要点')
+    return
+  }
+  polishing.value = true
+  try {
+    const res = await streamWorkflowAssist('guidance_polish', {
+      week_no: form.week_no,
+      student_summary: form.student_summary,
+    }, { onError: (m) => ElMessage.warning(m) })
+    if (res?.polished_summary) {
+      form.student_summary = res.polished_summary
+      ElMessage.success('已按三段式规范整理本周周报')
+    }
+  } catch (e: any) {
+    ElMessage.warning(e?.message || 'AI 整理暂不可用')
+  } finally {
+    polishing.value = false
+  }
+}
 
 const loading = ref(false)
 const submitting = ref(false)
