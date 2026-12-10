@@ -60,6 +60,15 @@ export const aiApi = {
     request.post(`/ai/defense/sessions/${id}/report/retry`, undefined, oralRequest(signal)),
   analyseProgress: (studentId: number) => request.post(`/ai/progress/student/${studentId}/analyse`),
   precheck: (data: { stage: string; content?: Record<string, string> }) => request.post('/ai/precheck', data),
+  listConversations: () => request.get('/ai/conversations'),
+  createConversation: (data?: { title?: string; type?: string }) =>
+    request.post('/ai/conversations', data ?? {}),
+  renameConversation: (id: number, title: string) =>
+    request.patch(`/ai/conversations/${id}`, { title }),
+  deleteConversation: (id: number) =>
+    request.delete(`/ai/conversations/${id}`),
+  conversationMessages: (id: number) =>
+    request.get(`/ai/conversations/${id}/messages`),
 }
 
 /** 知识准备和练习选材都需要遍历本人的全部分页。 */

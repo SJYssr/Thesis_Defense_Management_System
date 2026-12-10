@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Loading } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ChatDotRound, Delete, EditPen, Expand, Fold, Loading, Plus } from '@element-plus/icons-vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
 import { authorizedFetch } from '@/api/sse'
 import { aiApi, healthApi } from '@/api/common'
 import { useUserStore } from '@/stores/user'
-import { useAiTasksStore, type ChatMessage } from '@/stores/aiTasks'
+import { useAiTasksStore, type AiConversationSummary, type ChatMessage } from '@/stores/aiTasks'
+import { formatDateTime } from '@/utils/datetime'
 import {
   aiAvailabilityNotice,
   citationLine,
@@ -41,6 +43,11 @@ const pageSubtitle = computed(() => {
 })
 
 const messages = computed(() => aiTasks.chat.messages)
+const conversations = computed(() => aiTasks.chat.conversations)
+const activeConversationId = computed(() => aiTasks.chat.activeConversationId)
+const conversationsLoading = computed(() => aiTasks.chat.conversationsLoading)
+const messagesLoading = computed(() => aiTasks.chat.messagesLoading)
+const historyOpen = ref(typeof window === 'undefined' ? true : window.innerWidth >= 960)
 const input = ref('')
 const sending = computed(() => aiTasks.chat.sending)
 const listRef = ref<HTMLElement>()
@@ -107,9 +114,58 @@ function stopStream() {
   aiTasks.stopChatStream()
 }
 
-function clearMessages() {
+function handleNewChat() {
   if (sending.value) return
-  aiTasks.chat.messages = []
+  aiTasks.startNewConversation()
+}
+
+async function handleSelectConversation(conv: AiConversationSummary) {
+  if (sending.value) {
+    ElMessage.warning('当前回答仍在生成中，请稍后再切换历史会话')
+    return
+  }
+  if (activeConversationId.value === conv.id && messages.value.length > 0) return
+  try {
+    await aiTasks.selectConversation(conv.id)
+    followingLatest = true
+    requestAnimationFrame(followLatest)
+  } catch {
+    ElMessage.error('加载历史会话失败')
+  }
+}
+
+async function handleRenameConversation(conv: AiConversationSummary) {
+  try {
+    const { value } = await ElMessageBox.prompt('请输入新的会话标题', '重命名会话', {
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValue: conv.title,
+      inputPattern: /\S+/,
+      inputErrorMessage: '标题不能为空',
+    })
+    await aiTasks.renameConversation(conv.id, value)
+    ElMessage.success('会话标题已更新')
+  } catch {
+    // 取消或失败
+  }
+}
+
+async function handleDeleteConversation(conv: AiConversationSummary) {
+  if (sending.value && activeConversationId.value === conv.id) {
+    ElMessage.warning('该会话正在生成回复，请先停止后再删除')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确认删除会话「${conv.title}」？删除后该会话的所有历史消息将不可恢复。`, '删除会话', {
+      confirmButtonText: '确认删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+    await aiTasks.deleteConversation(conv.id)
+    ElMessage.success('会话已删除')
+  } catch {
+    // 取消或失败
+  }
 }
 
 async function send() {
@@ -128,8 +184,20 @@ async function send() {
   const reactiveAssistant = aiTasks.chat.messages[aiTasks.chat.messages.length - 1]
 
   const useStudentRoute = isStudent.value
-  const studentBody = JSON.stringify({ query: q, history, agent: agentEnabled.value })
-  const superAgentBody = JSON.stringify({ query: q, history })
+  const convId = aiTasks.chat.activeConversationId ?? undefined
+  const studentBody = JSON.stringify({
+    query: q,
+    history,
+    agent: agentEnabled.value,
+    conversation_id: convId,
+    persist: true,
+  })
+  const superAgentBody = JSON.stringify({
+    query: q,
+    history,
+    conversation_id: convId,
+    persist: true,
+  })
 
   // 交由全局 Pinia Store 托管 SSE 读取与 AbortController，切换路由时不自动取消
   aiTasks.beginChatStream({
@@ -253,6 +321,7 @@ onMounted(async () => {
   const [healthRes, capRes] = await Promise.allSettled([
     healthApi.ai(),
     aiApi.superAgentCapabilities(),
+    aiTasks.loadConversations(),
   ])
   if (healthRes.status === 'fulfilled') {
     aiNotice.value = aiAvailabilityNotice(healthRes.value as unknown as AiHealthSnapshot)
@@ -261,6 +330,15 @@ onMounted(async () => {
   }
   if (capRes.status === 'fulfilled') {
     aiTasks.chat.capabilities = capRes.value?.data ?? null
+  }
+  if (
+    !aiTasks.chat.sending &&
+    aiTasks.chat.messages.length === 0 &&
+    aiTasks.chat.activeConversationId === null &&
+    aiTasks.chat.conversations.length > 0
+  ) {
+    await aiTasks.selectConversation(aiTasks.chat.conversations[0].id).catch(() => {})
+    followLatest()
   }
 })
 
@@ -275,47 +353,99 @@ const suggestions = [
 
 <template>
   <div class="chat-shell">
-    <div class="chat-header">
-      <div class="header-left">
-        <div class="title-row">
-          <h3 class="page-title">{{ pageTitle }}</h3>
+    <aside v-show="historyOpen" class="conv-sidebar" v-loading="conversationsLoading">
+      <div class="conv-sidebar-head">
+        <span class="conv-sidebar-title">历史会话</span>
+        <el-button type="primary" size="small" plain :icon="Plus" :disabled="sending" @click="handleNewChat">
+          新对话
+        </el-button>
+      </div>
+      <div class="conv-list">
+        <div v-if="!conversations.length" class="conv-empty">
+          暂无历史会话，发起提问将自动保存
         </div>
-        <div v-if="capabilities" class="arch-badges">
-          <el-tag size="small" effect="plain" type="info">{{ capabilities.architecture.orchestration }}</el-tag>
-          <el-tag v-if="vectorModeTag" size="small" effect="light" :type="vectorModeTag.type">
-            {{ vectorModeTag.text }}
-          </el-tag>
-          <el-tooltip
-            :content="capabilities.tools.map((t) => toolDisplayLabel(t.name, t.label)).join('、')"
-            placement="bottom"
-          >
-            <el-tag size="small" effect="plain" type="info">
-              已授权只读工具 {{ capabilities.tools.length }} 项
+        <div
+          v-for="conv in conversations"
+          :key="conv.id"
+          class="conv-item"
+          :class="{ active: activeConversationId === conv.id }"
+          @click="handleSelectConversation(conv)"
+        >
+          <div class="conv-item-main">
+            <div class="conv-item-title" :title="conv.title">
+              <el-icon class="conv-icon"><ChatDotRound /></el-icon>
+              <span>{{ conv.title }}</span>
+            </div>
+            <div class="conv-item-meta">
+              <span>{{ conv.message_count }} 条</span>
+              <span>{{ formatDateTime(conv.updated_at || conv.created_at) }}</span>
+            </div>
+          </div>
+          <div class="conv-item-actions" @click.stop>
+            <el-button link size="small" :icon="EditPen" title="重命名" @click="handleRenameConversation(conv)" />
+            <el-button
+              link
+              size="small"
+              type="danger"
+              :icon="Delete"
+              title="删除会话"
+              :disabled="sending && activeConversationId === conv.id"
+              @click="handleDeleteConversation(conv)"
+            />
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="chat-main">
+      <div class="chat-header">
+        <div class="header-left">
+          <el-button
+            link
+            class="sidebar-toggle"
+            :icon="historyOpen ? Fold : Expand"
+            :title="historyOpen ? '收起历史会话' : '展开历史会话'"
+            @click="historyOpen = !historyOpen"
+          />
+          <div class="title-row">
+            <h3 class="page-title">{{ pageTitle }}</h3>
+          </div>
+          <div v-if="capabilities" class="arch-badges">
+            <el-tag size="small" effect="plain" type="info">{{ capabilities.architecture.orchestration }}</el-tag>
+            <el-tag v-if="vectorModeTag" size="small" effect="light" :type="vectorModeTag.type">
+              {{ vectorModeTag.text }}
             </el-tag>
+            <el-tooltip
+              :content="capabilities.tools.map((t) => toolDisplayLabel(t.name, t.label)).join('、')"
+              placement="bottom"
+            >
+              <el-tag size="small" effect="plain" type="info">
+                已授权只读工具 {{ capabilities.tools.length }} 项
+              </el-tag>
+            </el-tooltip>
+          </div>
+        </div>
+        <div class="header-right">
+          <el-button v-if="hasMessages" link size="small" :disabled="sending" @click="handleNewChat">新建对话</el-button>
+          <el-tooltip v-if="isStudent" content="关闭后只做单轮检索作答, 不展示规划与工具调用过程" placement="top">
+            <span class="agent-switch">
+              <el-switch v-model="agentEnabled" size="small" :disabled="sending" />
+              <span class="agent-switch-label">多步检索</span>
+            </span>
           </el-tooltip>
         </div>
       </div>
-      <div class="header-right">
-        <el-button v-if="hasMessages" link size="small" :disabled="sending" @click="clearMessages">清空对话</el-button>
-        <el-tooltip v-if="isStudent" content="关闭后只做单轮检索作答, 不展示规划与工具调用过程" placement="top">
-          <span class="agent-switch">
-            <el-switch v-model="agentEnabled" size="small" :disabled="sending" />
-            <span class="agent-switch-label">多步检索</span>
-          </span>
-        </el-tooltip>
-      </div>
-    </div>
 
-    <el-alert
-      v-if="aiNotice"
-      :type="aiNotice.type"
-      :title="aiNotice.title"
-      :closable="false"
-      show-icon
-      class="ai-notice"
-    />
+      <el-alert
+        v-if="aiNotice"
+        :type="aiNotice.type"
+        :title="aiNotice.title"
+        :closable="false"
+        show-icon
+        class="ai-notice"
+      />
 
-    <div ref="listRef" class="chat-list" @scroll.passive="updateFollowing">
+      <div ref="listRef" class="chat-list" v-loading="messagesLoading" @scroll.passive="updateFollowing">
       <div ref="conversationRef" class="chat-stream">
         <div v-if="!hasMessages" class="welcome-stage">
           <h2>{{ pageTitle }}</h2>
@@ -412,13 +542,14 @@ const suggestions = [
         <el-input
           v-model="input"
           :disabled="sending"
-          placeholder="输入您的问题，按 Enter 发送（切换页面后仍在后台持续生成）"
+          placeholder="输入您的问题，按 Enter 发送（切换页面后仍在后台持续生成并自动保存到历史会话）"
           size="large"
           @keyup.enter="send"
         />
         <el-button v-if="sending" type="danger" plain size="large" @click="stopStream">停止</el-button>
         <el-button type="primary" size="large" :loading="sending" @click="send">发送</el-button>
       </div>
+    </div>
     </div>
   </div>
 </template>
@@ -427,11 +558,136 @@ const suggestions = [
 .chat-shell {
   height: calc(100dvh - 104px);
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   background: #ffffff;
   border: 1px solid #e6e6e1;
   border-radius: 10px;
   overflow: hidden;
+}
+
+.conv-sidebar {
+  width: 260px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fafaf8;
+  border-right: 1px solid #efefe9;
+}
+
+.conv-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 14px;
+  border-bottom: 1px solid #efefe9;
+}
+
+.conv-sidebar-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.conv-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.conv-empty {
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #a1a1aa;
+  line-height: 1.6;
+}
+
+.conv-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.conv-item:hover {
+  background: #f2f2ed;
+}
+
+.conv-item.active {
+  background: #ffffff;
+  border-color: #d7e3de;
+  box-shadow: 0 1px 2px rgba(27, 94, 74, 0.05);
+}
+
+.conv-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.conv-item-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #18181b;
+}
+
+.conv-item-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-icon {
+  flex-shrink: 0;
+  color: #1b5e4a;
+  font-size: 14px;
+}
+
+.conv-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: #a1a1aa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conv-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.conv-item:hover .conv-item-actions,
+.conv-item.active .conv-item-actions {
+  opacity: 1;
+}
+
+.chat-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-toggle {
+  padding: 4px 6px;
+  color: #52525b;
 }
 
 .chat-header {
@@ -767,6 +1023,14 @@ const suggestions = [
 }
 
 @media (max-width: 720px) {
+  .conv-sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: 248px;
+    box-shadow: 4px 0 18px rgba(0, 0, 0, 0.08);
+  }
+  .chat-shell { position: relative; }
   .prompt-grid { grid-template-columns: 1fr; }
   .chat-list { padding: 14px; }
   .composer-wrap { padding: 12px 14px; }
