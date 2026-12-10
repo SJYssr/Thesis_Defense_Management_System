@@ -54,7 +54,23 @@ export const defenseApi = {
   mine: () => request.get('/defense-sessions/mine'),
   retakeCandidates: (params?: { academic_year?: string; stage?: string }) =>
     request.get('/defense-sessions/retake-candidates', { params }),
+  eligibilityCheck: (params?: { academic_year?: string; stage?: string }) =>
+    request.get('/defense-sessions/eligibility-check', { params }),
   acknowledge: (assignmentId: number, revision: number) => request.post(`/defense-assignments/${assignmentId}/acknowledge`, { revision }),
+}
+
+// ---------- 缓/延期答辩二级审批(G4) ----------
+export const deferralApi = {
+  studentList: () => request.get('/student/defense-deferrals'),
+  studentCreate: (data: { stage: string; assignment_id?: number | null; reason: string; attachment_file_id?: number | null }) =>
+    request.post('/student/defense-deferrals', data),
+  studentCancel: (id: number) => request.post(`/student/defense-deferrals/${id}/cancel`),
+  teacherList: (params?: { status?: string }) => request.get('/teacher/defense-deferrals', { params }),
+  teacherApprove: (id: number, comment?: string) => request.post(`/teacher/defense-deferrals/${id}/approve`, { comment }),
+  teacherReject: (id: number, comment: string) => request.post(`/teacher/defense-deferrals/${id}/reject`, { comment }),
+  adminList: (params?: { status?: string; academic_year?: string }) => request.get('/admin/defense-deferrals', { params }),
+  adminApprove: (id: number, comment?: string) => request.post(`/admin/defense-deferrals/${id}/approve`, { comment }),
+  adminReject: (id: number, comment: string) => request.post(`/admin/defense-deferrals/${id}/reject`, { comment }),
 }
 
 // ---------- 评阅与评分(P2) ----------
