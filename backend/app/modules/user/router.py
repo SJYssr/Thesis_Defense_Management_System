@@ -635,3 +635,226 @@ def list_org_teachers(_: CurrentUser = Depends(get_current_user), db: Session = 
         }
         for tp, u in rows
     ])
+
+
+# ---------- 管理员组织架构三级 CRUD (G1) ----------
+
+admin_org_router = APIRouter(prefix="/admin/org", tags=["Org-Admin"])
+
+
+class CollegePayload(BaseModel):
+    name: str = Field(min_length=2, max_length=128)
+    code: str | None = Field(default=None, max_length=32)
+
+
+class MajorPayload(BaseModel):
+    college_id: int
+    name: str = Field(min_length=2, max_length=128)
+    code: str | None = Field(default=None, max_length=32)
+
+
+class ClassPayload(BaseModel):
+    major_id: int
+    name: str = Field(min_length=2, max_length=128)
+    grade: str | None = Field(default=None, max_length=16)
+
+
+@admin_org_router.get("/tree")
+def org_tree(_: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    """返回学院 -> 专业 -> 班级三级树形结构与在读学生/题目计数."""
+    from app.models.business import GraduationTopic
+
+    colleges = db.execute(select(College).order_by(College.id)).scalars().all()
+    majors = db.execute(select(Major).order_by(Major.id)).scalars().all()
+    classes = db.execute(select(ClassInfo).order_by(ClassInfo.id)).scalars().all()
+
+    stu_by_college = dict(db.execute(
+        select(StudentProfile.college_id, func.count(StudentProfile.id))
+        .where(StudentProfile.deleted_at.is_(None), StudentProfile.college_id.is_not(None))
+        .group_by(StudentProfile.college_id)
+    ).all())
+    stu_by_major = dict(db.execute(
+        select(StudentProfile.major_id, func.count(StudentProfile.id))
+        .where(StudentProfile.deleted_at.is_(None), StudentProfile.major_id.is_not(None))
+        .group_by(StudentProfile.major_id)
+    ).all())
+    stu_by_class = dict(db.execute(
+        select(StudentProfile.class_id, func.count(StudentProfile.id))
+        .where(StudentProfile.deleted_at.is_(None), StudentProfile.class_id.is_not(None))
+        .group_by(StudentProfile.class_id)
+    ).all())
+    topics_by_major = dict(db.execute(
+        select(GraduationTopic.major_id, func.count(GraduationTopic.id))
+        .where(GraduationTopic.deleted_at.is_(None), GraduationTopic.major_id.is_not(None))
+        .group_by(GraduationTopic.major_id)
+    ).all())
+
+    classes_by_major: dict[int, list[dict]] = {}
+    for cl in classes:
+        classes_by_major.setdefault(cl.major_id, []).append({
+            "id": cl.id, "major_id": cl.major_id, "name": cl.name, "grade": cl.grade,
+            "student_count": int(stu_by_class.get(cl.id, 0) or 0),
+        })
+
+    majors_by_college: dict[int, list[dict]] = {}
+    for m in majors:
+        majors_by_college.setdefault(m.college_id, []).append({
+            "id": m.id, "college_id": m.college_id, "name": m.name, "code": m.code,
+            "student_count": int(stu_by_major.get(m.id, 0) or 0),
+            "topic_count": int(topics_by_major.get(m.id, 0) or 0),
+            "classes": classes_by_major.get(m.id, []),
+        })
+
+    tree = [
+        {
+            "id": c.id, "name": c.name, "code": c.code,
+            "student_count": int(stu_by_college.get(c.id, 0) or 0),
+            "majors": majors_by_college.get(c.id, []),
+        }
+        for c in colleges
+    ]
+    return ResponseUtil.success(tree)
+
+
+@admin_org_router.post("/colleges")
+def create_college(body: CollegePayload, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    name = body.name.strip()
+    if db.execute(select(College.id).where(College.name == name)).first():
+        raise BusinessException("该学院名称已存在")
+    c = College(name=name, code=(body.code or "").strip() or None)
+    db.add(c)
+    db.flush()
+    audit.record(db, user, "ORG", "CREATE_COLLEGE", commit=False, detail={"id": c.id, "name": name})
+    db.commit()
+    return ResponseUtil.success({"id": c.id, "name": c.name, "code": c.code}, message="学院已创建")
+
+
+@admin_org_router.put("/colleges/{college_id}")
+def update_college(college_id: int, body: CollegePayload, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    c = db.get(College, college_id)
+    if c is None:
+        raise ResourceNotFoundException("学院不存在")
+    name = body.name.strip()
+    if db.execute(select(College.id).where(College.name == name, College.id != college_id)).first():
+        raise BusinessException("该学院名称已被占用")
+    c.name = name
+    c.code = (body.code or "").strip() or None
+    audit.record(db, user, "ORG", "UPDATE_COLLEGE", commit=False, detail={"id": c.id, "name": name})
+    db.commit()
+    return ResponseUtil.success({"id": c.id, "name": c.name, "code": c.code}, message="学院信息已更新")
+
+
+@admin_org_router.delete("/colleges/{college_id}")
+def delete_college(college_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    c = db.get(College, college_id)
+    if c is None:
+        raise ResourceNotFoundException("学院不存在")
+    if db.scalar(select(func.count(Major.id)).where(Major.college_id == college_id)):
+        raise BusinessException("该学院下仍有专业，请先删除或转移其下属专业")
+    if db.scalar(select(func.count(StudentProfile.id)).where(StudentProfile.college_id == college_id, StudentProfile.deleted_at.is_(None))):
+        raise BusinessException("该学院下仍有在读学生，不可删除")
+    name = c.name
+    db.delete(c)
+    audit.record(db, user, "ORG", "DELETE_COLLEGE", commit=False, detail={"id": college_id, "name": name})
+    db.commit()
+    return ResponseUtil.success(message="学院已删除")
+
+
+@admin_org_router.post("/majors")
+def create_major(body: MajorPayload, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    if db.get(College, body.college_id) is None:
+        raise ResourceNotFoundException("所属学院不存在")
+    name = body.name.strip()
+    if db.execute(select(Major.id).where(Major.college_id == body.college_id, Major.name == name)).first():
+        raise BusinessException("该学院下已存在同名专业")
+    m = Major(college_id=body.college_id, name=name, code=(body.code or "").strip() or None)
+    db.add(m)
+    db.flush()
+    audit.record(db, user, "ORG", "CREATE_MAJOR", commit=False, detail={"id": m.id, "college_id": m.college_id, "name": name})
+    db.commit()
+    return ResponseUtil.success({"id": m.id, "college_id": m.college_id, "name": m.name, "code": m.code}, message="专业已创建")
+
+
+@admin_org_router.put("/majors/{major_id}")
+def update_major(major_id: int, body: MajorPayload, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    m = db.get(Major, major_id)
+    if m is None:
+        raise ResourceNotFoundException("专业不存在")
+    if db.get(College, body.college_id) is None:
+        raise ResourceNotFoundException("所属学院不存在")
+    name = body.name.strip()
+    if db.execute(select(Major.id).where(Major.college_id == body.college_id, Major.name == name, Major.id != major_id)).first():
+        raise BusinessException("该学院下已存在同名专业")
+    m.college_id = body.college_id
+    m.name = name
+    m.code = (body.code or "").strip() or None
+    audit.record(db, user, "ORG", "UPDATE_MAJOR", commit=False, detail={"id": m.id, "name": name})
+    db.commit()
+    return ResponseUtil.success({"id": m.id, "college_id": m.college_id, "name": m.name, "code": m.code}, message="专业信息已更新")
+
+
+@admin_org_router.delete("/majors/{major_id}")
+def delete_major(major_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.models.business import GraduationTopic
+
+    m = db.get(Major, major_id)
+    if m is None:
+        raise ResourceNotFoundException("专业不存在")
+    if db.scalar(select(func.count(ClassInfo.id)).where(ClassInfo.major_id == major_id)):
+        raise BusinessException("该专业下仍有班级，请先删除其下属班级")
+    if db.scalar(select(func.count(StudentProfile.id)).where(StudentProfile.major_id == major_id, StudentProfile.deleted_at.is_(None))):
+        raise BusinessException("该专业下仍有在读学生，不可删除")
+    if db.scalar(select(func.count(GraduationTopic.id)).where(GraduationTopic.major_id == major_id, GraduationTopic.deleted_at.is_(None))):
+        raise BusinessException("该专业已关联毕设题目，不可删除")
+    name = m.name
+    db.delete(m)
+    audit.record(db, user, "ORG", "DELETE_MAJOR", commit=False, detail={"id": major_id, "name": name})
+    db.commit()
+    return ResponseUtil.success(message="专业已删除")
+
+
+@admin_org_router.post("/classes")
+def create_class(body: ClassPayload, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    if db.get(Major, body.major_id) is None:
+        raise ResourceNotFoundException("所属专业不存在")
+    name = body.name.strip()
+    if db.execute(select(ClassInfo.id).where(ClassInfo.major_id == body.major_id, ClassInfo.name == name)).first():
+        raise BusinessException("该专业下已存在同名班级")
+    cl = ClassInfo(major_id=body.major_id, name=name, grade=(body.grade or "").strip() or None)
+    db.add(cl)
+    db.flush()
+    audit.record(db, user, "ORG", "CREATE_CLASS", commit=False, detail={"id": cl.id, "major_id": cl.major_id, "name": name})
+    db.commit()
+    return ResponseUtil.success({"id": cl.id, "major_id": cl.major_id, "name": cl.name, "grade": cl.grade}, message="班级已创建")
+
+
+@admin_org_router.put("/classes/{class_id}")
+def update_class(class_id: int, body: ClassPayload, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    cl = db.get(ClassInfo, class_id)
+    if cl is None:
+        raise ResourceNotFoundException("班级不存在")
+    if db.get(Major, body.major_id) is None:
+        raise ResourceNotFoundException("所属专业不存在")
+    name = body.name.strip()
+    if db.execute(select(ClassInfo.id).where(ClassInfo.major_id == body.major_id, ClassInfo.name == name, ClassInfo.id != class_id)).first():
+        raise BusinessException("该专业下已存在同名班级")
+    cl.major_id = body.major_id
+    cl.name = name
+    cl.grade = (body.grade or "").strip() or None
+    audit.record(db, user, "ORG", "UPDATE_CLASS", commit=False, detail={"id": cl.id, "name": name})
+    db.commit()
+    return ResponseUtil.success({"id": cl.id, "major_id": cl.major_id, "name": cl.name, "grade": cl.grade}, message="班级信息已更新")
+
+
+@admin_org_router.delete("/classes/{class_id}")
+def delete_class(class_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    cl = db.get(ClassInfo, class_id)
+    if cl is None:
+        raise ResourceNotFoundException("班级不存在")
+    if db.scalar(select(func.count(StudentProfile.id)).where(StudentProfile.class_id == class_id, StudentProfile.deleted_at.is_(None))):
+        raise BusinessException("该班级下仍有在读学生，不可删除")
+    name = cl.name
+    db.delete(cl)
+    audit.record(db, user, "ORG", "DELETE_CLASS", commit=False, detail={"id": class_id, "name": name})
+    db.commit()
+    return ResponseUtil.success(message="班级已删除")

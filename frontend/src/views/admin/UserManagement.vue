@@ -2,7 +2,7 @@
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { userAdminApi } from '@/api/common'
+import { orgAdminApi, userAdminApi } from '@/api/common'
 import { usePagedList } from '@/utils/usePagedList'
 import { STAT_ICONS } from '@/components/statIcons'
 import { useUserStore } from '@/stores/user'
@@ -70,6 +70,157 @@ const formClasses = computed(() =>
 )
 
 const editing = ref(false)
+const orgDrawerVisible = ref(false)
+const orgTreeLoading = ref(false)
+const orgTreeData = ref<any[]>([])
+const selectedCollegeId = ref<number | null>(null)
+const selectedMajorId = ref<number | null>(null)
+
+const selectedCollege = computed(() => orgTreeData.value.find((c) => c.id === selectedCollegeId.value) || null)
+const selectedMajor = computed(() => (selectedCollege.value?.majors || []).find((m: any) => m.id === selectedMajorId.value) || null)
+
+async function loadOrgTree() {
+  orgTreeLoading.value = true
+  try {
+    const res: any = await orgAdminApi.tree()
+    orgTreeData.value = res.data || []
+    if (!selectedCollege.value && orgTreeData.value.length) {
+      selectedCollegeId.value = orgTreeData.value[0].id
+    }
+    const curCollege = orgTreeData.value.find((c) => c.id === selectedCollegeId.value)
+    if (curCollege) {
+      if (!curCollege.majors?.some((m: any) => m.id === selectedMajorId.value)) {
+        selectedMajorId.value = curCollege.majors?.[0]?.id ?? null
+      }
+    } else {
+      selectedMajorId.value = null
+    }
+  } finally {
+    orgTreeLoading.value = false
+  }
+}
+
+async function openOrgDrawer() {
+  orgDrawerVisible.value = true
+  await loadOrgTree()
+}
+
+async function refreshOrgDropdowns() {
+  orgState.value = 'idle'
+  await loadOrgOptions()
+}
+
+async function addCollege() {
+  try {
+    const { value } = await ElMessageBox.prompt('请输入学院名称', '新增学院', {
+      inputPattern: /\S{2,}/,
+      inputErrorMessage: '至少 2 个字',
+    })
+    await orgAdminApi.createCollege({ name: value.trim() })
+    ElMessage.success('学院已创建')
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
+async function editCollege(c: any) {
+  try {
+    const { value } = await ElMessageBox.prompt('修改学院名称', '编辑学院', {
+      inputValue: c.name,
+      inputPattern: /\S{2,}/,
+      inputErrorMessage: '至少 2 个字',
+    })
+    await orgAdminApi.updateCollege(c.id, { name: value.trim(), code: c.code })
+    ElMessage.success('学院已更新')
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
+async function removeCollege(c: any) {
+  try {
+    await ElMessageBox.confirm(`确认删除学院「${c.name}」？`, '删除学院', { type: 'warning' })
+    await orgAdminApi.deleteCollege(c.id)
+    ElMessage.success('学院已删除')
+    if (selectedCollegeId.value === c.id) selectedCollegeId.value = null
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
+async function addMajor() {
+  if (!selectedCollege.value) { ElMessage.warning('请先选择左侧学院'); return }
+  try {
+    const { value } = await ElMessageBox.prompt(`在「${selectedCollege.value.name}」下新增专业`, '新增专业', {
+      inputPattern: /\S{2,}/,
+      inputErrorMessage: '至少 2 个字',
+    })
+    await orgAdminApi.createMajor({ college_id: selectedCollege.value.id, name: value.trim() })
+    ElMessage.success('专业已创建')
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
+async function editMajor(m: any) {
+  try {
+    const { value } = await ElMessageBox.prompt('修改专业名称', '编辑专业', {
+      inputValue: m.name,
+      inputPattern: /\S{2,}/,
+      inputErrorMessage: '至少 2 个字',
+    })
+    await orgAdminApi.updateMajor(m.id, { college_id: m.college_id, name: value.trim(), code: m.code })
+    ElMessage.success('专业已更新')
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
+async function removeMajor(m: any) {
+  try {
+    await ElMessageBox.confirm(`确认删除专业「${m.name}」？`, '删除专业', { type: 'warning' })
+    await orgAdminApi.deleteMajor(m.id)
+    ElMessage.success('专业已删除')
+    if (selectedMajorId.value === m.id) selectedMajorId.value = null
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
+async function addClass() {
+  if (!selectedMajor.value) { ElMessage.warning('请先选择专业'); return }
+  try {
+    const { value } = await ElMessageBox.prompt(`在「${selectedMajor.value.name}」下新增班级（如 计科2301）`, '新增班级', {
+      inputPattern: /\S{2,}/,
+      inputErrorMessage: '至少 2 个字',
+    })
+    const mGrade = value.match(/(20\d{2})/)
+    await orgAdminApi.createClass({
+      major_id: selectedMajor.value.id,
+      name: value.trim(),
+      grade: mGrade ? mGrade[1] : undefined,
+    })
+    ElMessage.success('班级已创建')
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
+async function editClass(cl: any) {
+  try {
+    const { value } = await ElMessageBox.prompt('修改班级名称', '编辑班级', {
+      inputValue: cl.name,
+      inputPattern: /\S{2,}/,
+      inputErrorMessage: '至少 2 个字',
+    })
+    await orgAdminApi.updateClass(cl.id, { major_id: cl.major_id, name: value.trim(), grade: cl.grade })
+    ElMessage.success('班级已更新')
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
+async function removeClass(cl: any) {
+  try {
+    await ElMessageBox.confirm(`确认删除班级「${cl.name}」？`, '删除班级', { type: 'warning' })
+    await orgAdminApi.deleteClass(cl.id)
+    ElMessage.success('班级已删除')
+    await Promise.all([loadOrgTree(), refreshOrgDropdowns()])
+  } catch { /* 取消或失败 */ }
+}
+
 const importVisible = ref(false)
 const importing = ref(false)
 const importFile = ref<File | null>(null)
@@ -526,6 +677,7 @@ watch(resolveRoleFromRoute, role => {
           <button type="button" class="tab" :class="{ active: activeRole === 'ADMIN' }" @click="switchRole('ADMIN')">管理员信息</button>
         </div>
         <div class="tab-actions">
+          <el-button plain @click="openOrgDrawer">组织架构管理</el-button>
           <el-button v-if="activeRole !== 'ADMIN'" plain @click="openBatchImport">Excel 批量导入</el-button>
           <el-button type="primary" @click="openCreate">新增{{ roleMeta.noun }}</el-button>
         </div>
@@ -796,6 +948,86 @@ watch(resolveRoleFromRoute, role => {
         >确认正式导入（{{ importReport?.valid_count || 0 }} 条）</el-button>
       </template>
     </el-dialog>
+
+    <!-- 组织架构三级管理抽屉 (G1) -->
+    <el-drawer v-model="orgDrawerVisible" title="学院 / 专业 / 班级组织架构管理" size="min(880px, 96vw)" append-to-body>
+      <p style="margin:0 0 12px;font-size:13px;color:#71717a">
+        支持三级联动维护学院、专业与班级；存在下属节点、在读学生或毕设题目关联时系统会自动拦截误删。
+      </p>
+      <div v-loading="orgTreeLoading" class="org-grid">
+        <section class="org-col">
+          <div class="org-col-head">
+            <strong>学院（{{ orgTreeData.length }}）</strong>
+            <el-button size="small" type="primary" plain @click="addCollege">+ 新增</el-button>
+          </div>
+          <div class="org-list">
+            <div
+              v-for="c in orgTreeData"
+              :key="c.id"
+              class="org-item"
+              :class="{ active: selectedCollegeId === c.id }"
+              @click="selectedCollegeId = c.id; selectedMajorId = c.majors?.[0]?.id ?? null"
+            >
+              <div class="org-item-text">
+                <b>{{ c.name }}</b>
+                <small>{{ c.majors?.length || 0 }} 专业 · {{ c.student_count }} 学生</small>
+              </div>
+              <div class="org-item-ops" @click.stop>
+                <el-button link size="small" type="primary" @click="editCollege(c)">编辑</el-button>
+                <el-button link size="small" type="danger" @click="removeCollege(c)">删除</el-button>
+              </div>
+            </div>
+            <el-empty v-if="!orgTreeData.length" description="暂无学院" :image-size="48" />
+          </div>
+        </section>
+
+        <section class="org-col">
+          <div class="org-col-head">
+            <strong>专业（{{ selectedCollege?.majors?.length || 0 }}）</strong>
+            <el-button size="small" type="primary" plain :disabled="!selectedCollege" @click="addMajor">+ 新增</el-button>
+          </div>
+          <div class="org-list">
+            <div
+              v-for="m in selectedCollege?.majors || []"
+              :key="m.id"
+              class="org-item"
+              :class="{ active: selectedMajorId === m.id }"
+              @click="selectedMajorId = m.id"
+            >
+              <div class="org-item-text">
+                <b>{{ m.name }}</b>
+                <small>{{ m.classes?.length || 0 }} 班 · {{ m.student_count }} 生 · {{ m.topic_count }} 题</small>
+              </div>
+              <div class="org-item-ops" @click.stop>
+                <el-button link size="small" type="primary" @click="editMajor(m)">编辑</el-button>
+                <el-button link size="small" type="danger" @click="removeMajor(m)">删除</el-button>
+              </div>
+            </div>
+            <el-empty v-if="!(selectedCollege?.majors?.length)" description="该学院下暂无专业" :image-size="48" />
+          </div>
+        </section>
+
+        <section class="org-col">
+          <div class="org-col-head">
+            <strong>班级（{{ selectedMajor?.classes?.length || 0 }}）</strong>
+            <el-button size="small" type="primary" plain :disabled="!selectedMajor" @click="addClass">+ 新增</el-button>
+          </div>
+          <div class="org-list">
+            <div v-for="cl in selectedMajor?.classes || []" :key="cl.id" class="org-item">
+              <div class="org-item-text">
+                <b>{{ cl.name }}</b>
+                <small>{{ cl.grade ? `${cl.grade}级 · ` : '' }}{{ cl.student_count }} 名学生</small>
+              </div>
+              <div class="org-item-ops">
+                <el-button link size="small" type="primary" @click="editClass(cl)">编辑</el-button>
+                <el-button link size="small" type="danger" @click="removeClass(cl)">删除</el-button>
+              </div>
+            </div>
+            <el-empty v-if="!(selectedMajor?.classes?.length)" description="该专业下暂无班级" :image-size="48" />
+          </div>
+        </section>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -822,7 +1054,18 @@ watch(resolveRoleFromRoute, role => {
 .cell-break { word-break: break-all; }
 .pagination-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 14px; flex-wrap: wrap; }
 .page-total { font-size: 13px; color: #52688d; }
+.org-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; min-height: 460px; }
+.org-col { border: 1px solid #e6e6e1; border-radius: 9px; background: #fafaf8; display: flex; flex-direction: column; overflow: hidden; }
+.org-col-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: #fff; border-bottom: 1px solid #efefe9; font-size: 13.5px; }
+.org-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.org-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px 10px; border-radius: 7px; background: #fff; border: 1px solid #efefe9; cursor: pointer; }
+.org-item.active { border-color: #1b5e4a; background: #f2f8f5; }
+.org-item-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.org-item-text b { font-size: 13px; color: #18181b; word-break: break-word; }
+.org-item-text small { font-size: 11.5px; color: #71717a; }
+.org-item-ops { display: flex; flex-shrink: 0; gap: 2px; }
 @media (max-width: 760px) {
   .stat-cards { grid-template-columns: minmax(0, 1fr); }
+  .org-grid { grid-template-columns: 1fr; }
 }
 </style>
