@@ -2,13 +2,14 @@
 import asyncio
 import json
 import logging
+from datetime import datetime
 from functools import partial
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.ai.defense.oral import oral_question
@@ -32,7 +33,7 @@ from app.core.permissions import (
 from app.core.response import ResponseUtil
 from app.db.redis import RedisKeys, redis_client
 from app.db.session import get_db
-from app.models.ai import AIDefenseSession, AIDefenseTurn, AIDocument
+from app.models.ai import AIConversation, AIDefenseSession, AIDefenseTurn, AIDocument, AIMessage
 from app.models.enums import AIDocumentType
 from app.shared.storage import pathlib_suffix, read_upload
 from app.shared.upload_policy import (
@@ -432,6 +433,236 @@ class ChatRequest(BaseModel):
     history: list[dict] | None = Field(default=None, max_length=20, description='[{"role":"user","content":"..."}]')
     # None = 跟随系统配置 agent_enabled; True/False 显式覆盖(灰度/排障用)
     agent: bool | None = Field(default=None, description="是否使用多步 Agent 问答")
+    conversation_id: int | None = Field(default=None, ge=1, description="持久化会话 ID(可选)")
+    persist: bool = Field(default=False, description="未传 conversation_id 时是否自动创建持久化会话")
+
+
+class ConversationCreateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    type: str = Field(default="QA", max_length=32)
+
+
+class ConversationRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
+def _conv_item(db: Session, conv: AIConversation) -> dict:
+    msg_count = db.scalar(
+        select(func.count(AIMessage.id)).where(AIMessage.conversation_id == conv.id)
+    ) or 0
+    return {
+        "id": conv.id,
+        "title": conv.title or "新对话",
+        "type": conv.type,
+        "message_count": msg_count,
+        "created_at": conv.created_at.isoformat() if conv.created_at else None,
+        "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
+    }
+
+
+def _own_conversation_or_404(db: Session, conv_id: int, user: CurrentUser) -> AIConversation:
+    conv = db.get(AIConversation, conv_id)
+    if conv is None or conv.user_id != user.id:
+        raise ResourceNotFoundException("会话不存在或无权访问")
+    return conv
+
+
+def _safe_json_loads(raw: str | None, fallback):
+    if not raw:
+        return fallback
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _open_or_create_conversation(
+    db: Session, user: CurrentUser, conversation_id: int | None, query: str, conv_type: str = "QA"
+) -> AIConversation:
+    now_ts = datetime.now()
+    if conversation_id is not None:
+        conv = _own_conversation_or_404(db, conversation_id, user)
+        if not conv.title or conv.title == "新对话":
+            conv.title = query.strip()[:28] or "新对话"
+        conv.updated_at = now_ts
+        db.flush()
+        return conv
+    conv = AIConversation(
+        user_id=user.id,
+        student_id=user.profile_id if user.role == "STUDENT" else None,
+        type=conv_type,
+        title=query.strip()[:28] or "新对话",
+    )
+    conv.created_at = now_ts
+    conv.updated_at = now_ts
+    db.add(conv)
+    db.flush()
+    return conv
+
+
+def _persist_stream_events(
+    local_db: Session,
+    user: CurrentUser,
+    query: str,
+    conversation_id: int | None,
+    persist: bool,
+    conv_type: str,
+    events_iter,
+):
+    """流式输出透明持久化包装: 开启持久化时先落 USER 消息并发送 conversation 事件, 结束后落 ASSISTANT 完整消息."""
+    should_persist = bool(persist or conversation_id is not None)
+    conv: AIConversation | None = None
+    if should_persist:
+        try:
+            conv = _open_or_create_conversation(local_db, user, conversation_id, query, conv_type=conv_type)
+            local_db.add(AIMessage(
+                conversation_id=conv.id,
+                role="USER",
+                content=query,
+                created_at=datetime.now(),
+            ))
+            local_db.commit()
+            yield f"event: conversation\ndata: {json.dumps({'id': conv.id, 'title': conv.title}, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001 — 持久化异常不阻断流式回答
+            logger.warning("会话初始化持久化跳过: %s", exc)
+            local_db.rollback()
+            conv = None
+
+    chunks: list[str] = []
+    steps: list[dict] = []
+    sources: list[dict] = []
+    citations: dict | None = None
+    specialist_label: str | None = None
+    degraded = False
+
+    try:
+        for event in events_iter:
+            ename = event.get("event")
+            edata = event.get("data")
+            if ename == "delta":
+                chunks.append(edata if isinstance(edata, str) else str((edata or {}).get("content", "")))
+            elif ename == "step" and isinstance(edata, dict):
+                steps.append(edata)
+            elif ename == "meta" and isinstance(edata, dict):
+                if isinstance(edata.get("sources"), list):
+                    sources = edata["sources"]
+                if edata.get("specialist_label"):
+                    specialist_label = str(edata["specialist_label"])
+            elif ename == "citations" and isinstance(edata, dict):
+                citations = edata
+            elif ename == "done" and isinstance(edata, dict):
+                if edata.get("degraded"):
+                    degraded = True
+                if edata.get("specialist_label") and not specialist_label:
+                    specialist_label = str(edata["specialist_label"])
+            yield f"event: {ename}\ndata: {json.dumps(edata, ensure_ascii=False)}\n\n"
+    finally:
+        if conv is not None and (chunks or steps):
+            try:
+                final_text = "".join(chunks).strip() or "（已中断或未生成正文）"
+                local_db.add(AIMessage(
+                    conversation_id=conv.id,
+                    role="ASSISTANT",
+                    content=final_text,
+                    sources_json=json.dumps(sources, ensure_ascii=False) if sources else None,
+                    steps_json=json.dumps(steps, ensure_ascii=False) if steps else None,
+                    citations_json=json.dumps(citations, ensure_ascii=False) if citations else None,
+                    specialist_label=specialist_label,
+                    degraded=degraded,
+                    created_at=datetime.now(),
+                ))
+                conv_row = local_db.get(AIConversation, conv.id)
+                if conv_row is not None:
+                    conv_row.updated_at = datetime.now()
+                local_db.commit()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("助手消息持久化失败 conv_id=%s: %s", conv.id, exc)
+                local_db.rollback()
+
+
+@router.get("/conversations")
+def list_conversations(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(AIConversation)
+        .where(AIConversation.user_id == user.id)
+        .order_by(AIConversation.updated_at.desc(), AIConversation.id.desc())
+        .limit(50)
+    ).scalars().all()
+    return ResponseUtil.success([_conv_item(db, c) for c in rows])
+
+
+@router.post("/conversations")
+def create_conversation(
+    body: ConversationCreateRequest,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    now_ts = datetime.now()
+    conv = AIConversation(
+        user_id=user.id,
+        student_id=user.profile_id if user.role == "STUDENT" else None,
+        type=body.type or "QA",
+        title=(body.title or "").strip() or "新对话",
+    )
+    conv.created_at = now_ts
+    conv.updated_at = now_ts
+    db.add(conv)
+    db.commit()
+    return ResponseUtil.success(_conv_item(db, conv))
+
+
+@router.patch("/conversations/{conversation_id}")
+def rename_conversation(
+    conversation_id: int,
+    body: ConversationRenameRequest,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    conv = _own_conversation_or_404(db, conversation_id, user)
+    conv.title = body.title.strip()
+    conv.updated_at = datetime.now()
+    db.commit()
+    return ResponseUtil.success(_conv_item(db, conv), message="会话标题已更新")
+
+
+@router.delete("/conversations/{conversation_id}")
+def delete_conversation(
+    conversation_id: int,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    conv = _own_conversation_or_404(db, conversation_id, user)
+    db.execute(delete(AIMessage).where(AIMessage.conversation_id == conv.id))
+    db.delete(conv)
+    db.commit()
+    return ResponseUtil.success(message="会话已删除")
+
+
+@router.get("/conversations/{conversation_id}/messages")
+def get_conversation_messages(
+    conversation_id: int,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    conv = _own_conversation_or_404(db, conversation_id, user)
+    rows = db.execute(
+        select(AIMessage).where(AIMessage.conversation_id == conv.id).order_by(AIMessage.id.asc())
+    ).scalars().all()
+    items = [
+        {
+            "id": m.id,
+            "role": m.role.lower(),
+            "content": m.content,
+            "sources": _safe_json_loads(m.sources_json, []),
+            "steps": _safe_json_loads(m.steps_json, []),
+            "citations": _safe_json_loads(m.citations_json, None),
+            "specialist_label": m.specialist_label,
+            "degraded": bool(getattr(m, "degraded", False)),
+            "created_at": m.created_at.isoformat() if m.created_at else None,
+        }
+        for m in rows
+    ]
+    return ResponseUtil.success({"conversation": _conv_item(db, conv), "messages": items})
 
 
 @router.post("/chat/stream")
@@ -440,10 +671,12 @@ def chat_stream(body: ChatRequest, user: CurrentUser = Depends(require_student),
 
     agent=True(或未显式指定时运维开关 AGENT_ENABLED=settings.agent_enabled 为真)走多步 Agent 路径:
     注意该开关是部署级环境变量, 不在「系统设置」里, 只能在 .env / compose 里改并重启:
-    事件名只在 meta/delta/error/done 之外新增 step/citations, 旧事件语义不变;
+    事件名只在 meta/delta/error/done 之外新增 step/citations/conversation, 旧事件语义不变;
     多步路径内部任何异常都会先发 error 再回退单轮 answer_stream, 前端不会白屏。
     """
     _check_ai_rate(user, db)
+    if body.conversation_id is not None:
+        _own_conversation_or_404(db, body.conversation_id, user)
     use_agent = bool(settings.agent_enabled) if body.agent is None else bool(body.agent)
 
     def event_stream():
@@ -459,8 +692,9 @@ def chat_stream(body: ChatRequest, user: CurrentUser = Depends(require_student),
             else:
                 events = local_rag.answer_stream(
                     body.query, user.profile_id, body.history, user_id=user.id)
-            for event in events:
-                yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
+            yield from _persist_stream_events(
+                local_db, user, body.query, body.conversation_id, body.persist, "QA", events,
+            )
         finally:
             local_db.close()
 
@@ -471,6 +705,8 @@ def chat_stream(body: ChatRequest, user: CurrentUser = Depends(require_student),
 class SuperAgentRequest(BaseModel):
     query: str = Field(min_length=2, max_length=2000)
     history: list[dict] | None = Field(default=None, max_length=20, description='[{"role":"user","content":"..."}]')
+    conversation_id: int | None = Field(default=None, ge=1, description="持久化会话 ID(可选)")
+    persist: bool = Field(default=False, description="未传 conversation_id 时是否自动创建持久化会话")
 
 
 @router.get("/super-agent/capabilities")
@@ -488,6 +724,8 @@ def super_agent_stream(body: SuperAgentRequest, user: CurrentUser = Depends(get_
     from app.ai.agent.super_agent import SuperAgentOrchestrator
 
     _check_ai_rate(user, db)
+    if body.conversation_id is not None:
+        _own_conversation_or_404(db, body.conversation_id, user)
 
     def event_stream():
         from app.db.session import SessionLocal
@@ -495,8 +733,10 @@ def super_agent_stream(body: SuperAgentRequest, user: CurrentUser = Depends(get_
         local_db = SessionLocal()
         try:
             orchestrator = SuperAgentOrchestrator(local_db)
-            for event in orchestrator.stream(body.query, user=user, history=body.history):
-                yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
+            events = orchestrator.stream(body.query, user=user, history=body.history)
+            yield from _persist_stream_events(
+                local_db, user, body.query, body.conversation_id, body.persist, "SUPER_AGENT", events,
+            )
         finally:
             local_db.close()
 

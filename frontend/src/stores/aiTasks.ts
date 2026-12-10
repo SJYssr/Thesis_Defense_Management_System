@@ -2,12 +2,22 @@ import { computed, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { ElNotification } from 'element-plus'
 import { SESSION_EXPIRED_MESSAGE, authorizedFetch } from '@/api/sse'
+import { aiApi } from '@/api/common'
 import type {
   AiChatStep,
   AiCitationSource,
   AiCitationsPayload,
   SuperAgentCapabilities,
 } from '@/types/api'
+
+export interface AiConversationSummary {
+  id: number
+  title: string
+  type: string
+  message_count: number
+  created_at: string | null
+  updated_at: string | null
+}
 
 export interface ChatMessage {
   role: 'user' | 'assistant'
@@ -129,6 +139,10 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
   // ---------- 1. Super-Agent / Agent-RAG 对话 ----------
   const chat = reactive({
     messages: [] as ChatMessage[],
+    conversations: [] as AiConversationSummary[],
+    activeConversationId: null as number | null,
+    conversationsLoading: false,
+    messagesLoading: false,
     sending: false,
     agentEnabled: true,
     capabilities: null as SuperAgentCapabilities | null,
@@ -175,6 +189,10 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     progressAborts.clear()
 
     chat.messages = []
+    chat.conversations = []
+    chat.activeConversationId = null
+    chat.conversationsLoading = false
+    chat.messagesLoading = false
     chat.sending = false
     chat.capabilities = null
     chat.lastQuestion = ''
@@ -195,6 +213,71 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     if (ownerUserId.value !== nextId) {
       clearAll()
       ownerUserId.value = nextId
+    }
+  }
+
+  async function loadConversations() {
+    chat.conversationsLoading = true
+    try {
+      const res: any = await aiApi.listConversations()
+      chat.conversations = Array.isArray(res?.data) ? res.data : []
+    } catch {
+      // 静默忽略, 保持当前列表
+    } finally {
+      chat.conversationsLoading = false
+    }
+  }
+
+  async function selectConversation(id: number) {
+    if (chat.sending) return
+    chat.messagesLoading = true
+    chat.activeConversationId = id
+    try {
+      const res: any = await aiApi.conversationMessages(id)
+      const rawMsgs = Array.isArray(res?.data?.messages) ? res.data.messages : []
+      chat.messages = rawMsgs.map((m: any) => ({
+        role: m.role === 'user' ? 'user' : 'assistant',
+        content: String(m.content || ''),
+        sources: Array.isArray(m.sources) ? m.sources : undefined,
+        streaming: false,
+        specialistLabel: typeof m.specialist_label === 'string' ? m.specialist_label : undefined,
+        steps: Array.isArray(m.steps) ? m.steps : [],
+        citations: m.citations && typeof m.citations === 'object' ? m.citations : null,
+        degraded: Boolean(m.degraded),
+        openSteps: [],
+      }))
+    } finally {
+      chat.messagesLoading = false
+    }
+  }
+
+  function startNewConversation() {
+    if (chat.sending) return
+    chat.activeConversationId = null
+    chat.messages = []
+    chat.lastQuestion = ''
+  }
+
+  async function renameConversation(id: number, title: string) {
+    const clean = title.trim()
+    if (!clean) return
+    const res: any = await aiApi.renameConversation(id, clean)
+    const updated = res?.data
+    const idx = chat.conversations.findIndex((c) => c.id === id)
+    if (idx >= 0 && updated) {
+      chat.conversations[idx] = { ...chat.conversations[idx], ...updated }
+    } else {
+      await loadConversations()
+    }
+  }
+
+  async function deleteConversation(id: number) {
+    if (chat.sending && chat.activeConversationId === id) return
+    await aiApi.deleteConversation(id)
+    chat.conversations = chat.conversations.filter((c) => c.id !== id)
+    if (chat.activeConversationId === id) {
+      chat.activeConversationId = null
+      chat.messages = []
     }
   }
 
@@ -219,6 +302,20 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
       try {
         const resp = await opts.fetchResponse(controller.signal)
         await consumeSseResponse(resp, (ev, data) => {
+          if (ev === 'conversation' && data && typeof data === 'object' && data.id) {
+            const cid = Number(data.id)
+            chat.activeConversationId = cid
+            if (!chat.conversations.some((c) => c.id === cid)) {
+              chat.conversations.unshift({
+                id: cid,
+                title: String(data.title || opts.question.slice(0, 28) || '新对话'),
+                type: 'QA',
+                message_count: 1,
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              })
+            }
+          }
           opts.onEvent(target, ev, data)
         })
         target.streaming = false
@@ -247,6 +344,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
         if (chatAbort === controller) {
           chatAbort = null
           chat.sending = false
+          void loadConversations()
         }
       }
     })()
@@ -392,6 +490,11 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     setCurrentRoute,
     syncOwner,
     clearAll,
+    loadConversations,
+    selectConversation,
+    startNewConversation,
+    renameConversation,
+    deleteConversation,
     beginChatStream,
     stopChatStream,
     startProgressStream,

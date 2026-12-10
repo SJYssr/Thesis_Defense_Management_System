@@ -1,7 +1,7 @@
 """AI/RAG 模型: 知识文档/Chunk元数据/对话/答辩会话/用量."""
 from datetime import datetime
 
-from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, BigIntPK, TimestampMixin
@@ -81,6 +81,10 @@ class AIMessage(Base):
     content: Mapped[str] = mapped_column(Text)
     token_count: Mapped[int] = mapped_column(Integer, default=0)
     sources_json: Mapped[str | None] = mapped_column(Text, comment="引用的 chunk 信息")
+    steps_json: Mapped[str | None] = mapped_column(Text, comment="Agent 思考步骤 JSON")
+    citations_json: Mapped[str | None] = mapped_column(Text, comment="引用核验结果 JSON")
+    specialist_label: Mapped[str | None] = mapped_column(String(64), comment="Super-Agent 专家标签")
+    degraded: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", comment="是否降级作答")
     created_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
