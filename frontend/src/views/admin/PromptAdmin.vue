@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '@/api/request'
+import { formatDateTime } from '@/utils/datetime'
 
 interface PromptRow {
   code: string
@@ -100,7 +101,7 @@ async function openHistory(row: PromptRow) {
 }
 
 function fmtTime(t: string | null) {
-  return t ? t.replace('T', ' ').slice(0, 19) : '-'
+  return formatDateTime(t, '-')
 }
 
 onMounted(load)

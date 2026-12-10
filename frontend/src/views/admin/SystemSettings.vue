@@ -12,6 +12,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { refreshPublicConfig } from '@/stores/app'
 import { sysConfigApi } from '@/api/common'
+import { formatDateTime } from '@/utils/datetime'
 import {
   aiAdminApi,
   aiHealthFixHint,
@@ -536,7 +537,7 @@ onMounted(async () => {
             <div class="provider-meta">
               <span>模型 {{ row.models.length }} 个</span>
               <span>密钥 {{ row.has_key ? (row.key_hint || '已保存') : '未配置' }}</span>
-              <span v-if="row.last_probe_at">最近探测 {{ row.last_probe_at }}</span>
+              <span v-if="row.last_probe_at">最近探测 {{ formatDateTime(row.last_probe_at) }}</span>
             </div>
             <div v-if="row.models.length" class="provider-model-chips">
               <span

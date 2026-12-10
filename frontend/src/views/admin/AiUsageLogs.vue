@@ -2,6 +2,7 @@
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import { onMounted, reactive, ref } from 'vue'
 import request from '@/api/request'
+import { formatDateTime } from '@/utils/datetime'
 
 interface UsageRow {
   id: number
@@ -111,8 +112,8 @@ onMounted(load)
     </div>
 
     <el-table v-loading="loading" :data="rows" class="usage-table" empty-text="暂无符合条件的调用记录">
-      <el-table-column label="时间" width="156">
-        <template #default="{ row }">{{ row.created_at?.replace('T', ' ').slice(0, 19) || '未记录' }}</template>
+      <el-table-column label="时间" width="164">
+        <template #default="{ row }"><span class="latency-cell">{{ formatDateTime(row.created_at, '未记录') }}</span></template>
       </el-table-column>
       <el-table-column label="用户" min-width="136">
         <template #default="{ row }">{{ row.real_name || row.username || `用户 #${row.user_id || '未知'}` }}<small v-if="row.username && row.real_name"> ({{ row.username }})</small></template>
