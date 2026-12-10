@@ -51,6 +51,18 @@ export const taskBookApi = {
   exportDocx: (cycleId: number) => request.get(`/task-books/${cycleId}/export-docx`, { responseType: 'blob' }),
 }
 
+// ---------- 过程指导记录 / 周报 ----------
+export const guidanceApi = {
+  studentMine: () => request.get('/student/guidance-records'),
+  studentCreate: (data: Record<string, unknown>) => request.post('/student/guidance-records', data),
+  teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/guidance-records', { params, signal }),
+  teacherStudents: () => request.get('/teacher/guidance-records/students'),
+  teacherCreate: (data: Record<string, unknown>) => request.post('/teacher/guidance-records', data),
+  teacherConfirm: (id: number, teacher_feedback: string) =>
+    request.post(`/teacher/guidance-records/${id}/confirm`, { teacher_feedback }),
+  adminStats: (params: Record<string, unknown>) => request.get('/admin/guidance-records/stats', { params }),
+}
+
 // ---------- 阶段报告(开题/中期/终期 通用) ----------
 export interface StageApiConfig {
   studentBase: string

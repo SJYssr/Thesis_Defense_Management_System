@@ -134,6 +134,7 @@ const menus = computed<MenuNode[]>(() => {
     return withoutAiEntries([
       { title: '导师工作台', icon: 'home', path: '/teacher/home', section: '工作台' },
       { title: '学生全流程进度', icon: 'userbox', path: '/teacher/students' },
+      { title: '过程指导记录', icon: 'doc', path: '/teacher/guidance' },
       { title: '指导任务', icon: 'doc', path: '/teacher/tasks' },
       { title: '1. 我的题目', icon: 'doc', path: '/teacher/topics', section: '阶段审核' },
       { title: '2. 选题审核', icon: 'userbox', path: '/teacher/selections' },
@@ -152,6 +153,7 @@ const menus = computed<MenuNode[]>(() => {
   return withoutAiEntries([
     { title: '工作台首页', icon: 'home', path: '/student/home', section: '我的毕业设计' },
     { title: '全流程进度', icon: 'chart', path: '/student/progress' },
+    { title: '过程指导周报', icon: 'doc', path: '/student/guidance' },
     { title: '我的任务', icon: 'doc', path: '/student/my-tasks' },
     { title: '1. 题目中心', icon: 'doc', path: '/student/topics', section: '毕业主线 (1→7)' },
     { title: '我的选题', icon: 'doc', path: '/student/selection' },

@@ -48,9 +48,10 @@ const form = reactive({
   max_upload_daily_mb: 200,
   /** 流程规范开关(柔性引导/硬门槛) */
   require_task_book_ack: false,
+  min_guidance_records: 0,
 })
 
-const INT_KEYS = ['ai_rate_limit_per_minute', 'max_upload_size_mb', 'max_upload_daily_mb']
+const INT_KEYS = ['ai_rate_limit_per_minute', 'max_upload_size_mb', 'max_upload_daily_mb', 'min_guidance_records']
 const BOOL_KEYS = ['require_task_book_ack']
 
 /** 后端 PUT /admin/system-configs 的 items 上限(pydantic max_length=20), 超出要分批 */
@@ -659,6 +660,11 @@ onMounted(async () => {
           <el-form-item label="任务书签收门槛">
             <el-switch v-model="form.require_task_book_ack" active-text="开启硬门槛" inactive-text="柔性引导" />
             <div class="field-hint">开启后，学生必须先签收导师下发的《毕业设计任务书》才能提交开题报告；默认关闭</div>
+          </el-form-item>
+          <el-form-item label="最低指导次数">
+            <el-input-number v-model="form.min_guidance_records" :min="0" :max="30" />
+            <span class="unit">次（0 表示不限制）</span>
+            <div class="field-hint">设为大于 0 时，学生提交终期答辩材料前需至少完成对应次数的导师已确认指导记录</div>
           </el-form-item>
         </el-form>
       </section>

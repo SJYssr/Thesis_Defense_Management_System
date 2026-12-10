@@ -48,6 +48,7 @@ ANNOUNCEMENT = "ANNOUNCEMENT"
 STAGE_TASK = "STAGE_TASK"
 PRACTICE_SESSION = "PRACTICE_SESSION"
 TASK_BOOK = "TASK_BOOK"
+GUIDANCE = "GUIDANCE"
 
 STAGE_ENTITIES: tuple[str, ...] = (OPENING, MIDTERM, FINAL, MATERIAL)
 
@@ -61,6 +62,7 @@ _ENTITY_OF_STAGE: dict[str, str] = {
 BUSINESS_TYPES: dict[str, str] = {
     SELECTION: BusinessType.TOPIC_SELECTION.value,
     TASK_BOOK: BusinessType.TASK_BOOK.value,
+    GUIDANCE: BusinessType.GUIDANCE_RECORD.value,
     OPENING: BusinessType.OPENING_REPORT.value,
     MIDTERM: BusinessType.MIDTERM_REPORT.value,
     FINAL: BusinessType.FINAL_DEFENSE.value,
@@ -214,6 +216,8 @@ _RULES = _RULES + (  # noqa: RUF005 - 转移表分段追加, 保留元组拼接�
     Rule(TASK_BOOK, "issue", frozenset({"DRAFT"}), "ISSUED", _REVIEWER),
     Rule(TASK_BOOK, "revise", frozenset({"ISSUED"}), "DRAFT", _REVIEWER),
     Rule(TASK_BOOK, "acknowledge", frozenset({"ISSUED"}), "ACKNOWLEDGED", _STUDENT),
+    # --- 过程指导记录 / 周报 ---
+    Rule(GUIDANCE, "confirm", frozenset({"PENDING_FEEDBACK"}), "CONFIRMED", _REVIEWER),
 )
 
 TRANSITIONS: dict[str, dict[str, frozenset[str]]] = {}
@@ -409,6 +413,8 @@ def _apply_effects(db: Session, rule: Rule, obj: Any, actor: Any,
         obj.issued_at = None
     if rule.action == "acknowledge" and hasattr(obj, "acknowledged_at"):
         obj.acknowledged_at = ts
+    if rule.action == "confirm" and hasattr(obj, "confirmed_at"):
+        obj.confirmed_at = ts
     if rule.action == "withdraw":
         if hasattr(obj, "withdrawn_at"):
             obj.withdrawn_at = ts

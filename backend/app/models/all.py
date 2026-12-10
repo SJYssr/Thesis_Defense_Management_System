@@ -21,6 +21,7 @@ from app.models.business import (  # noqa: F401
     GraduationProcess,
     GraduationSchedule,
     GraduationTopic,
+    GuidanceRecord,
     MidtermReport,
     MidtermReportVersion,
     OpeningReport,
