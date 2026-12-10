@@ -58,6 +58,10 @@
             <div class="toolbar-left">
               <el-button class="pass-btn" @click="onBatch(true)"><el-icon><Select /></el-icon>&nbsp;批量通过</el-button>
               <el-button class="reject-btn" @click="onBatch(false)"><el-icon><CloseBold /></el-icon>&nbsp;批量驳回</el-button>
+              <el-button plain type="warning" @click="openChangeDrawer">
+                换题 / 改题审批
+                <el-tag v-if="pendingChangeCount > 0" size="small" type="danger" effect="dark" style="margin-left: 6px">{{ pendingChangeCount }}</el-tag>
+              </el-button>
             </div>
           </div>
 
@@ -153,6 +157,40 @@
           </div>
         </template>
     </el-dialog>
+
+    <!-- 换题 / 改题二级审批抽屉 (G2) -->
+    <el-drawer v-model="changeDrawerVisible" :title="isAdmin ? '换题 / 改题教务终审' : '换题 / 改题导师初审'" size="min(860px, 95vw)" append-to-body>
+      <el-table v-loading="changeLoading" :data="changeRows" size="small" empty-text="暂无换题或改题申请">
+        <el-table-column label="学生" width="110">
+          <template #default="{ row }"><div><b>{{ row.student_name }}</b><div style="font-size:11px;color:#71717a">{{ row.student_no }}</div></div></template>
+        </el-table-column>
+        <el-table-column prop="change_type_cn" label="类型" width="84" align="center" />
+        <el-table-column prop="old_topic_title" label="原题目" min-width="150" />
+        <el-table-column label="拟变更题目" min-width="160">
+          <template #default="{ row }">
+            <div>{{ row.new_topic_title }}</div>
+            <div v-if="row.change_type === 'TOPIC_SWITCH'" style="font-size:11px;color:#71717a">目标导师：{{ row.new_teacher_name || '—' }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="reason" label="理由" min-width="150" />
+        <el-table-column label="状态" width="110" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'APPROVED' ? 'success' : row.status === 'REJECTED' ? 'danger' : row.status === 'CANCELLED' ? 'info' : 'warning'">
+              {{ row.status_cn }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="120" align="center">
+          <template #default="{ row }">
+            <template v-if="row.status === (isAdmin ? 'PENDING_ADMIN' : 'PENDING_TEACHER')">
+              <el-button link type="success" size="small" @click="approveChange(row)">同意</el-button>
+              <el-button link type="danger" size="small" @click="rejectChange(row)">驳回</el-button>
+            </template>
+            <span v-else style="color:#a1a1aa;font-size:12px">{{ row.admin_comment || row.teacher_comment || '—' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-drawer>
   </div>
 </template>
 
@@ -163,7 +201,55 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Select, CloseBold } from '@element-plus/icons-vue'
 import { useReviewList } from '@/utils/reviewList'
-import { selectionApi } from '@/api/business'
+import { selectionApi, topicChangeApi } from '@/api/business'
+
+const changeDrawerVisible = ref(false)
+const changeRows = ref<any[]>([])
+const changeLoading = ref(false)
+const pendingChangeCount = computed(() =>
+  changeRows.value.filter((r) => r.status === (isAdmin.value ? 'PENDING_ADMIN' : 'PENDING_TEACHER')).length,
+)
+
+async function loadChanges() {
+  changeLoading.value = true
+  try {
+    const res = isAdmin.value ? await topicChangeApi.adminList({ page: 1, page_size: 50 }) : await topicChangeApi.teacherList({ page: 1, page_size: 50 })
+    changeRows.value = res.data?.items || []
+  } catch { /* 忽略 */ }
+  finally { changeLoading.value = false }
+}
+
+function openChangeDrawer() {
+  changeDrawerVisible.value = true
+  void loadChanges()
+}
+
+async function approveChange(row: any) {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      isAdmin.value ? '教务终审通过后将立即生效并同步课题与阶段材料，可填写审批意见：' : '导师初审同意后将流转至教务处终审，可填写初审意见：',
+      isAdmin.value ? '教务终审通过' : '导师初审同意',
+      { inputValue: '同意变更', inputValidator: () => true },
+    )
+    if (isAdmin.value) await topicChangeApi.adminApprove(row.id, (value || '').trim() || undefined)
+    else await topicChangeApi.teacherApprove(row.id, (value || '').trim() || undefined)
+    ElMessage.success(isAdmin.value ? '终审已通过，变更已生效' : '初审已同意，已提交教务终审')
+    await Promise.all([loadChanges(), refresh()])
+  } catch { /* 取消 */ }
+}
+
+async function rejectChange(row: any) {
+  try {
+    const { value } = await ElMessageBox.prompt('请输入驳回原因（必填）', '驳回换题/改题申请', {
+      inputPattern: /\S+/,
+      inputErrorMessage: '驳回原因不能为空',
+    })
+    if (isAdmin.value) await topicChangeApi.adminReject(row.id, value.trim())
+    else await topicChangeApi.teacherReject(row.id, value.trim())
+    ElMessage.success('已驳回该变更申请')
+    await loadChanges()
+  } catch { /* 取消 */ }
+}
 
 const route = useRoute()
 const isAdmin = computed(() => route.meta.reviewer === 'admin')
@@ -278,7 +364,7 @@ async function onBatch(approve: boolean) {
   await refresh()
 }
 
-onMounted(refresh)
+onMounted(() => { void refresh(); void loadChanges() })
 </script>
 
 <style scoped>

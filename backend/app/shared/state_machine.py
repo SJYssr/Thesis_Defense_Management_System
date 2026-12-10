@@ -49,6 +49,7 @@ STAGE_TASK = "STAGE_TASK"
 PRACTICE_SESSION = "PRACTICE_SESSION"
 TASK_BOOK = "TASK_BOOK"
 GUIDANCE = "GUIDANCE"
+TOPIC_CHANGE = "TOPIC_CHANGE"
 
 STAGE_ENTITIES: tuple[str, ...] = (OPENING, MIDTERM, FINAL, MATERIAL)
 
@@ -61,6 +62,7 @@ _ENTITY_OF_STAGE: dict[str, str] = {
 
 BUSINESS_TYPES: dict[str, str] = {
     SELECTION: BusinessType.TOPIC_SELECTION.value,
+    TOPIC_CHANGE: BusinessType.TOPIC_CHANGE.value,
     TASK_BOOK: BusinessType.TASK_BOOK.value,
     GUIDANCE: BusinessType.GUIDANCE_RECORD.value,
     OPENING: BusinessType.OPENING_REPORT.value,
@@ -147,6 +149,7 @@ _RULES: tuple[Rule, ...] = (
     # --- 题目(教师侧出题 + 学生自拟审核, 决策权在指导教师/管理员) ---
     Rule(TOPIC, "publish", frozenset({"DRAFT"}), "PUBLISHED", _REVIEWER),
     Rule(TOPIC, "close", frozenset({"PUBLISHED"}), "CLOSED", _REVIEWER),
+    Rule(TOPIC, "reopen", frozenset({"CLOSED"}), "PUBLISHED", _ADMIN),
     Rule(TOPIC, "propose_approve", frozenset({"PROPOSED"}), "PUBLISHED", _REVIEWER),
     Rule(TOPIC, "propose_reject", frozenset({"PROPOSED"}), "PROPOSAL_REJECTED", _REVIEWER, require_comment=True),
     # --- 选题 ---
@@ -218,6 +221,12 @@ _RULES = _RULES + (  # noqa: RUF005 - 转移表分段追加, 保留元组拼接�
     Rule(TASK_BOOK, "acknowledge", frozenset({"ISSUED"}), "ACKNOWLEDGED", _STUDENT),
     # --- 过程指导记录 / 周报 ---
     Rule(GUIDANCE, "confirm", frozenset({"PENDING_FEEDBACK"}), "CONFIRMED", _REVIEWER),
+    # --- 中途换题/改题二级审批(G2) ---
+    Rule(TOPIC_CHANGE, "teacher_approve", frozenset({"PENDING_TEACHER"}), "PENDING_ADMIN", _REVIEWER),
+    Rule(TOPIC_CHANGE, "teacher_reject", frozenset({"PENDING_TEACHER"}), "REJECTED", _REVIEWER, require_comment=True),
+    Rule(TOPIC_CHANGE, "admin_approve", frozenset({"PENDING_ADMIN"}), "APPROVED", _ADMIN),
+    Rule(TOPIC_CHANGE, "admin_reject", frozenset({"PENDING_ADMIN"}), "REJECTED", _ADMIN, require_comment=True),
+    Rule(TOPIC_CHANGE, "cancel", frozenset({"PENDING_TEACHER", "PENDING_ADMIN"}), "CANCELLED", _STUDENT),
 )
 
 TRANSITIONS: dict[str, dict[str, frozenset[str]]] = {}

@@ -109,6 +109,30 @@ class GuidanceRecord(Base, TimestampMixin):
     )
 
 
+class TopicChangeRequest(Base, TimestampMixin):
+    """中途换题/改题二级审批单: 学生申请 -> 指导教师初审 -> 教务终审生效(G2)."""
+
+    __tablename__ = "topic_change_request"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    cycle_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    teacher_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    old_topic_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_topic.id"))
+    change_type: Mapped[str] = mapped_column(String(24), comment="TITLE_ADJUST/TOPIC_SWITCH")
+    new_topic_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("graduation_topic.id"))
+    new_title: Mapped[str | None] = mapped_column(String(255))
+    new_description: Mapped[str | None] = mapped_column(Text)
+    new_requirements: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING_TEACHER", index=True)
+    teacher_comment: Mapped[str | None] = mapped_column(String(500))
+    teacher_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    admin_comment: Mapped[str | None] = mapped_column(String(500))
+    admin_reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    admin_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class OpeningReport(Base, TimestampMixin):
     __tablename__ = "opening_report"
 

@@ -40,6 +40,19 @@ export const selectionApi = {
   allocate: (data: { student_id: number; topic_id: number; reason?: string }) => request.post('/admin/selections/allocate', data),
 }
 
+// ---------- 中途改题 / 换题二级审批 (G2) ----------
+export const topicChangeApi = {
+  studentList: () => request.get('/student/topic-changes'),
+  studentCreate: (data: Record<string, unknown>) => request.post('/student/topic-changes', data),
+  studentCancel: (id: number) => request.post(`/student/topic-changes/${id}/cancel`),
+  teacherList: (params?: Record<string, unknown>) => request.get('/teacher/topic-changes', { params }),
+  teacherApprove: (id: number, comment?: string) => request.post(`/teacher/topic-changes/${id}/approve`, { comment }),
+  teacherReject: (id: number, comment: string) => request.post(`/teacher/topic-changes/${id}/reject`, { comment }),
+  adminList: (params?: Record<string, unknown>) => request.get('/admin/topic-changes', { params }),
+  adminApprove: (id: number, comment?: string) => request.post(`/admin/topic-changes/${id}/approve`, { comment }),
+  adminReject: (id: number, comment: string) => request.post(`/admin/topic-changes/${id}/reject`, { comment }),
+}
+
 // ---------- 任务书 ----------
 export const taskBookApi = {
   teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/task-books', { params, signal }),
