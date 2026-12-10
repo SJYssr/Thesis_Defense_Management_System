@@ -49,6 +49,35 @@ export const STEP_KIND_META: Record<string, { label: string; type: TagType }> = 
   forced: { label: '强制收束', type: 'warning' },
 }
 
+export const TOOL_LABELS_CN: Record<string, string> = {
+  search_knowledge: '个人材料知识检索',
+  search_regulations: '学校答辩规范检索',
+  get_my_progress: '个人毕设进度查询',
+  get_my_topic: '个人选题信息查询',
+  get_my_stage_status: '个人阶段材料状态查询',
+  get_rubric: '学院评分细则查询',
+  get_my_tasks: '个人阶段任务查询',
+  get_my_defense: '个人正式答辩查询',
+  get_my_archive: '个人成果归档查询',
+  get_my_practice_summary: '模拟答辩演练摘要查询',
+  get_announcements: '系统公告查询',
+  get_guided_students_overview: '指导学生学情总览',
+  get_teacher_pending_reviews: '教师待审核事项统计',
+  get_student_brief: '指定学生学情查询',
+  get_teacher_defense_sessions: '评委答辩场次查询',
+  get_cohort_overview: '全校毕设进度总览',
+  get_overdue_risk_students: '滞后与高风险学生名单',
+  get_defense_archive_overview: '答辩排期与归档统计',
+  get_vector_index_health: '知识库向量索引健康检查',
+}
+
+export function toolDisplayLabel(name?: string | null, label?: string | null): string {
+  const explicit = String(label ?? '').trim()
+  if (explicit) return explicit
+  const key = String(name ?? '').trim()
+  return TOOL_LABELS_CN[key] ?? key
+}
+
 export function stepKindMeta(kind?: string | null): { label: string; type: TagType } {
   const key = String(kind ?? '').trim()
   return STEP_KIND_META[key] ?? { label: key || '步骤', type: 'info' }

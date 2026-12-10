@@ -986,7 +986,12 @@ class AgentToolbox:
         return tool
 
     def describe(self) -> list[dict]:
-        return [{"name": t.name, "description": t.description} for t in self._tools.values()]
+        from app.ai.agent.localization import tool_label_cn
+
+        return [
+            {"name": t.name, "label": tool_label_cn(t.name), "description": t.description}
+            for t in self._tools.values()
+        ]
 
     def tools_prompt(self) -> str:
         return "\n".join(tool.render() for tool in self._tools.values())

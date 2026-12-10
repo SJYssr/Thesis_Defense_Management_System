@@ -19,6 +19,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
+from app.ai.agent.localization import sanitize_answer_text
 from app.ai.agent.loop import AgentRunner
 from app.ai.agent.tools import AgentContext, toolbox_for_role
 from app.ai.agent.trace import agent_trace
@@ -134,6 +135,7 @@ class RouteDecision:
     recommended_tools: list[str]
     reason: str
     specialist_note: str
+    answer_note: str = ""
 
 
 def _contains_any(text: str, keywords: tuple[str, ...]) -> bool:
@@ -227,6 +229,12 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
         f"优先考虑工具: {', '.join(tools)}（如已有充分证据可直接回答，不要重复无意义调用）。\n"
         f"角色要求: {role_scope}"
     )
+    answer_note = (
+        f"当前激活专家: {spec['label']}（协同专家: {collab_labels}）。\n"
+        f"角色要求: {role_scope}\n"
+        "表达要求: 面向用户使用自然、专业的全中文回复，可用加粗和表格突出重点；"
+        "严禁提及任何内部工具名（英文函数名或下划线名称）及英文状态/阶段/风险枚举代码。"
+    )
     return RouteDecision(
         primary=primary,
         primary_label=spec["label"],
@@ -234,6 +242,7 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
         recommended_tools=tools,
         reason=reason,
         specialist_note=specialist_note,
+        answer_note=answer_note,
     )
 
 
@@ -385,6 +394,7 @@ class SuperAgentOrchestrator:
                 llm=llm,
                 stream_deltas=not citation_check,
                 specialist_note=route.specialist_note,
+                answer_note=route.answer_note,
             )
             for event in runner.run(query, history):
                 name = event["event"]
@@ -420,6 +430,7 @@ class SuperAgentOrchestrator:
                         degraded = True
 
             if not emitted_delta:
+                text = sanitize_answer_text(text)
                 for piece in rag._chunks(text):
                     emitted_delta = True
                     yield {"event": "delta", "data": piece}

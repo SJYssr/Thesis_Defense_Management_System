@@ -12,6 +12,7 @@ import {
   citationLine,
   stepKindMeta,
   stepText,
+  toolDisplayLabel,
   truncate,
   type AiNotice,
 } from '@/utils/aiService'
@@ -89,13 +90,11 @@ function stepTitle(m: Message): string {
   return `已完成 ${count} 步${suffix}`
 }
 
-/** 一步的副标题: 工具名 + 耗时; 没有工具名就只给耗时 */
+/** 一步的副标题: 耗时 */
 function stepMetaText(step: AiChatStep): string {
-  const parts: string[] = []
-  if (step.tool) parts.push(step.tool)
   const ms = Number(step.elapsed_ms)
-  if (Number.isFinite(ms) && ms >= 0) parts.push(`${ms} ms`)
-  return parts.join(' · ')
+  if (Number.isFinite(ms) && ms >= 0) return `${ms} ms`
+  return ''
 }
 
 /** observe/route 步额外展示观察结果或路由依据前 200 字 */
@@ -177,6 +176,7 @@ function handleEvent(msg: Message, eventType: string, data: any) {
         kind: String(data.kind ?? ''),
         thought: typeof data.thought === 'string' ? data.thought : '',
         tool: typeof data.tool === 'string' ? data.tool : null,
+        tool_label: typeof data.tool_label === 'string' ? data.tool_label : null,
         args: data.args ?? null,
         observation: typeof data.observation === 'string' ? data.observation : null,
         elapsed_ms: Number(data.elapsed_ms ?? 0),
@@ -286,7 +286,7 @@ const suggestions = [
             {{ vectorModeTag.text }}
           </el-tag>
           <el-tooltip
-            :content="capabilities.tools.map((t) => t.name).join('、')"
+            :content="capabilities.tools.map((t) => toolDisplayLabel(t.name, t.label)).join('、')"
             placement="bottom"
           >
             <el-tag size="small" effect="plain" type="info">
@@ -355,7 +355,7 @@ const suggestions = [
                       <el-tag :type="stepKindMeta(step.kind).type" size="small" effect="light">
                         {{ stepKindMeta(step.kind).label }}
                       </el-tag>
-                      <span v-if="step.tool" class="step-tool">{{ step.tool }}</span>
+                      <span v-if="step.tool" class="step-tool">{{ toolDisplayLabel(step.tool, step.tool_label) }}</span>
                       <span class="step-thought">{{ stepText(step) }}</span>
                       <span class="step-meta">{{ stepMetaText(step) }}</span>
                       <div v-if="observationOf(step)" class="step-observation">{{ observationOf(step) }}</div>

@@ -452,6 +452,88 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
         self.assertEqual([r["role"] for r in recent[-3:]], ["ADMIN", "TEACHER", "STUDENT"])
         self.assertTrue(all(r.get("specialist") for r in recent[-3:]))
 
+    def test_chinese_localization_hides_internal_tool_names_and_enums_in_answers(self):
+        from app.ai.agent.localization import render_observation_cn, sanitize_answer_text
+
+        # 1) 工具返回渲染给作答模型时必须是纯中文键名与中文枚举, 不暴露英文工具名或状态码
+        ctx = AgentContext(role="ADMIN", user_id=1)
+        box = toolbox_for_role("ADMIN")
+        cohort_rendered = render_observation_cn(
+            "get_cohort_overview", box.execute("get_cohort_overview", self.db, ctx, {})
+        )
+        self.assertIn("全校毕设进度总览", cohort_rendered)
+        for forbidden in ("get_cohort_overview", "COMPLETED", "MIDTERM", "OPENING", "HIGH", "WARNING", "NORMAL"):
+            self.assertNotIn(forbidden, cohort_rendered)
+
+        risk_rendered = render_observation_cn(
+            "get_overdue_risk_students", box.execute("get_overdue_risk_students", self.db, ctx, {"limit": 5})
+        )
+        self.assertIn("滞后与高风险学生名单", risk_rendered)
+        self.assertIn("严重滞后", risk_rendered)
+        for forbidden in ("get_overdue_risk_students", "HIGH", "WARNING", "OPENING", "MIDTERM"):
+            self.assertNotIn(forbidden, risk_rendered)
+
+        # 2) 兜底净化清理误透出的英文工具名与枚举码, 同时保留加粗格式与技术专有名词
+        noisy = (
+            "根据教务统计结果（get_cohort_overview）与风险名单结果（get_overdue_risk_students）：\n"
+            "- **COMPLETED（已完成）**：1 人\n"
+            "- **MIDTERM（中期）**：2 人\n"
+            "- **OPENING（开题）**：1 人\n"
+            "- 活跃风险中 **HIGH 等级**：1 人，**NORMAL 等级**：2 人\n"
+            "- 请核查是否存在 **WARNING 等级** 的滞后学生。\n"
+            "- 技术栈 PostgreSQL 与 RediSearch 正常。"
+        )
+        cleaned = sanitize_answer_text(noisy)
+        for forbidden in (
+            "get_cohort_overview", "get_overdue_risk_students",
+            "COMPLETED", "MIDTERM", "OPENING", "HIGH", "WARNING", "NORMAL",
+        ):
+            self.assertNotIn(forbidden, cleaned)
+        self.assertIn("**已完成**", cleaned)
+        self.assertIn("**中期阶段**", cleaned)
+        self.assertIn("**开题阶段**", cleaned)
+        self.assertIn("**严重滞后等级**", cleaned)
+        self.assertIn("**正常等级**", cleaned)
+        self.assertIn("**进度滞后等级**", cleaned)
+        self.assertIn("PostgreSQL", cleaned)
+        self.assertIn("RediSearch", cleaned)
+
+        # 3) 端到端 Super-Agent 流式回复: 传给作答模型的 system/user 不含英文工具名或英文风险码,
+        #    即便模型尝试输出英文工具名/枚举也会在流式输出前被净化
+        noisy_llm = ScriptedLLM(
+            decisions=[
+                _tool_decision("get_cohort_overview"),
+                _tool_decision("get_overdue_risk_students", limit=5),
+                _answer_decision(),
+            ],
+            answers=(
+                "教务统计（get_cohort_overview）：**COMPLETED（已完成）** 1 人，活跃风险 **HIGH 等级** 1 人，是否存在 **WARNING 等级** 滞后学生。",
+            ),
+        )
+        admin_user = CurrentUser(id=1, username="admin1", real_name="教务管理员", role="ADMIN", profile_id=None)
+        orch = SuperAgentOrchestrator(self.db)
+        with mock.patch.object(LLMFactory, "get", return_value=noisy_llm), \
+                mock.patch.object(vector_store, "index_stats",
+                                  return_value={"mode": "redis", "ready": True, "num_docs": 12}):
+            events = list(orch.stream("汇总全校毕设进度与高风险学生", user=admin_user))
+
+        stream_calls = [(sys_p, usr_p) for kind, sys_p, usr_p in noisy_llm.systems if kind == "stream"]
+        self.assertEqual(len(stream_calls), 1)
+        ans_sys, ans_usr = stream_calls[0]
+        self.assertNotIn("get_cohort_overview", ans_sys)
+        self.assertNotIn("get_overdue_risk_students", ans_sys)
+        self.assertNotIn("get_cohort_overview", ans_usr)
+        self.assertNotIn("get_overdue_risk_students", ans_usr)
+        self.assertIn("全校毕设进度总览", ans_usr)
+        self.assertIn("滞后与高风险学生名单", ans_usr)
+
+        final_text = "".join(e["data"] for e in events if e["event"] == "delta")
+        for forbidden in ("get_cohort_overview", "COMPLETED", "HIGH", "WARNING"):
+            self.assertNotIn(forbidden, final_text)
+        self.assertIn("**已完成**", final_text)
+        self.assertIn("严重滞后", final_text)
+        self.assertIn("进度滞后", final_text)
+
 
 if __name__ == "__main__":
     unittest.main()
