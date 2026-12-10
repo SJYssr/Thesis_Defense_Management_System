@@ -35,6 +35,7 @@ TOOL_LABELS_CN: dict[str, str] = {
     "get_overdue_risk_students": "滞后与高风险学生名单",
     "get_defense_archive_overview": "答辩排期与归档统计",
     "get_vector_index_health": "知识库向量索引健康检查",
+    "get_guidance_records": "过程指导与周报记录查询",
 }
 
 
@@ -101,6 +102,11 @@ STATUS_CN: dict[str, str] = {
     "FAILED": "失败",
     "INDEXED": "已索引",
     "INDEXING": "索引中",
+    "PENDING_FEEDBACK": "待导师批阅",
+    "CONFIRMED": "导师已确认",
+    "ONLINE": "线上指导",
+    "OFFLINE": "线下当面",
+    "WRITTEN": "书面/周报",
 }
 
 # 所有可能作为 dict 键或值出现的枚举汇总(分场景优先查专用表)

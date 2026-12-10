@@ -8,7 +8,7 @@
 """
 from collections.abc import Callable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import StageValidationException
@@ -18,6 +18,7 @@ from app.models.business import (
     GraduationMaterial,
     GraduationProcess,
     GraduationTopic,
+    GuidanceRecord,
     MidtermReport,
     OpeningReport,
     TaskBook,
@@ -172,6 +173,20 @@ class GraduationWorkflowService:
         ).scalar_one_or_none() if cycle else None
         if midterm is None or midterm.status != "APPROVED":
             raise StageValidationException("中期报告尚未通过,无法提交终期答辩材料")
+        from app.shared import sysconfig
+
+        min_records = sysconfig.get_int(db, "min_guidance_records", 0)
+        if min_records > 0 and cycle is not None:
+            confirmed = db.scalar(
+                select(func.count(GuidanceRecord.id)).where(
+                    GuidanceRecord.cycle_id == cycle.id,
+                    GuidanceRecord.status == "CONFIRMED",
+                )
+            ) or 0
+            if confirmed < min_records:
+                raise StageValidationException(
+                    f"教务要求终期提交前至少完成 {min_records} 次导师已确认的过程指导记录，当前已完成 {confirmed} 次"
+                )
 
     @classmethod
     def require_can_submit_material(cls, db: Session, student_id: int) -> None:

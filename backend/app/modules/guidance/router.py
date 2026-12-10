@@ -1,0 +1,327 @@
+"""Guidance 模块: 过程指导记录 / 周报打卡、导师批阅确认及教务统计."""
+from __future__ import annotations
+
+from datetime import date
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
+from app.core.permissions import (
+    CurrentUser,
+    require_admin,
+    require_student,
+    require_teacher_or_admin,
+)
+from app.core.response import ResponseUtil
+from app.db.session import get_db
+from app.models.business import GraduationCycle, GraduationTopic, GuidanceRecord
+from app.models.enums import BusinessType
+from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.shared import audit, sysconfig
+from app.shared import state_machine as sm
+from app.shared.cycle import get_active_cycle
+from app.shared.events import push_notification
+from app.shared.query import paginate
+
+router = APIRouter(tags=["Guidance"])
+
+MODE_CN = {"ONLINE": "线上指导", "OFFLINE": "线下当面", "WRITTEN": "书面/周报"}
+STATUS_CN = {"PENDING_FEEDBACK": "待导师批阅", "CONFIRMED": "导师已确认"}
+
+
+class StudentGuidanceCreate(BaseModel):
+    week_no: int = Field(default=1, ge=1, le=52)
+    guidance_date: date
+    mode: str = Field(default="WRITTEN", pattern="^(ONLINE|OFFLINE|WRITTEN)$")
+    student_summary: str = Field(min_length=5, max_length=4000)
+
+
+class TeacherGuidanceCreate(BaseModel):
+    cycle_id: int
+    week_no: int = Field(default=1, ge=1, le=52)
+    guidance_date: date
+    mode: str = Field(default="OFFLINE", pattern="^(ONLINE|OFFLINE|WRITTEN)$")
+    student_summary: str | None = Field(default=None, max_length=4000)
+    teacher_feedback: str = Field(min_length=2, max_length=4000)
+
+
+class TeacherGuidanceConfirm(BaseModel):
+    teacher_feedback: str = Field(min_length=2, max_length=4000)
+
+
+def _record_item(db: Session, rec: GuidanceRecord) -> dict:
+    sp = db.get(StudentProfile, rec.student_id)
+    stu_user = db.get(SysUser, sp.user_id) if sp else None
+    tp = db.get(TeacherProfile, rec.teacher_id)
+    tea_user = db.get(SysUser, tp.user_id) if tp else None
+    cycle = db.get(GraduationCycle, rec.cycle_id)
+    topic_title = db.scalar(select(GraduationTopic.title).where(GraduationTopic.id == cycle.topic_id)) if cycle and cycle.topic_id else None
+    return {
+        "id": rec.id,
+        "cycle_id": rec.cycle_id,
+        "student_id": rec.student_id,
+        "student_name": stu_user.real_name if stu_user else None,
+        "student_no": sp.student_no if sp else None,
+        "teacher_id": rec.teacher_id,
+        "teacher_name": tea_user.real_name if tea_user else None,
+        "topic_title": topic_title,
+        "week_no": rec.week_no,
+        "guidance_date": rec.guidance_date.isoformat() if rec.guidance_date else None,
+        "mode": rec.mode,
+        "mode_cn": MODE_CN.get(rec.mode, rec.mode),
+        "student_summary": rec.student_summary,
+        "teacher_feedback": rec.teacher_feedback,
+        "status": rec.status,
+        "status_cn": STATUS_CN.get(rec.status, rec.status),
+        "confirmed_at": rec.confirmed_at.isoformat() if rec.confirmed_at else None,
+        "created_at": rec.created_at.isoformat() if rec.created_at else None,
+    }
+
+
+# ---------- 学生 ----------
+
+@router.get("/student/guidance-records")
+def student_list_guidance(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+    cycle = get_active_cycle(db, user.profile_id)
+    min_required = sysconfig.get_int(db, "min_guidance_records", 0)
+    if cycle is None or cycle.topic_id is None:
+        return ResponseUtil.success({
+            "has_topic": False,
+            "min_required": min_required,
+            "confirmed_count": 0,
+            "pending_count": 0,
+            "items": [],
+        })
+    rows = db.execute(
+        select(GuidanceRecord)
+        .where(GuidanceRecord.cycle_id == cycle.id)
+        .order_by(GuidanceRecord.guidance_date.desc(), GuidanceRecord.id.desc())
+    ).scalars().all()
+    confirmed = sum(1 for r in rows if r.status == "CONFIRMED")
+    pending = sum(1 for r in rows if r.status == "PENDING_FEEDBACK")
+    return ResponseUtil.success({
+        "has_topic": True,
+        "cycle_id": cycle.id,
+        "min_required": min_required,
+        "confirmed_count": confirmed,
+        "pending_count": pending,
+        "items": [_record_item(db, r) for r in rows],
+    })
+
+
+@router.post("/student/guidance-records")
+def student_create_guidance(
+    body: StudentGuidanceCreate,
+    user: CurrentUser = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    cycle = get_active_cycle(db, user.profile_id)
+    if cycle is None or cycle.topic_id is None or cycle.teacher_id is None:
+        raise BusinessException("尚未完成选题，无法提交过程指导周报")
+    rec = GuidanceRecord(
+        cycle_id=cycle.id,
+        student_id=cycle.student_id,
+        teacher_id=cycle.teacher_id,
+        week_no=body.week_no,
+        guidance_date=body.guidance_date,
+        mode=body.mode,
+        student_summary=body.student_summary.strip(),
+        status="PENDING_FEEDBACK",
+    )
+    db.add(rec)
+    db.flush()
+    teacher_user_id = db.scalar(select(TeacherProfile.user_id).where(TeacherProfile.id == cycle.teacher_id))
+    if teacher_user_id:
+        push_notification(
+            db, user_id=teacher_user_id, type="REVIEW_RESULT",
+            title=f"新过程周报待批阅: {user.real_name}（第{body.week_no}周）",
+            content=f"学生 {user.real_name} 提交了第 {body.week_no} 周毕业设计进展周报，请及时批阅确认。",
+            business_type=BusinessType.GUIDANCE_RECORD.value, business_id=rec.id,
+        )
+    audit.record(db, user, "GUIDANCE", "SUBMIT_GUIDANCE", commit=False,
+                 detail={"guidance_id": rec.id, "week_no": body.week_no})
+    db.commit()
+    return ResponseUtil.success(_record_item(db, rec), message="过程周报已提交，请等待导师批阅")
+
+
+# ---------- 导师 / 管理员 ----------
+
+@router.get("/teacher/guidance-records")
+def teacher_list_guidance(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    status: str | None = None,
+    keyword: str | None = None,
+    user: CurrentUser = Depends(require_teacher_or_admin),
+    db: Session = Depends(get_db),
+):
+    conds = []
+    if user.role == "TEACHER":
+        conds.append(GuidanceRecord.teacher_id == user.profile_id)
+    if status:
+        conds.append(GuidanceRecord.status == status)
+    stmt = (
+        select(GuidanceRecord)
+        .outerjoin(StudentProfile, StudentProfile.id == GuidanceRecord.student_id)
+        .outerjoin(SysUser, SysUser.id == StudentProfile.user_id)
+        .order_by(GuidanceRecord.status.desc(), GuidanceRecord.guidance_date.desc(), GuidanceRecord.id.desc())
+    )
+    rows, total = paginate(
+        db, stmt, page=page, size=page_size, filters=conds,
+        keyword=keyword, keyword_fields=(SysUser.real_name, StudentProfile.student_no, GuidanceRecord.student_summary),
+    )
+    return ResponseUtil.page([_record_item(db, r) for r in rows], total, page, page_size)
+
+
+@router.get("/teacher/guidance-records/students")
+def teacher_guided_students_for_guidance(
+    user: CurrentUser = Depends(require_teacher_or_admin),
+    db: Session = Depends(get_db),
+):
+    """返回导师名下可登记指导记录的已选题学生列表."""
+    conds = [GraduationCycle.topic_id.is_not(None), GraduationCycle.status == "ACTIVE"]
+    if user.role == "TEACHER":
+        conds.append(GraduationCycle.teacher_id == user.profile_id)
+    rows = db.execute(
+        select(GraduationCycle, StudentProfile, SysUser, GraduationTopic)
+        .join(StudentProfile, StudentProfile.id == GraduationCycle.student_id)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .join(GraduationTopic, GraduationTopic.id == GraduationCycle.topic_id)
+        .where(*conds)
+        .order_by(GraduationCycle.id.desc())
+    ).all()
+    return ResponseUtil.success([
+        {
+            "cycle_id": c.id,
+            "student_id": sp.id,
+            "student_name": u.real_name,
+            "student_no": sp.student_no,
+            "topic_title": t.title,
+        }
+        for c, sp, u, t in rows
+    ])
+
+
+@router.post("/teacher/guidance-records")
+def teacher_create_guidance(
+    body: TeacherGuidanceCreate,
+    user: CurrentUser = Depends(require_teacher_or_admin),
+    db: Session = Depends(get_db),
+):
+    """导师主动登记一次过程指导记录(直接确认生效)."""
+    cycle = db.get(GraduationCycle, body.cycle_id)
+    if cycle is None or cycle.topic_id is None:
+        raise ResourceNotFoundException("该学生尚未完成选题")
+    if user.role == "TEACHER" and cycle.teacher_id != user.profile_id:
+        raise PermissionDeniedException("只能为本人指导的学生登记指导记录")
+    rec = GuidanceRecord(
+        cycle_id=cycle.id,
+        student_id=cycle.student_id,
+        teacher_id=cycle.teacher_id,
+        week_no=body.week_no,
+        guidance_date=body.guidance_date,
+        mode=body.mode,
+        student_summary=(body.student_summary or "").strip() or "（导师主动登记的过程指导）",
+        teacher_feedback=body.teacher_feedback.strip(),
+        status="PENDING_FEEDBACK",
+    )
+    db.add(rec)
+    db.flush()
+    sm.transition(db, sm.GUIDANCE, rec, "confirm", user, comment=body.teacher_feedback.strip())
+    student_user_id = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id))
+    if student_user_id:
+        push_notification(
+            db, user_id=student_user_id, type="REVIEW_RESULT",
+            title=f"导师已登记过程指导记录（第{body.week_no}周）",
+            content=f"指导意见：{body.teacher_feedback.strip()[:120]}",
+            business_type=BusinessType.GUIDANCE_RECORD.value, business_id=rec.id,
+        )
+    audit.record(db, user, "GUIDANCE", "CREATE_GUIDANCE", commit=False,
+                 detail={"guidance_id": rec.id, "student_id": cycle.student_id, "week_no": body.week_no})
+    db.commit()
+    return ResponseUtil.success(_record_item(db, rec), message="过程指导记录已登记")
+
+
+@router.post("/teacher/guidance-records/{record_id}/confirm")
+def teacher_confirm_guidance(
+    record_id: int,
+    body: TeacherGuidanceConfirm,
+    user: CurrentUser = Depends(require_teacher_or_admin),
+    db: Session = Depends(get_db),
+):
+    rec = db.execute(select(GuidanceRecord).where(GuidanceRecord.id == record_id).with_for_update()).scalar_one_or_none()
+    if rec is None:
+        raise ResourceNotFoundException("指导记录不存在")
+    if user.role == "TEACHER" and rec.teacher_id != user.profile_id:
+        raise PermissionDeniedException("只能批阅本人指导学生的周报")
+    rec.teacher_feedback = body.teacher_feedback.strip()
+    sm.transition(db, sm.GUIDANCE, rec, "confirm", user, comment=rec.teacher_feedback)
+    student_user_id = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == rec.student_id))
+    if student_user_id:
+        push_notification(
+            db, user_id=student_user_id, type="REVIEW_RESULT",
+            title=f"第{rec.week_no}周过程周报已获导师批阅确认",
+            content=f"导师意见：{rec.teacher_feedback[:120]}",
+            business_type=BusinessType.GUIDANCE_RECORD.value, business_id=rec.id,
+        )
+    audit.record(db, user, "GUIDANCE", "CONFIRM_GUIDANCE", commit=False,
+                 detail={"guidance_id": rec.id, "student_id": rec.student_id})
+    db.commit()
+    return ResponseUtil.success(_record_item(db, rec), message="已批阅确认")
+
+
+@router.get("/admin/guidance-records/stats")
+def admin_guidance_stats(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    keyword: str | None = None,
+    _: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """教务查看当前学年各学生已确认指导次数统计."""
+    min_required = sysconfig.get_int(db, "min_guidance_records", 0)
+    stmt = (
+        select(GraduationCycle)
+        .join(StudentProfile, StudentProfile.id == GraduationCycle.student_id)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(GraduationCycle.topic_id.is_not(None), GraduationCycle.status == "ACTIVE")
+        .order_by(GraduationCycle.id.desc())
+    )
+    cycles, total = paginate(
+        db, stmt, page=page, size=page_size,
+        keyword=keyword, keyword_fields=(SysUser.real_name, StudentProfile.student_no),
+    )
+    items = []
+    for c in cycles:
+        sp = db.get(StudentProfile, c.student_id)
+        stu_u = db.get(SysUser, sp.user_id) if sp else None
+        tp = db.get(TeacherProfile, c.teacher_id) if c.teacher_id else None
+        tea_u = db.get(SysUser, tp.user_id) if tp else None
+        confirmed = db.scalar(
+            select(func.count(GuidanceRecord.id)).where(
+                GuidanceRecord.cycle_id == c.id, GuidanceRecord.status == "CONFIRMED"
+            )
+        ) or 0
+        pending = db.scalar(
+            select(func.count(GuidanceRecord.id)).where(
+                GuidanceRecord.cycle_id == c.id, GuidanceRecord.status == "PENDING_FEEDBACK"
+            )
+        ) or 0
+        last_date = db.scalar(
+            select(func.max(GuidanceRecord.guidance_date)).where(GuidanceRecord.cycle_id == c.id)
+        )
+        items.append({
+            "cycle_id": c.id,
+            "student_id": c.student_id,
+            "student_name": stu_u.real_name if stu_u else None,
+            "student_no": sp.student_no if sp else None,
+            "teacher_name": tea_u.real_name if tea_u else None,
+            "confirmed_count": confirmed,
+            "pending_count": pending,
+            "min_required": min_required,
+            "last_guidance_date": last_date.isoformat() if last_date else None,
+        })
+    return ResponseUtil.page(items, total, page, page_size)

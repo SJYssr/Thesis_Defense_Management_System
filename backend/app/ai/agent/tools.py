@@ -402,6 +402,110 @@ def _get_my_practice_summary(db: Session, ctx: AgentContext) -> dict:
     return {"total_recent": len(items), "sessions": items}
 
 
+def _get_guidance_records(db: Session, ctx: AgentContext, keyword: str | None = None, limit: int = 8) -> dict:
+    """按当前身份读取过程指导记录 / 周报打卡情况(严格隔离角色边界)."""
+    from sqlalchemy import func
+
+    from app.models.business import GraduationCycle, GuidanceRecord
+    from app.models.user import StudentProfile, SysUser
+    from app.shared import sysconfig
+    from app.shared.cycle import get_active_cycle
+
+    cap = _clean_top_k(limit, default=8)
+    min_required = sysconfig.get_int(db, "min_guidance_records", 0)
+    role = str(ctx.role or "STUDENT").upper()
+
+    if role == "STUDENT":
+        cycle = get_active_cycle(db, ctx.student_id)
+        if cycle is None:
+            return {"confirmed_count": 0, "pending_count": 0, "min_required": min_required, "records": [], "note": "尚未建立毕设流程"}
+        rows = db.execute(
+            select(GuidanceRecord)
+            .where(GuidanceRecord.cycle_id == cycle.id)
+            .order_by(GuidanceRecord.guidance_date.desc(), GuidanceRecord.id.desc())
+            .limit(cap)
+        ).scalars().all()
+        confirmed = db.scalar(
+            select(func.count(GuidanceRecord.id)).where(GuidanceRecord.cycle_id == cycle.id, GuidanceRecord.status == "CONFIRMED")
+        ) or 0
+        pending = db.scalar(
+            select(func.count(GuidanceRecord.id)).where(GuidanceRecord.cycle_id == cycle.id, GuidanceRecord.status == "PENDING_FEEDBACK")
+        ) or 0
+        return {
+            "confirmed_count": confirmed,
+            "pending_count": pending,
+            "min_required": min_required,
+            "records": [
+                {
+                    "week_no": r.week_no,
+                    "guidance_date": r.guidance_date.isoformat() if r.guidance_date else None,
+                    "mode": r.mode,
+                    "status": r.status,
+                    "student_summary": (r.student_summary or "")[:200],
+                    "teacher_feedback": (r.teacher_feedback or "")[:200],
+                }
+                for r in rows
+            ],
+        }
+
+    if role == "TEACHER":
+        stmt = (
+            select(GuidanceRecord, StudentProfile, SysUser)
+            .join(StudentProfile, StudentProfile.id == GuidanceRecord.student_id)
+            .join(SysUser, SysUser.id == StudentProfile.user_id)
+            .where(GuidanceRecord.teacher_id == ctx.teacher_id)
+            .order_by(GuidanceRecord.status.desc(), GuidanceRecord.guidance_date.desc(), GuidanceRecord.id.desc())
+        )
+        kw = str(keyword or "").strip()
+        if kw:
+            stmt = stmt.where((SysUser.real_name.icontains(kw)) | (StudentProfile.student_no.icontains(kw)))
+        rows = db.execute(stmt.limit(cap)).all()
+        pending_total = db.scalar(
+            select(func.count(GuidanceRecord.id)).where(
+                GuidanceRecord.teacher_id == ctx.teacher_id, GuidanceRecord.status == "PENDING_FEEDBACK"
+            )
+        ) or 0
+        return {
+            "pending_feedback_total": pending_total,
+            "min_required": min_required,
+            "records": [
+                {
+                    "student_name": u.real_name,
+                    "student_no": sp.student_no,
+                    "week_no": r.week_no,
+                    "guidance_date": r.guidance_date.isoformat() if r.guidance_date else None,
+                    "mode": r.mode,
+                    "status": r.status,
+                    "student_summary": (r.student_summary or "")[:180],
+                    "teacher_feedback": (r.teacher_feedback or "")[:180],
+                }
+                for r, sp, u in rows
+            ],
+        }
+
+    total_confirmed = db.scalar(select(func.count(GuidanceRecord.id)).where(GuidanceRecord.status == "CONFIRMED")) or 0
+    total_pending = db.scalar(select(func.count(GuidanceRecord.id)).where(GuidanceRecord.status == "PENDING_FEEDBACK")) or 0
+    active_cycles = db.execute(
+        select(GraduationCycle, StudentProfile, SysUser)
+        .join(StudentProfile, StudentProfile.id == GraduationCycle.student_id)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(GraduationCycle.topic_id.is_not(None), GraduationCycle.status == "ACTIVE")
+        .limit(cap)
+    ).all()
+    summary = []
+    for c, sp, u in active_cycles:
+        cnt = db.scalar(
+            select(func.count(GuidanceRecord.id)).where(GuidanceRecord.cycle_id == c.id, GuidanceRecord.status == "CONFIRMED")
+        ) or 0
+        summary.append({"student_name": u.real_name, "student_no": sp.student_no, "confirmed_count": cnt})
+    return {
+        "total_confirmed": total_confirmed,
+        "total_pending": total_pending,
+        "min_required": min_required,
+        "sample_students": summary,
+    }
+
+
 def _get_announcements(db: Session, ctx: AgentContext) -> list[dict]:
     """读取最新已发布且未过期的全校系统公告(最多 5 条)."""
     from app.shared.announcements import visible_announcements
@@ -880,6 +984,13 @@ _register(AgentTool(
 ))
 
 _register(AgentTool(
+    name="get_guidance_records",
+    description="读取本人的过程指导记录与周报打卡次数、导师批阅意见及最低指导次数要求。",
+    parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+    func=_get_guidance_records,
+))
+
+_register(AgentTool(
     name="get_announcements",
     description="读取全校最新有效公告(最多 5 条), 用于了解答辩时间通知与重要制度更新。",
     parameters={"type": "object", "properties": {}, "required": []},
@@ -918,6 +1029,19 @@ TEACHER_TOOL_REGISTRY: dict[str, AgentTool] = {
             parameters={"type": "object", "properties": {}, "required": []},
             func=_get_teacher_defense_sessions,
         ),
+        AgentTool(
+            name="get_guidance_records",
+            description="读取本教师名下学生的过程指导周报、待批阅条数及历史指导意见(可按学生姓名或学号筛选)。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "学生姓名或学号(选填)"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K},
+                },
+                "required": [],
+            },
+            func=_get_guidance_records,
+        ),
         TOOL_REGISTRY["get_announcements"],
     )
 }
@@ -953,6 +1077,16 @@ ADMIN_TOOL_REGISTRY: dict[str, AgentTool] = {
             description="读取 PostgreSQL 文档索引状态、待补建向量队列与 RediSearch 索引实时指标。",
             parameters={"type": "object", "properties": {}, "required": []},
             func=_get_vector_index_health,
+        ),
+        AgentTool(
+            name="get_guidance_records",
+            description="读取全校已确认与待批阅过程指导记录总数、最低指导要求与学生指导次数抽样。",
+            parameters={
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}},
+                "required": [],
+            },
+            func=_get_guidance_records,
         ),
         TOOL_REGISTRY["get_announcements"],
     )

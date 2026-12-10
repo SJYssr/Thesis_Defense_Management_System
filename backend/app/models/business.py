@@ -1,8 +1,9 @@
 """毕业设计核心业务模型: 题目/选题/四阶段材料/版本/流程/时间配置."""
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -83,6 +84,28 @@ class TaskBook(Base, TimestampMixin):
     student_ack_note: Mapped[str | None] = mapped_column(String(500), comment="学生签收备注")
 
     __table_args__ = (Index("ix_task_book_teacher_status", "teacher_id", "status"),)
+
+
+class GuidanceRecord(Base, TimestampMixin):
+    """过程指导记录 / 周报打卡: 学生提交周报, 导师批阅确认或主动登记指导."""
+    __tablename__ = "guidance_record"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    cycle_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
+    teacher_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("teacher_profile.id"), index=True)
+    week_no: Mapped[int] = mapped_column(Integer, default=1, comment="第几周/序号")
+    guidance_date: Mapped[date] = mapped_column(Date, comment="指导或周报日期")
+    mode: Mapped[str] = mapped_column(String(16), default="ONLINE", comment="ONLINE/OFFLINE/WRITTEN")
+    student_summary: Mapped[str | None] = mapped_column(Text, comment="学生本周进展与问题")
+    teacher_feedback: Mapped[str | None] = mapped_column(Text, comment="导师指导意见")
+    status: Mapped[str] = mapped_column(String(24), default="PENDING_FEEDBACK", index=True, comment="PENDING_FEEDBACK/CONFIRMED")
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    __table_args__ = (
+        Index("ix_guidance_cycle_date", "cycle_id", "guidance_date"),
+        Index("ix_guidance_teacher_status", "teacher_id", "status"),
+    )
 
 
 class OpeningReport(Base, TimestampMixin):
