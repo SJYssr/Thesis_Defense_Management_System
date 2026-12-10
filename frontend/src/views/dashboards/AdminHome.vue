@@ -6,6 +6,7 @@ import { STAT_ICONS } from '@/components/statIcons'
 import { dashboardApi } from '@/api/common'
 import { scopeLabel, scopeLabelWithYear } from '@/utils/dashboardScope'
 import { systemName } from '@/stores/app'
+import AiBriefCard from '@/components/AiBriefCard.vue'
 import type { DashboardScopeMeta, DashboardStats, PassCountRow } from '@/types/api'
 
 const router = useRouter()
@@ -205,6 +206,9 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
         </div>
       </el-col>
     </el-row>
+
+    <!-- ===== AI 今日行动简报 ===== -->
+    <AiBriefCard />
 
     <!-- ===== 图表区 ===== -->
     <el-row :gutter="16" class="chart-row">
