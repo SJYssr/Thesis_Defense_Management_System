@@ -61,7 +61,7 @@ class DashboardSyncTest(unittest.TestCase):
         self.db.add(GuidanceRecord(
             id=80, cycle_id=40, student_id=20, teacher_id=10,
             week_no=1, guidance_date=date.today(), mode="WRITTEN",
-            student_summary="完成系统架构搭建", status="SUBMITTED", created_at=datetime.now(),
+            student_summary="完成系统架构搭建", status="PENDING_FEEDBACK", created_at=datetime.now(),
         ))
         self.db.add(GraduationMaterial(
             id=90, cycle_id=40, student_id=20, topic_id=30, teacher_id=10,
