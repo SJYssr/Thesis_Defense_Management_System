@@ -4,6 +4,7 @@ import io
 import unittest
 from datetime import date, datetime, timedelta
 
+from unittest.mock import patch
 from docx import Document
 from openpyxl import load_workbook
 from sqlalchemy import create_engine, event, select
@@ -136,32 +137,37 @@ class DocAndXlsxExportTest(unittest.TestCase):
         self.engine.dispose()
 
     def test_word_exports_and_blind_masking(self):
-        # 1. 开题报告 Word
-        opening = self.db.get(OpeningReport, 60)
-        raw_stage = asyncio.run(_read_stream(_stage_docx_response(self.db, OPENING_CONFIG, opening)))
-        text_stage = _docx_text(raw_stage)
-        self.assertIn("RAG 辅助平台开题报告", text_stage)
-        self.assertIn("赵同学", text_stage)
+        # 1. 开题报告 / 过程指导 / 答辩评审表 Word 统一读取系统设置中的学校名称作为抬头
+        with patch("app.shared.sysconfig.get_all", return_value={"school_name": "测试理工学院"}):
+            opening = self.db.get(OpeningReport, 60)
+            raw_stage = asyncio.run(_read_stream(_stage_docx_response(self.db, OPENING_CONFIG, opening)))
+            text_stage = _docx_text(raw_stage)
+            self.assertIn("测试理工学院毕业论文（设计）开题报告", text_stage)
+            self.assertIn("RAG 辅助平台开题报告", text_stage)
+            self.assertIn("赵同学", text_stage)
 
-        # 2. 过程指导记录表 Word + 跨导师越权拒绝
-        raw_guidance = asyncio.run(_read_stream(student_export_guidance_docx(user=self.student, db=self.db)))
-        text_guidance = _docx_text(raw_guidance)
-        self.assertIn("完成向量检索原型", text_guidance)
-        self.assertIn("建议补充召回率实验", text_guidance)
-        with self.assertRaises(PermissionDeniedException):
-            teacher_export_guidance_docx(40, user=self.blind_examiner, db=self.db)
+            # 2. 过程指导记录表 Word + 跨导师越权拒绝
+            raw_guidance = asyncio.run(_read_stream(student_export_guidance_docx(user=self.student, db=self.db)))
+            text_guidance = _docx_text(raw_guidance)
+            self.assertIn("测试理工学院本科毕业设计（论文）过程指导记录表", text_guidance)
+            self.assertIn("完成向量检索原型", text_guidance)
+            self.assertIn("建议补充召回率实验", text_guidance)
+            with self.assertRaises(PermissionDeniedException):
+                teacher_export_guidance_docx(40, user=self.blind_examiner, db=self.db)
 
-        # 3. 正式答辩评审表 Word: 盲审评委导出必须隐藏真实姓名/学号, 管理员导出可见真实信息
-        raw_blind = asyncio.run(_read_stream(export_result_docx(74, user=self.blind_examiner, db=self.db)))
-        text_blind = _docx_text(raw_blind)
-        self.assertIn("B2026-S70-001", text_blind)
-        self.assertNotIn("赵同学", text_blind)
-        self.assertNotIn("2026099", text_blind)
+            # 3. 正式答辩评审表 Word: 盲审评委导出必须隐藏真实姓名/学号, 管理员导出可见真实信息
+            raw_blind = asyncio.run(_read_stream(export_result_docx(74, user=self.blind_examiner, db=self.db)))
+            text_blind = _docx_text(raw_blind)
+            self.assertIn("测试理工学院本科毕业设计（论文）终期答辩评审表", text_blind)
+            self.assertIn("B2026-S70-001", text_blind)
+            self.assertNotIn("赵同学", text_blind)
+            self.assertNotIn("2026099", text_blind)
 
-        raw_admin = asyncio.run(_read_stream(export_result_docx(74, user=self.admin, db=self.db)))
-        text_admin = _docx_text(raw_admin)
-        self.assertIn("赵同学", text_admin)
-        self.assertIn("89", text_admin)
+            raw_admin = asyncio.run(_read_stream(export_result_docx(74, user=self.admin, db=self.db)))
+            text_admin = _docx_text(raw_admin)
+            self.assertIn("测试理工学院本科毕业设计（论文）终期答辩评审表", text_admin)
+            self.assertIn("赵同学", text_admin)
+            self.assertIn("89", text_admin)
 
     def test_excel_exports_and_audit_logs(self):
         # 1. 进度台账 Excel

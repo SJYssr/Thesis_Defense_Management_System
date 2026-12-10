@@ -256,9 +256,10 @@ def build_stage_report_docx(
 def build_guidance_log_docx(ctx: dict, records: list[dict]) -> bytes:
     """生成《毕业设计（论文）过程指导记录汇总表》Word(.docx)."""
     doc = Document()
+    school = (ctx.get("school_name") or "").strip()
     _add_doc_header(
         doc,
-        "本科毕业设计（论文）过程指导记录表",
+        f"{school}本科毕业设计（论文）过程指导记录表" if school else "本科毕业设计（论文）过程指导记录表",
         f"学年：{ctx.get('academic_year') or '—'}    共 {len(records)} 条记录",
     )
     _add_kv_table(doc, [
@@ -313,10 +314,12 @@ def build_defense_score_sheet_docx(
 ) -> bytes:
     """生成《正式答辩评分记录与评审签字表》Word(.docx)."""
     doc = Document()
+    school = (session_info.get("school_name") or "").strip()
     stage_cn = session_info.get("stage_cn") or session_info.get("stage") or "正式"
+    stage_label = stage_cn if str(stage_cn).endswith("答辩") else f"{stage_cn}答辩"
     _add_doc_header(
         doc,
-        f"本科毕业设计（论文）{stage_cn}答辩评审表",
+        f"{school}本科毕业设计（论文）{stage_label}评审表" if school else f"本科毕业设计（论文）{stage_label}评审表",
         f"学年：{session_info.get('academic_year') or '—'}    场次：{session_info.get('title') or '—'}"
         + ("    【匿名盲审】" if blind else ""),
     )

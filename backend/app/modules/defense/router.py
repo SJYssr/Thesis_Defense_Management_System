@@ -1210,6 +1210,7 @@ def export_result_docx(
     db: Session = Depends(get_db),
 ):
     """导出单名学生的《正式答辩评分记录与评审签字表》Word(.docx), 盲审评委视角自动脱敏."""
+    from app.shared import sysconfig
     from app.shared.doc_export import build_defense_score_sheet_docx
 
     r = db.get(DefenseResult, result_id)
@@ -1259,8 +1260,10 @@ def export_result_docx(
         }
         for idx, (sc, name) in enumerate(sc_rows, start=1)
     ]
+    school_name = (sysconfig.get_all(db).get("school_name") or "").strip()
     data = build_defense_score_sheet_docx(
         {
+            "school_name": school_name,
             "academic_year": s.academic_year,
             "stage": s.stage,
             "stage_cn": STAGE_CN.get(s.stage, s.stage),

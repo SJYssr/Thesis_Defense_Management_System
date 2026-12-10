@@ -337,7 +337,9 @@ def _export_guidance_docx(db: Session, cycle: GraduationCycle) -> StreamingRespo
         .where(GuidanceRecord.cycle_id == cycle.id)
         .order_by(GuidanceRecord.week_no.asc(), GuidanceRecord.guidance_date.asc(), GuidanceRecord.id.asc())
     ).scalars().all()
+    school_name = (sysconfig.get_all(db).get("school_name") or "").strip()
     ctx = {
+        "school_name": school_name,
         "academic_year": cycle.academic_year,
         "student_name": stu_u.real_name if stu_u else "",
         "student_no": sp.student_no if sp else "",
