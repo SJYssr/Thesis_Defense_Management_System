@@ -24,6 +24,8 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "max_upload_size_mb": (str(settings.max_upload_size_mb), "单文件上传大小上限(MB)", "int"),
     # D70: 单用户每日上传总字节配额, 防止任意登录用户无限占用存储
     "max_upload_daily_mb": ("200", "单个用户每日上传总大小上限(MB)", "int"),
+    # P0/P1 柔性流程规范开关(默认关闭, 教务按需启用)
+    "require_task_book_ack": ("false", "开题提交前是否强制要求任务书已签收", "bool"),
     # P11: AI 配置只有两个自由度 —— 选哪个供应商(ai_provider 表) + 用哪个模型名。
     # Base URL 与 API Key 属于供应商行, 不再按能力各填一遍, 运行期也不读任何 AI 环境变量。
     "ai_chat_provider_id": ("", "会话模型来源供应商 id(ai_provider.id)", "str"),
@@ -122,6 +124,12 @@ def update_configs(db: Session, items: dict[str, str], updater_id: int | None) -
                     raise ValueError
             except ValueError as exc:
                 raise SystemConfigError(f"{FIELDS[key][1]} 必须为正整数") from exc
+        if vtype == "nonneg_int":
+            try:
+                if int(text) < 0:
+                    raise ValueError
+            except ValueError as exc:
+                raise SystemConfigError(f"{FIELDS[key][1]} 必须为非负整数") from exc
         if len(text) > 500:
             raise SystemConfigError(f"{FIELDS[key][1]} 超过长度限制")
         normalized[key] = text

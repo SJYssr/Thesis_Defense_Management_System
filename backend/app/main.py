@@ -124,6 +124,7 @@ from app.modules.selection.router import router as sel_router  # noqa: E402
 from app.modules.selection.router import teacher_router as sel_teacher_router  # noqa: E402
 from app.modules.sysconfig.router import router as sysconfig_router  # noqa: E402
 from app.modules.task.router import router as task_router  # noqa: E402
+from app.modules.taskbook.router import router as taskbook_router  # noqa: E402
 from app.modules.topic.router import admin_router as topic_admin_router  # noqa: E402
 from app.modules.topic.router import router as topic_router  # noqa: E402
 from app.modules.topic.router import student_router as topic_student_router  # noqa: E402
@@ -144,7 +145,7 @@ for r in (
     ann_router, ann_admin, notification_router,
     dashboard_router,
     ai_router, ai_defense_router, ai_material_router, ai_admin_router,
-    task_router, defense_router, rubric_router, archive_router, audit_router, sysconfig_router,
+    task_router, taskbook_router, defense_router, rubric_router, archive_router, audit_router, sysconfig_router,
     aiprompt_router,
     schedule_router,
     schedule_admin_router,

@@ -37,7 +37,7 @@ def public_config(db: Session = Depends(get_db)):
 
 
 class ConfigUpdateRequest(BaseModel):
-    items: dict[str, str] = Field(min_length=1, max_length=20)
+    items: dict[str, str] = Field(min_length=1, max_length=50)
 
 
 @router.get("/admin/system-configs")
