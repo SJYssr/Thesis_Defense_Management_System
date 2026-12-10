@@ -885,6 +885,11 @@ def export_list(user: CurrentUser = Depends(require_admin), db: Session = Depend
         writer.writerow([pkg.id, cycle.academic_year, item["student_no"], item["student_name"],
                          item["topic_title"], item["teacher_name"], item["status_cn"],
                          item["visibility_cn"], item["archived_at"]])
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="ARCHIVE", action="EXPORT_ARCHIVE_LIST_CSV",
+        detail=f"导出归档清册CSV({len(rows)}条)",
+    ))
+    db.commit()
     buf.seek(0)
     return StreamingResponse(
         iter(["\ufeff" + buf.getvalue()]),

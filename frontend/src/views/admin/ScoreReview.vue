@@ -3,6 +3,26 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { defenseApi, reviewApi, rubricApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
+import { downloadBlob } from '@/utils/download'
+
+const exportingXlsx = ref(false)
+
+async function exportResultsXlsx() {
+  exportingXlsx.value = true
+  try {
+    const res: any = await reviewApi.exportResultsXlsx({ academic_year: activeYear.value || undefined })
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), `答辩成绩总表_${activeYear.value || '当前学年'}.xlsx`)
+  } catch { /* 已提示 */ }
+  finally { exportingXlsx.value = false }
+}
+
+async function exportResultDocx(row: any) {
+  if (!row.result?.id) return
+  try {
+    const res: any = await reviewApi.exportResultDocx(row.result.id)
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), `答辩评审表_${row.student_no || row.result.id}_${row.student_name || ''}.docx`)
+  } catch { /* 已提示 */ }
+}
 
 const sessions = ref<any[]>([])
 const years = ref<string[]>([])
@@ -169,6 +189,7 @@ onMounted(async () => {
           <el-select v-model="activeYear" style="width:140px" @change="changeYear">
             <el-option v-for="year in years" :key="year" :label="year" :value="year" />
           </el-select>
+          <el-button :loading="exportingXlsx" @click="exportResultsXlsx">导出成绩总表（Excel）</el-button>
           <el-button @click="rubricListVisible = true">评分表版本</el-button>
           <el-button type="primary" @click="rubricDialog = true">新建评分表</el-button>
         </div>
@@ -211,6 +232,7 @@ onMounted(async () => {
                 <el-button v-if="row.result && ['READY', 'UNDER_REVIEW'].includes(row.result.status)" size="small" type="success" @click="publish(row)">发布</el-button>
                 <el-button v-if="row.result?.status === 'PUBLISHED'" size="small" type="warning" @click="withdraw(row)">撤回</el-button>
                 <el-button v-if="row.result && ['PUBLISHED', 'UNDER_REVIEW', 'WITHDRAWN', 'READY'].includes(row.result.status)" size="small" text type="danger" @click="reopen(row)">复核重开</el-button>
+                <el-button v-if="row.result" size="small" text @click="exportResultDocx(row)">导出评审表</el-button>
               </template>
             </el-table-column>
           </el-table>

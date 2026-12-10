@@ -51,10 +51,10 @@
             <span class="status-tag" :class="row.status === 'CONFIRMED' ? 's-done' : 's-pending'">{{ row.status_cn }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100" align="center">
+        <el-table-column label="操作" width="150" align="center">
           <template #default="{ row }">
             <el-button v-if="row.status === 'PENDING_FEEDBACK'" link type="primary" size="small" @click="openConfirm(row)">批阅确认</el-button>
-            <span v-else class="muted">已确认</span>
+            <el-button v-if="row.cycle_id" link size="small" @click="exportStudentDocx(row)">导出表</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -133,6 +133,14 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { guidanceApi } from '@/api/business'
 import { usePagedList } from '@/utils/usePagedList'
+import { downloadBlob } from '@/utils/download'
+
+async function exportStudentDocx(row: any) {
+  try {
+    const res: any = await guidanceApi.teacherExportDocx(row.cycle_id)
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), `过程指导记录表_${row.student_no || row.cycle_id}_${row.student_name || ''}.docx`)
+  } catch { /* 已提示 */ }
+}
 
 const query = reactive({ keyword: '', status: '' })
 const { page, pageSize, rows, total, loading, load, reload, search: onSearch } = usePagedList<any>(

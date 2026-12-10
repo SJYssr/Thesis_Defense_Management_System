@@ -138,6 +138,9 @@
                   <el-button v-if="(current.current_version || 0) >= 2" size="small" plain type="primary" @click="diffVisible = true">
                     查看版本变更对比（v{{ current.current_version }}）
                   </el-button>
+                  <el-button size="small" plain :loading="exportingDocx" @click="exportCurrentDocx">
+                    导出 Word
+                  </el-button>
                 </span>
               </div>
             </div>
@@ -198,8 +201,22 @@ import { useReviewList } from '@/utils/reviewList'
 import { stageApi, type StageDecision } from '@/api/business'
 import ReviewHistory from '@/components/ReviewHistory.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
+import { downloadBlob } from '@/utils/download'
 
 const diffVisible = ref(false)
+const exportingDocx = ref(false)
+
+async function exportCurrentDocx() {
+  if (!current.value?.id) return
+  exportingDocx.value = true
+  try {
+    const res: any = isAdmin.value
+      ? await stageApi.adminExportDocx(stage.value, current.value.id)
+      : await stageApi.teacherExportDocx(stage.value, current.value.id)
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), `${STAGE_CN.value[stage.value] || stage.value}_${current.value.student_no || current.value.id}.docx`)
+  } catch { /* 已提示 */ }
+  finally { exportingDocx.value = false }
+}
 
 const route = useRoute()
 const stage = computed(() => (route.meta.stage as string) || 'opening')

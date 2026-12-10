@@ -2,10 +2,13 @@
 
 路径遵循 docs/project-design.md 第5节; 提交类接口在后端强校验状态与权限。
 """
+import io
 import json
 from datetime import datetime
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
@@ -811,6 +814,159 @@ def submit_score(assignment_id: int, body: ReviewSave, user: CurrentUser = Depen
 
 
 # ---------- 成绩汇总与发布(管理员) ----------
+
+@router.get("/defense-results/export-xlsx")
+def export_results_xlsx(
+    academic_year: str | None = None,
+    session_id: int | None = None,
+    user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """导出正式答辩成绩总表 Excel(.xlsx), 并写入操作审计日志."""
+    from app.shared.cycle import academic_year_for
+    from app.shared.doc_export import build_defense_results_xlsx
+
+    year = academic_year or academic_year_for(db)
+    stmt = (
+        select(DefenseAssignment, DefenseSession, DefenseResult)
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .outerjoin(DefenseResult, DefenseResult.assignment_id == DefenseAssignment.id)
+        .where(DefenseSession.academic_year == year)
+    )
+    if session_id is not None:
+        stmt = stmt.where(DefenseAssignment.session_id == session_id)
+    rows = db.execute(stmt.order_by(DefenseSession.id.asc(), DefenseAssignment.id.asc())).all()
+    decision_map = {"PASS": "通过", "FAIL": "不通过", "POSTPONED": "延期/二辩"}
+    export_rows = []
+    for a, s, r in rows:
+        item = assignment_item(db, a)
+        score = r.score if r else None
+        decision = r.decision if r else None
+        if decision != "PASS" or score is None or score < 60:
+            grade = "不及格" if r and r.status == ResultStatus.PUBLISHED.value else "—"
+        elif score >= 90:
+            grade = "优秀"
+        elif score >= 80:
+            grade = "良好"
+        elif score >= 70:
+            grade = "中等"
+        else:
+            grade = "及格"
+        export_rows.append({
+            "academic_year": s.academic_year,
+            "stage": s.stage,
+            "stage_cn": STAGE_CN.get(s.stage, s.stage),
+            "session_title": s.title or f"场次#{s.id}",
+            "student_no": item.get("student_no"),
+            "student_name": item.get("student_name"),
+            "topic_title": item.get("topic_title"),
+            "teacher_name": item.get("teacher_name"),
+            "status": r.status if r else "PENDING",
+            "status_cn": RESULT_STATUS_CN.get(r.status, r.status) if r else "未汇总",
+            "score": score,
+            "grade_label": grade,
+            "decision_cn": decision_map.get(decision or "", "待定"),
+            "published_at": r.published_at if r else None,
+        })
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="EXPORT_RESULTS_XLSX",
+        detail=f"导出{year}学年正式答辩成绩总表({len(export_rows)}条, session_id={session_id})",
+    ))
+    db.commit()
+    data = build_defense_results_xlsx(export_rows, year)
+    fname = f"答辩成绩总表_{year}.xlsx"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}"},
+    )
+
+
+@router.get("/defense-results/{result_id}/export-docx")
+def export_result_docx(
+    result_id: int,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """导出单名学生的《正式答辩评分记录与评审签字表》Word(.docx), 盲审评委视角自动脱敏."""
+    from app.shared.doc_export import build_defense_score_sheet_docx
+
+    r = db.get(DefenseResult, result_id)
+    if r is None:
+        raise ResourceNotFoundException("正式答辩结论不存在")
+    a = db.get(DefenseAssignment, r.assignment_id)
+    s = db.get(DefenseSession, a.session_id)
+    cycle = db.get(GraduationCycle, a.cycle_id)
+    if user.role == "STUDENT":
+        if cycle is None or cycle.student_id != user.profile_id:
+            raise PermissionDeniedException("仅可导出本人的答辩评审表")
+        if r.status != ResultStatus.PUBLISHED.value:
+            raise BusinessException("答辩结论尚未正式发布，暂不可导出评审表")
+        blind = False
+    elif user.role == "TEACHER":
+        ex = db.execute(
+            select(DefenseExaminer).where(
+                DefenseExaminer.session_id == s.id, DefenseExaminer.teacher_id == user.profile_id
+            )
+        ).scalar_one_or_none()
+        is_supervisor = cycle is not None and cycle.teacher_id == user.profile_id
+        if ex is None and not is_supervisor:
+            raise PermissionDeniedException("仅该场次评委、指导教师或管理员可导出评审表")
+        blind = is_blind_viewer(s, cycle, user)
+    elif user.role == "ADMIN":
+        blind = False
+    else:
+        raise PermissionDeniedException("无权导出答辩评审表")
+
+    seat_info = assignment_item(db, a, blind=blind)
+    sc_rows = db.execute(
+        select(ExaminerScore, SysUser.real_name)
+        .join(TeacherProfile, TeacherProfile.id == ExaminerScore.examiner_id)
+        .join(SysUser, SysUser.id == TeacherProfile.user_id)
+        .where(
+            ExaminerScore.assignment_id == a.id,
+            ExaminerScore.status == ScoreStatus.SUBMITTED.value,
+        )
+        .order_by(ExaminerScore.id.asc())
+    ).all()
+    scores = [
+        {
+            "examiner_name": f"评委#{idx}" if blind else name,
+            "scores": _load_body_scores(sc.scores_json),
+            "comment": sc.comment,
+            "submitted_at": sc.submitted_at,
+        }
+        for idx, (sc, name) in enumerate(sc_rows, start=1)
+    ]
+    data = build_defense_score_sheet_docx(
+        {
+            "academic_year": s.academic_year,
+            "stage": s.stage,
+            "stage_cn": STAGE_CN.get(s.stage, s.stage),
+            "title": s.title,
+            "starts_at": s.starts_at,
+            "location": s.location or ("线上" if s.online_link else "待定"),
+        },
+        seat_info,
+        scores,
+        {
+            "score": r.score,
+            "decision": r.decision,
+            "status": r.status,
+            "status_cn": RESULT_STATUS_CN.get(r.status, r.status),
+            "published_at": r.published_at,
+        },
+        qa_minutes=getattr(a, "qa_minutes", None),
+        blind=blind,
+    )
+    tag = seat_info.get("anonymous_code") if blind else (seat_info.get("student_no") or r.id)
+    fname = f"答辩评审表_{s.academic_year}_{tag}.docx"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}"},
+    )
+
 
 @router.get("/defense-results")
 def list_results(session_id: int | None = None, user: CurrentUser = Depends(require_admin),
