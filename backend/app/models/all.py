@@ -42,6 +42,7 @@ from app.models.defense import (  # noqa: F401
     DefenseScheduleChange,
     DefenseSession,
     ExaminerScore,
+    ExcellenceNomination,
     ReviewRubric,
     StageTask,
     StageTaskVersion,

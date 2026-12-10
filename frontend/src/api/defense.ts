@@ -162,3 +162,26 @@ export const archiveApi = {
 export const statsApi = {
   defenseStats: () => request.get('/dashboard/defense-stats'),
 }
+
+// ---------- 优秀毕业论文推优评选与展馆(G5) ----------
+export const excellenceApi = {
+  eligible: (academicYear?: string) =>
+    request.get('/excellence/eligible', { params: academicYear ? { academic_year: academicYear } : {} }),
+  nominate: (data: { cycle_id: number; award_level: string; nomination_reason: string }) =>
+    request.post('/excellence/nominate', data),
+  adminList: (params?: { academic_year?: string; status?: string; award_level?: string }) =>
+    request.get('/admin/excellence', { params }),
+  adminApprove: (id: number, data?: { award_level?: string; comment?: string }) =>
+    request.post(`/admin/excellence/${id}/approve`, data || {}),
+  adminReject: (id: number, comment: string) =>
+    request.post(`/admin/excellence/${id}/reject`, { comment }),
+  exportXlsx: (academicYear?: string) =>
+    request.get('/admin/excellence/export-xlsx', {
+      params: academicYear ? { academic_year: academicYear } : {},
+      responseType: 'blob',
+    }),
+  showcase: (params?: { academic_year?: string; award_level?: string; keyword?: string }) =>
+    request.get('/excellence/showcase', { params }),
+  downloadShowcaseFile: (id: number) =>
+    request.get(`/excellence/showcase/${id}/file`, { responseType: 'blob' }),
+}

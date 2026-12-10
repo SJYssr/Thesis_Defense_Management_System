@@ -73,6 +73,7 @@ export const TOOL_LABELS_CN: Record<string, string> = {
   get_task_book_status: '任务书下发与签收状态查询',
   get_plagiarism_overview: '毕业材料查重率达标查询',
   get_proposal_and_blind_overview: '自拟题目与盲审场次概况查询',
+  get_excellence_and_changes_overview: '换题缓答辩与优秀论文评选统计',
 }
 
 export function toolDisplayLabel(name?: string | null, label?: string | null): string {

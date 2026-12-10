@@ -1096,6 +1096,69 @@ def _get_proposal_and_blind_overview(db: Session, ctx: AgentContext, limit: Any 
     return result
 
 
+def _get_excellence_and_changes_overview(db: Session, ctx: AgentContext, limit: int = 10) -> dict:
+    """教务/教师查询当前学年换题申请、缓答辩申请与优秀毕业论文推优评选概况."""
+    from app.models.business import TopicChangeRequest
+    from app.models.defense import DefenseDeferralRequest, ExcellenceNomination
+    from app.shared.cycle import academic_year_for
+
+    role = (ctx.role or "STUDENT").upper()
+    if role not in ("ADMIN", "TEACHER"):
+        raise AgentToolError("该工具仅面向教务管理员或指导教师")
+    year = academic_year_for(db)
+    cap = _clamp_top_k(limit, 10)
+
+    tc_stmt = (
+        select(TopicChangeRequest)
+        .join(GraduationCycle, GraduationCycle.id == TopicChangeRequest.cycle_id)
+        .where(GraduationCycle.academic_year == year)
+    )
+    def_stmt = (
+        select(DefenseDeferralRequest)
+        .join(GraduationCycle, GraduationCycle.id == DefenseDeferralRequest.cycle_id)
+        .where(GraduationCycle.academic_year == year)
+    )
+    exc_stmt = select(ExcellenceNomination).where(ExcellenceNomination.academic_year == year)
+    if role == "TEACHER":
+        tc_stmt = tc_stmt.where(TopicChangeRequest.teacher_id == ctx.teacher_id)
+        def_stmt = def_stmt.where(DefenseDeferralRequest.teacher_id == ctx.teacher_id)
+        exc_stmt = exc_stmt.where(ExcellenceNomination.teacher_id == ctx.teacher_id)
+
+    tc_rows = db.scalars(tc_stmt.order_by(TopicChangeRequest.id.desc())).all()
+    def_rows = db.scalars(def_stmt.order_by(DefenseDeferralRequest.id.desc())).all()
+    exc_rows = db.scalars(exc_stmt.order_by(ExcellenceNomination.final_score.desc(), ExcellenceNomination.id.desc())).all()
+
+    return {
+        "academic_year": year,
+        "topic_changes": {
+            "total": len(tc_rows),
+            "pending_teacher": sum(1 for r in tc_rows if r.status == "PENDING_TEACHER"),
+            "pending_admin": sum(1 for r in tc_rows if r.status == "PENDING_ADMIN"),
+            "approved": sum(1 for r in tc_rows if r.status == "APPROVED"),
+        },
+        "defense_deferrals": {
+            "total": len(def_rows),
+            "pending_teacher": sum(1 for r in def_rows if r.status == "PENDING_TEACHER"),
+            "pending_admin": sum(1 for r in def_rows if r.status == "PENDING_ADMIN"),
+            "approved": sum(1 for r in def_rows if r.status == "APPROVED"),
+        },
+        "excellence_nominations": {
+            "total": len(exc_rows),
+            "nominated": sum(1 for r in exc_rows if r.status == "NOMINATED"),
+            "approved_college": sum(1 for r in exc_rows if r.status == "APPROVED" and r.award_level == "COLLEGE"),
+            "approved_university": sum(1 for r in exc_rows if r.status == "APPROVED" and r.award_level == "UNIVERSITY"),
+            "top_items": [
+                {
+                    "award_level": r.award_level,
+                    "final_score": r.final_score,
+                    "status": r.status,
+                }
+                for r in exc_rows[:cap]
+            ],
+        },
+    }
+
+
 # ---------- 注册表 ----------
 
 @dataclass(frozen=True)
@@ -1300,6 +1363,12 @@ TEACHER_TOOL_REGISTRY: dict[str, AgentTool] = {
             parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
             func=_get_proposal_and_blind_overview,
         ),
+        AgentTool(
+            name="get_excellence_and_changes_overview",
+            description="读取本教师名下学生的中途换题/改题申请、缓答辩申请及优秀毕业论文推优评选统计。",
+            parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+            func=_get_excellence_and_changes_overview,
+        ),
         TOOL_REGISTRY["get_announcements"],
     )
 }
@@ -1363,6 +1432,12 @@ ADMIN_TOOL_REGISTRY: dict[str, AgentTool] = {
             description="读取全校待审批自拟题目数、未选题待调剂人数以及开启匿名盲审的答辩场次统计。",
             parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
             func=_get_proposal_and_blind_overview,
+        ),
+        AgentTool(
+            name="get_excellence_and_changes_overview",
+            description="读取当前学年全校中途换题/改题申请、缓答辩申请及优秀毕业论文推优评选与获奖汇总。",
+            parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+            func=_get_excellence_and_changes_overview,
         ),
         TOOL_REGISTRY["get_announcements"],
     )

@@ -14,6 +14,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -254,6 +255,27 @@ class DefenseDeferralRequest(Base, TimestampMixin):
     admin_comment: Mapped[str | None] = mapped_column(String(500))
     admin_reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
     admin_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class ExcellenceNomination(Base, TimestampMixin):
+    """优秀毕业论文(设计)推优评选与全校优秀展馆数据源(G5)."""
+
+    __tablename__ = "excellence_nomination"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    cycle_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), unique=True, index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    teacher_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    academic_year: Mapped[str] = mapped_column(String(32), index=True)
+    award_level: Mapped[str] = mapped_column(String(16), default="COLLEGE", comment="COLLEGE/UNIVERSITY")
+    final_score: Mapped[int | None] = mapped_column(Integer)
+    plagiarism_rate: Mapped[float | None] = mapped_column(Float)
+    nomination_reason: Mapped[str] = mapped_column(Text)
+    nominated_by: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(24), default="NOMINATED", index=True, comment="NOMINATED/APPROVED/REJECTED")
+    review_comment: Mapped[str | None] = mapped_column(String(500))
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 # ============ P3 毕业成果归档 ============

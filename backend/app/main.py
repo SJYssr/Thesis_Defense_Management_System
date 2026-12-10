@@ -101,6 +101,7 @@ from app.modules.auth.router import router as auth_router  # noqa: E402
 from app.modules.dashboard.router import router as dashboard_router  # noqa: E402
 from app.modules.defense.router import router as defense_router  # noqa: E402
 from app.modules.defense.router import rubric_router  # noqa: E402
+from app.modules.excellence.router import router as excellence_router  # noqa: E402
 from app.modules.file.router import router as file_router  # noqa: E402
 from app.modules.final_defense.router import admin_router as final_admin  # noqa: E402
 from app.modules.final_defense.router import student_router as final_student  # noqa: E402
@@ -147,7 +148,7 @@ for r in (
     ann_router, ann_admin, notification_router,
     dashboard_router,
     ai_router, ai_defense_router, ai_material_router, ai_admin_router,
-    task_router, taskbook_router, guidance_router, defense_router, rubric_router, archive_router, audit_router, sysconfig_router,
+    task_router, taskbook_router, guidance_router, defense_router, rubric_router, excellence_router, archive_router, audit_router, sysconfig_router,
     aiprompt_router,
     schedule_router,
     schedule_admin_router,

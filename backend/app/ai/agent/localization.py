@@ -39,6 +39,7 @@ TOOL_LABELS_CN: dict[str, str] = {
     "get_task_book_status": "任务书下发与签收状态查询",
     "get_plagiarism_overview": "毕业材料查重率达标查询",
     "get_proposal_and_blind_overview": "自拟题目与盲审场次概况查询",
+    "get_excellence_and_changes_overview": "换题缓答辩与优秀论文评选统计",
 }
 
 
@@ -113,6 +114,13 @@ STATUS_CN: dict[str, str] = {
     "ONLINE": "线上指导",
     "OFFLINE": "线下当面",
     "WRITTEN": "书面/周报",
+    "PENDING_TEACHER": "待导师初审",
+    "PENDING_ADMIN": "待教务终审",
+    "NOMINATED": "待教务评选",
+    "COLLEGE": "院级优秀",
+    "UNIVERSITY": "校级优秀",
+    "TITLE_ADJUST": "题目微调",
+    "TOPIC_SWITCH": "更换课题",
 }
 
 # 所有可能作为 dict 键或值出现的枚举汇总(分场景优先查专用表)

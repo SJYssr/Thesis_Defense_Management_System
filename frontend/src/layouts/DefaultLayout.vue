@@ -113,6 +113,8 @@ const menus = computed<MenuNode[]>(() => {
         children: [
           { title: '答辩排期', path: '/admin/defense-schedule' },
           { title: '成绩复核', path: '/admin/score-review' },
+          { title: '优秀论文评选', path: '/admin/excellence' },
+          { title: '优秀毕设展馆', path: '/excellence-showcase' },
         ],
       },
       { title: '公告管理', icon: 'horn', path: '/admin/announcements' },
@@ -147,6 +149,7 @@ const menus = computed<MenuNode[]>(() => {
       { title: 'AI 进度分析', icon: 'spark', path: '/teacher/ai-progress', section: 'AI 辅助' },
       { title: '智能指导助手', icon: 'spark', path: '/teacher/ai-assistant' },
       { title: '公告信息', icon: 'horn', path: '/announcements', section: '其他' },
+      { title: '优秀毕设展馆', icon: 'cap', path: '/excellence-showcase' },
       { title: '个人中心', icon: 'userbox', path: '/profile' },
     ])
   }
@@ -169,6 +172,7 @@ const menus = computed<MenuNode[]>(() => {
     { title: '模拟答辩练习', icon: 'spark', path: '/student/ai-defense' },
     { title: '答辩报告', icon: 'doc', path: '/student/ai-report' },
     { title: '公告信息', icon: 'horn', path: '/announcements', section: '系统' },
+    { title: '优秀毕设展馆', icon: 'cap', path: '/excellence-showcase' },
     { title: '个人中心', icon: 'userbox', path: '/profile' },
   ])
 })
