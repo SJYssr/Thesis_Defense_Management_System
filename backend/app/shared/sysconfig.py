@@ -35,6 +35,9 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "score_weight_peer": ("20", "三方总评: 交叉评阅人评分权重(%)", "nonneg_int"),
     "score_weight_defense": ("50", "三方总评: 答辩小组评分权重(%)", "nonneg_int"),
     "score_drop_extremes": ("false", "答辩评委>=3人时是否去掉一个最高分和一个最低分", "bool"),
+    # G5 优秀毕业论文推优门槛
+    "excellence_min_score": ("90", "优秀毕业论文推优最低终期成绩(分)", "nonneg_int"),
+    "excellence_max_plagiarism": ("15", "优秀毕业论文推优允许的最高查重率(%)", "nonneg_int"),
     # P11: AI 配置只有两个自由度 —— 选哪个供应商(ai_provider 表) + 用哪个模型名。
     # Base URL 与 API Key 属于供应商行, 不再按能力各填一遍, 运行期也不读任何 AI 环境变量。
     "ai_chat_provider_id": ("", "会话模型来源供应商 id(ai_provider.id)", "str"),

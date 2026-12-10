@@ -177,6 +177,7 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
                 "get_task_book_status",
                 "get_plagiarism_overview",
                 "get_proposal_and_blind_overview",
+                "get_excellence_and_changes_overview",
                 "get_defense_archive_overview",
                 "get_announcements",
             ]
@@ -202,6 +203,7 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
                 "get_task_book_status",
                 "get_plagiarism_overview",
                 "get_proposal_and_blind_overview",
+                "get_excellence_and_changes_overview",
                 "get_teacher_defense_sessions",
                 "get_student_brief",
             ]

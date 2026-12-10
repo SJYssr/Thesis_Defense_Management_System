@@ -55,6 +55,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'admin/progress', component: () => import('@/views/admin/AdminProgress.vue'), meta: { roles: ['ADMIN'], title: '毕业设计管理 / 毕设进度管理' } },
       { path: 'admin/defense-schedule', component: () => import('@/views/admin/DefenseSchedule.vue'), meta: { roles: ['ADMIN'], title: '毕业设计管理 / 答辩排期' } },
       { path: 'admin/score-review', component: () => import('@/views/admin/ScoreReview.vue'), meta: { roles: ['ADMIN'], title: '毕业设计管理 / 成绩复核' } },
+      { path: 'admin/excellence', component: () => import('@/views/admin/ExcellenceAdmin.vue'), meta: { roles: ['ADMIN'], title: '毕业设计管理 / 优秀论文评选' } },
       { path: 'admin/archive', component: () => import('@/views/admin/ArchiveAdmin.vue'), meta: { roles: ['ADMIN'], title: '毕业设计管理 / 成果归档' } },
       { path: 'admin/announcements', component: () => import('@/views/admin/AnnouncementAdmin.vue'), meta: { roles: ['ADMIN'], title: '毕业设计管理 / 公告管理' } },
       { path: 'admin/users', component: () => import('@/views/admin/UserManagement.vue'), meta: { roles: ['ADMIN'] } },
@@ -65,6 +66,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'admin/ai-logs', component: () => import('@/views/admin/AiUsageLogs.vue'), meta: { roles: ['ADMIN'], title: '系统设置 / AI 调用日志' } },
       { path: 'admin/ai-assistant', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['ADMIN'], title: 'Super-Agent 运维助手' } },
       // ===== 通用 =====
+      { path: 'excellence-showcase', component: () => import('@/views/common/ExcellenceShowcase.vue'), meta: { title: '全校优秀毕设展馆' } },
       { path: 'profile', component: () => import('@/views/common/ProfileView.vue') },
       { path: 'announcements', component: () => import('@/views/common/AnnouncementList.vue') },
     ],

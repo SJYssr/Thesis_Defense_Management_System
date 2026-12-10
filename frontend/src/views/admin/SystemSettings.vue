@@ -57,12 +57,16 @@ const form = reactive({
   score_weight_peer: 20,
   score_weight_defense: 50,
   score_drop_extremes: false,
+  /** 优秀毕业论文推优门槛 */
+  excellence_min_score: 90,
+  excellence_max_plagiarism: 15,
 })
 
 const INT_KEYS = [
   'ai_rate_limit_per_minute', 'max_upload_size_mb', 'max_upload_daily_mb',
   'min_guidance_records', 'max_plagiarism_rate',
   'score_weight_supervisor', 'score_weight_peer', 'score_weight_defense',
+  'excellence_min_score', 'excellence_max_plagiarism',
 ]
 const BOOL_KEYS = ['require_task_book_ack', 'enforce_plagiarism_gate', 'score_composite_enabled', 'score_drop_extremes']
 const compositeWeightSum = computed(() =>
@@ -719,6 +723,14 @@ onMounted(async () => {
           <el-form-item label="答辩小组权重">
             <el-input-number v-model="form.score_weight_defense" :min="0" :max="100" :disabled="!form.score_composite_enabled" />
             <span class="unit">%（当前合计 {{ compositeWeightSum }}%）</span>
+          </el-form-item>
+          <el-form-item label="推优最低成绩">
+            <el-input-number v-model="form.excellence_min_score" :min="60" :max="100" />
+            <span class="unit">分</span>
+          </el-form-item>
+          <el-form-item label="推优最高查重率">
+            <el-input-number v-model="form.excellence_max_plagiarism" :min="0" :max="100" />
+            <span class="unit">%</span>
           </el-form-item>
         </el-form>
       </section>
