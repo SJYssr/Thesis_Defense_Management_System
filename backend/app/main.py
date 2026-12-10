@@ -130,11 +130,11 @@ from app.modules.topic.router import admin_router as topic_admin_router  # noqa:
 from app.modules.topic.router import router as topic_router  # noqa: E402
 from app.modules.topic.router import student_router as topic_student_router  # noqa: E402
 from app.modules.topic.router import teacher_router as topic_teacher_router  # noqa: E402
-from app.modules.user.router import org_router  # noqa: E402
+from app.modules.user.router import admin_org_router, org_router  # noqa: E402
 from app.modules.user.router import router as user_router
 
 for r in (
-    auth_router, user_router, org_router,
+    auth_router, user_router, org_router, admin_org_router,
     topic_router, topic_student_router, topic_teacher_router, topic_admin_router,
     sel_router, sel_teacher_router, sel_admin_router,
     opening_student, opening_teacher, opening_admin,

@@ -148,6 +148,19 @@ export const userAdminApi = {
   teachers: () => request.get('/org/teachers'),
 }
 
+export const orgAdminApi = {
+  tree: () => request.get('/admin/org/tree'),
+  createCollege: (data: { name: string; code?: string }) => request.post('/admin/org/colleges', data),
+  updateCollege: (id: number, data: { name: string; code?: string }) => request.put(`/admin/org/colleges/${id}`, data),
+  deleteCollege: (id: number) => request.delete(`/admin/org/colleges/${id}`),
+  createMajor: (data: { college_id: number; name: string; code?: string }) => request.post('/admin/org/majors', data),
+  updateMajor: (id: number, data: { college_id: number; name: string; code?: string }) => request.put(`/admin/org/majors/${id}`, data),
+  deleteMajor: (id: number) => request.delete(`/admin/org/majors/${id}`),
+  createClass: (data: { major_id: number; name: string; grade?: string }) => request.post('/admin/org/classes', data),
+  updateClass: (id: number, data: { major_id: number; name: string; grade?: string }) => request.put(`/admin/org/classes/${id}`, data),
+  deleteClass: (id: number) => request.delete(`/admin/org/classes/${id}`),
+}
+
 export const operationLogApi = {
   list: (params: Record<string, unknown>) => request.get('/admin/operation-logs', { params }),
 }
