@@ -161,7 +161,30 @@
                 class="state-alert" type="info" :closable="false"
                 title="材料审核不再单独评分：正式成绩以答辩成绩（DefenseResult.score）为准"
               />
-              <div class="sec-title"><i class="sec-icon green" />指导意见（退回修改 / 不通过时必填）</div>
+              <div class="sec-title" style="display:flex;align-items:center;justify-content:space-between">
+                <span><i class="sec-icon green" />指导意见（退回修改 / 不通过时必填）</span>
+                <el-button v-if="aiEnabled" link type="primary" size="small" :loading="aiAssisting" @click="runStageAiAssist">
+                  AI 辅审摘要与评语建议
+                </el-button>
+              </div>
+              <div v-if="aiAssistResult || aiAssisting" style="margin-bottom:10px;padding:10px 12px;background:#f4faf7;border:1px solid #d7e5de;border-radius:8px;font-size:12.5px">
+                <div v-if="aiAssisting && !aiAssistResult" style="color:#52525b">正在读取学生材料并执行校标术语体检与摘要分析...</div>
+                <template v-else-if="aiAssistResult">
+                  <div style="font-weight:600;color:#1b5e4a;margin-bottom:4px">
+                    AI 辅审摘要
+                    <el-tag v-if="aiAssistResult.terminology?.issue_count" size="small" type="warning" effect="plain" style="margin-left:6px">
+                      术语大小写提醒 {{ aiAssistResult.terminology.issue_count }} 处
+                    </el-tag>
+                  </div>
+                  <p style="margin:0 0 6px;color:#27272a;line-height:1.6">{{ aiAssistResult.summary }}</p>
+                  <ul v-if="aiAssistResult.weaknesses?.length" style="margin:0 0 8px;padding-left:18px;color:#52525b;line-height:1.6">
+                    <li v-for="(w, i) in aiAssistResult.weaknesses" :key="i">{{ w }}</li>
+                  </ul>
+                  <div style="display:flex;justify-content:flex-end">
+                    <el-button size="small" type="primary" plain @click="applySuggestedComment">一键填入建议评语</el-button>
+                  </div>
+                </template>
+              </div>
               <el-input v-model="comment" type="textarea" :rows="4" maxlength="500" show-word-limit placeholder="请输入审核意见" />
             </template>
             <el-alert
@@ -201,10 +224,37 @@ import { useReviewList } from '@/utils/reviewList'
 import { stageApi, type StageDecision } from '@/api/business'
 import ReviewHistory from '@/components/ReviewHistory.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
+import { aiEnabled } from '@/stores/app'
+import { streamWorkflowAssist } from '@/utils/aiWorkflow'
 import { downloadBlob } from '@/utils/download'
 
 const diffVisible = ref(false)
 const exportingDocx = ref(false)
+const aiAssisting = ref(false)
+const aiAssistResult = ref<any>(null)
+
+async function runStageAiAssist() {
+  if (!current.value?.id || aiAssisting.value) return
+  aiAssisting.value = true
+  aiAssistResult.value = null
+  try {
+    const res = await streamWorkflowAssist('stage_review_assist', {
+      stage: stage.value,
+      report_id: current.value.id,
+    }, { onError: (m) => ElMessage.warning(m) })
+    if (res) aiAssistResult.value = res
+  } catch (e: any) {
+    ElMessage.warning(e?.message || 'AI 辅审暂不可用')
+  } finally {
+    aiAssisting.value = false
+  }
+}
+
+function applySuggestedComment() {
+  if (!aiAssistResult.value?.suggested_comment) return
+  comment.value = String(aiAssistResult.value.suggested_comment).slice(0, 500)
+  ElMessage.success('已填入建议审核评语，可自由微调')
+}
 
 async function exportCurrentDocx() {
   if (!current.value?.id) return

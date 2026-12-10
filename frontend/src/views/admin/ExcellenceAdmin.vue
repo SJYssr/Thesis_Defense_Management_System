@@ -3,7 +3,28 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { excellenceApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
+import { aiEnabled } from '@/stores/app'
+import { streamWorkflowAssist } from '@/utils/aiWorkflow'
 import { downloadBlob } from '@/utils/download'
+
+const draftingReason = ref(false)
+async function draftNominationReason() {
+  if (!nomForm.cycle_id || draftingReason.value) return
+  draftingReason.value = true
+  try {
+    const res = await streamWorkflowAssist('excellence_reason', { cycle_id: nomForm.cycle_id }, {
+      onError: (m) => ElMessage.warning(m),
+    })
+    if (res?.nomination_reason) {
+      nomForm.nomination_reason = res.nomination_reason
+      ElMessage.success('已生成规范推荐理由')
+    }
+  } catch (e: any) {
+    ElMessage.warning(e?.message || 'AI 起草推荐理由暂不可用')
+  } finally {
+    draftingReason.value = false
+  }
+}
 
 const activeTab = ref('nominations')
 const years = ref<string[]>([])
@@ -247,6 +268,9 @@ onMounted(async () => {
           </el-radio-group>
         </el-form-item>
         <el-form-item label="推荐理由">
+          <div v-if="aiEnabled" style="width:100%;display:flex;justify-content:flex-end;margin-bottom:4px">
+            <el-button link type="primary" size="small" :loading="draftingReason" @click="draftNominationReason">AI 起草规范推荐理由</el-button>
+          </div>
           <el-input v-model="nomForm.nomination_reason" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="填写推优说明与亮点摘要" />
         </el-form-item>
       </el-form>

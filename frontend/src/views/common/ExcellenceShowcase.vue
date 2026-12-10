@@ -4,7 +4,44 @@ import { ElMessage } from 'element-plus'
 import { excellenceApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
 import { useUserStore } from '@/stores/user'
+import { aiEnabled } from '@/stores/app'
+import { streamWorkflowAssist } from '@/utils/aiWorkflow'
 import { downloadBlob } from '@/utils/download'
+
+const digestMap = reactive<Record<number, { loading: boolean; data: any }>>({})
+async function loadDigest(item: any) {
+  if (!item?.id) return
+  if (digestMap[item.id]?.loading) return
+  digestMap[item.id] = { loading: true, data: null }
+  try {
+    const res = await streamWorkflowAssist('showcase_digest', { nomination_id: item.id }, {
+      onError: (m) => ElMessage.warning(m),
+    })
+    digestMap[item.id] = { loading: false, data: res }
+  } catch (e: any) {
+    digestMap[item.id] = { loading: false, data: null }
+    ElMessage.warning(e?.message || 'AI 亮点速览暂不可用')
+  }
+}
+
+const draftingReason = ref(false)
+async function draftNominationReason() {
+  if (!nomForm.cycle_id || draftingReason.value) return
+  draftingReason.value = true
+  try {
+    const res = await streamWorkflowAssist('excellence_reason', { cycle_id: nomForm.cycle_id }, {
+      onError: (m) => ElMessage.warning(m),
+    })
+    if (res?.nomination_reason) {
+      nomForm.nomination_reason = res.nomination_reason
+      ElMessage.success('已生成规范推优推荐理由')
+    }
+  } catch (e: any) {
+    ElMessage.warning(e?.message || 'AI 起草推荐理由暂不可用')
+  } finally {
+    draftingReason.value = false
+  }
+}
 
 const userStore = useUserStore()
 const canNominate = computed(() => userStore.role === 'TEACHER' || userStore.role === 'ADMIN')
@@ -141,7 +178,17 @@ onMounted(async () => {
               <span class="reason-label">评审推荐理由：</span>{{ item.nomination_reason }}
             </div>
 
+            <div v-if="digestMap[item.id]?.data" class="digest-box">
+              <div class="digest-one">{{ digestMap[item.id].data.one_liner }}</div>
+              <ul v-if="digestMap[item.id].data.highlights?.length">
+                <li v-for="(h, hi) in digestMap[item.id].data.highlights" :key="hi">{{ h }}</li>
+              </ul>
+            </div>
+
             <div class="card-foot">
+              <el-button v-if="aiEnabled" size="small" link type="primary" :loading="digestMap[item.id]?.loading" @click="loadDigest(item)">
+                {{ digestMap[item.id]?.data ? '刷新 AI 亮点速览' : 'AI 一句话读懂亮点' }}
+              </el-button>
               <el-button v-if="item.full_text_allowed" type="primary" size="small" plain @click="downloadFile(item)">
                 下载公开全文（{{ item.public_file_name }}）
               </el-button>
@@ -214,6 +261,9 @@ onMounted(async () => {
           </el-radio-group>
         </el-form-item>
         <el-form-item label="推荐理由">
+          <div v-if="aiEnabled" style="width:100%;display:flex;justify-content:flex-end;margin-bottom:4px">
+            <el-button link type="primary" size="small" :loading="draftingReason" @click="draftNominationReason">AI 起草规范推荐理由</el-button>
+          </div>
           <el-input v-model="nomForm.nomination_reason" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="说明论文选题价值、学术规范、创新点或工程应用成果" />
         </el-form-item>
       </el-form>
@@ -241,6 +291,9 @@ onMounted(async () => {
 .abstract { margin: 0; font-size: 13px; line-height: 1.65; color: #3f3f46; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .reason-box { background: #f8f8f5; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #52525b; line-height: 1.55; }
 .reason-label { font-weight: 600; color: #27272a; }
-.card-foot { margin-top: auto; padding-top: 6px; display: flex; align-items: center; justify-content: flex-end; }
+.card-foot { margin-top: auto; padding-top: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.digest-box { background: #f4faf7; border: 1px solid #d7e5de; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #27272a; }
+.digest-one { font-weight: 600; color: #1b5e4a; margin-bottom: 4px; }
+.digest-box ul { margin: 0; padding-left: 16px; line-height: 1.55; color: #3f3f46; }
 .muted { color: #909399; font-size: 12px; }
 </style>

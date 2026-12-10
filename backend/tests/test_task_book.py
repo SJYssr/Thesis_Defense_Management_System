@@ -157,9 +157,9 @@ class TaskBookTest(unittest.TestCase):
         raw = build_task_book_docx(self.db, cycle, tb)
         doc = Document(io.BytesIO(raw))
         full_text = "\n".join(p.text for p in doc.paragraphs)
-        table_text = "\n".join(c.text for row in doc.tables[0].rows for c in row.cells)
-        self.assertIn("本科毕业设计（论文）任务书", full_text)
-        self.assertIn("完成混合检索内核", full_text)
+        table_text = "\n".join(c.text for tbl in doc.tables for row in tbl.rows for c in row.cells)
+        self.assertIn("毕业论文（设计）任务书", full_text)
+        self.assertIn("完成混合检索内核", table_text)
         self.assertIn("周同学", table_text)
         self.assertIn("智能检索毕业设计系统", table_text)
 
