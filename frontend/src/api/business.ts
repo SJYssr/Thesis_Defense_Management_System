@@ -5,7 +5,12 @@ import type { ApiEnvelope, OverdueScanResult } from '@/types/api'
 export const topicApi = {
   list: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/topics', { params, signal }),
   detail: (id: number) => request.get(`/topics/${id}`),
+  propose: (data: Record<string, unknown>) => request.post('/student/topics/propose', data),
+  myProposals: () => request.get('/student/topics/my-proposals'),
   teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/topics', { params, signal }),
+  teacherProposals: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/topics/proposals', { params, signal }),
+  approveProposal: (id: number, comment?: string) => request.post(`/teacher/topics/${id}/approve-proposal`, { comment }),
+  rejectProposal: (id: number, comment: string) => request.post(`/teacher/topics/${id}/reject-proposal`, { comment }),
   create: (data: Record<string, unknown>) => request.post('/teacher/topics', data),
   update: (id: number, data: Record<string, unknown>) => request.put(`/teacher/topics/${id}`, data),
   remove: (id: number) => request.delete(`/teacher/topics/${id}`),
@@ -30,6 +35,8 @@ export const selectionApi = {
   adminList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/admin/selections', { params, signal }),
   adminApprove: (id: number, comment?: string) => request.post(`/admin/selections/${id}/approve`, { comment }),
   adminReject: (id: number, comment?: string) => request.post(`/admin/selections/${id}/reject`, { comment }),
+  unassignedStudents: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/admin/selections/unassigned-students', { params, signal }),
+  allocate: (data: { student_id: number; topic_id: number; reason?: string }) => request.post('/admin/selections/allocate', data),
 }
 
 // ---------- 阶段报告(开题/中期/终期 通用) ----------

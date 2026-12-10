@@ -8,10 +8,29 @@
         <p>浏览全部已发布题目，每个学生仅可最终选择一个题目</p>
       </div>
       <div class="heading-right">
+        <el-button type="primary" plain @click="openPropose">申报自拟题目</el-button>
         <el-button @click="$router.push('/student/selection')">查看我的选题</el-button>
         <ViewModeToggle v-model="viewMode" storage-key="gx:view:student-topics" />
       </div>
     </header>
+
+    <!-- 我的自拟题目申报状态 -->
+    <div v-if="proposals.length" class="proposal-strip">
+      <div class="ps-head">
+        <strong>我的自拟题目申报（{{ proposals.length }}）</strong>
+        <el-button link type="primary" size="small" @click="openPropose">再次申报</el-button>
+      </div>
+      <div class="ps-list">
+        <div v-for="p in proposals" :key="p.id" class="ps-row">
+          <div class="ps-main">
+            <span class="ps-title">{{ p.title }}</span>
+            <span class="ps-meta">意向导师：{{ p.teacher_name || '—' }} · {{ p.topic_type || '综合' }}</span>
+            <p v-if="p.proposal_comment" class="ps-comment">审核意见：{{ p.proposal_comment }}</p>
+          </div>
+          <span class="ps-badge" :class="proposalClass(p.status)">{{ proposalStatusCn(p.status) }}</span>
+        </div>
+      </div>
+    </div>
 
     <!-- 筛选区 -->
     <div class="filter-card">
@@ -171,6 +190,49 @@
         <el-button type="primary" :loading="applying" @click="submitApply">提交申请</el-button>
       </template>
     </el-dialog>
+
+    <!-- 申报自拟题目 -->
+    <el-dialog v-model="proposeVisible" title="申报自拟题目" width="600px" append-to-body destroy-on-close>
+      <el-form label-position="top">
+        <el-form-item label="意向指导教师" required>
+          <el-select v-model="proposeForm.teacher_id" filterable placeholder="请选择意向指导教师" style="width: 100%">
+            <el-option
+              v-for="t in teachers"
+              :key="t.id"
+              :label="`${t.real_name}${t.title ? `（${t.title}）` : ''}${t.department ? ` · ${t.department}` : ''}`"
+              :value="t.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="题目名称" required>
+          <el-input v-model="proposeForm.title" maxlength="255" placeholder="请输入自拟题目名称" />
+        </el-form-item>
+        <div class="propose-grid2">
+          <el-form-item label="题目方向">
+            <el-select v-model="proposeForm.topic_type" filterable allow-create default-first-option style="width: 100%">
+              <el-option v-for="t in typeOptions" :key="t" :label="t" :value="t" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="预估难度">
+            <el-select v-model="proposeForm.difficulty" style="width: 100%">
+              <el-option label="简单" value="EASY" />
+              <el-option label="中等" value="MEDIUM" />
+              <el-option label="困难" value="HARD" />
+            </el-select>
+          </el-form-item>
+        </div>
+        <el-form-item label="题目背景与研究内容（至少 10 字）" required>
+          <el-input v-model="proposeForm.description" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="请描述自拟题目的来源背景、拟解决的问题与核心功能" />
+        </el-form-item>
+        <el-form-item label="预期成果与技术路线（选填）">
+          <el-input v-model="proposeForm.requirements" type="textarea" :rows="3" maxlength="2000" show-word-limit placeholder="如技术栈、预期交付物、实验指标等" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="proposeVisible = false">取消</el-button>
+        <el-button type="primary" :loading="proposing" @click="submitPropose">提交自拟申报</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -193,6 +255,51 @@ function readViewMode(key: string): 'table' | 'card' {
 
 const viewMode = ref<'table' | 'card'>(readViewMode('gx:view:student-topics'))
 const majors = ref<{ id: number; name: string }[]>([])
+const teachers = ref<{ id: number; real_name: string; title?: string; department?: string }[]>([])
+const proposals = ref<any[]>([])
+const proposeVisible = ref(false)
+const proposing = ref(false)
+const proposeForm = reactive({
+  teacher_id: null as number | null,
+  title: '',
+  topic_type: '软件开发',
+  difficulty: 'MEDIUM',
+  description: '',
+  requirements: '',
+})
+
+function proposalStatusCn(s: string) {
+  if (s === 'PROPOSED') return '待导师审批'
+  if (s === 'PROPOSAL_REJECTED') return '已退回修改'
+  return '已批准立项'
+}
+function proposalClass(s: string) {
+  if (s === 'PROPOSED') return 'ps-pending'
+  if (s === 'PROPOSAL_REJECTED') return 'ps-rejected'
+  return 'ps-approved'
+}
+async function loadProposals() {
+  try {
+    proposals.value = (await topicApi.myProposals()).data || []
+  } catch { /* 忽略 */ }
+}
+function openPropose() {
+  Object.assign(proposeForm, { teacher_id: null, title: '', topic_type: '软件开发', difficulty: 'MEDIUM', description: '', requirements: '' })
+  proposeVisible.value = true
+}
+async function submitPropose() {
+  if (!proposeForm.teacher_id) { ElMessage.warning('请选择意向指导教师'); return }
+  if (proposeForm.title.trim().length < 2) { ElMessage.warning('请填写题目名称'); return }
+  if (proposeForm.description.trim().length < 10) { ElMessage.warning('题目背景与研究内容至少 10 个字'); return }
+  proposing.value = true
+  try {
+    await topicApi.propose({ ...proposeForm })
+    ElMessage.success('自拟题目已提交，请等待意向导师审核')
+    proposeVisible.value = false
+    await loadProposals()
+  } catch { /* 拦截器已提示 */ }
+  finally { proposing.value = false }
+}
 const topicType = ref('')
 const query = reactive({ keyword: '', difficulty: '', major_id: null as number | null })
 const { page, pageSize, rows: items, total, loading, load, reload, search: onSearch } = usePagedList<any>(
@@ -255,7 +362,9 @@ async function submitApply() {
 
 onMounted(async () => {
   load()
+  loadProposals()
   try { majors.value = (await userAdminApi.majors()).data } catch { /* 忽略 */ }
+  try { teachers.value = (await userAdminApi.teachers()).data || [] } catch { /* 忽略 */ }
 })
 </script>
 
@@ -387,6 +496,25 @@ onMounted(async () => {
   line-height: 1.7;
 }
 .apply-topic { font-size: 14px; font-weight: 600; color: #18181b; margin: 0 0 12px; }
+.proposal-strip {
+  background: #fff;
+  border: 1px solid #e6e6e1;
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
+}
+.ps-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 13.5px; color: #18181b; }
+.ps-list { display: flex; flex-direction: column; gap: 8px; }
+.ps-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 12px; background: #fafaf8; border-radius: 8px; border: 1px solid #efefe9; }
+.ps-main { min-width: 0; flex: 1; }
+.ps-title { display: block; font-size: 13.5px; font-weight: 600; color: #18181b; word-break: break-word; }
+.ps-meta { font-size: 12px; color: #71717a; }
+.ps-comment { margin: 4px 0 0; font-size: 12px; color: #925b0a; }
+.ps-badge { font-size: 11.5px; font-weight: 500; padding: 2px 9px; border-radius: 5px; white-space: nowrap; flex-shrink: 0; }
+.ps-pending { color: #925b0a; background: #fdf6e7; }
+.ps-approved { color: #1b5e4a; background: #edf5f1; }
+.ps-rejected { color: #9f2831; background: #fceef0; }
+.propose-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 @media (max-width: 1100px) {
   .topic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

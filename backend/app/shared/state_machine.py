@@ -140,9 +140,11 @@ _STAGE_SUBMIT_FROM = frozenset({"NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_
 
 # ---------- 转移表(严格对齐 docs/refactor-plan.md §4) ----------
 _RULES: tuple[Rule, ...] = (
-    # --- 题目(教师侧, 决策权在指导教师/管理员) ---
+    # --- 题目(教师侧出题 + 学生自拟审核, 决策权在指导教师/管理员) ---
     Rule(TOPIC, "publish", frozenset({"DRAFT"}), "PUBLISHED", _REVIEWER),
     Rule(TOPIC, "close", frozenset({"PUBLISHED"}), "CLOSED", _REVIEWER),
+    Rule(TOPIC, "propose_approve", frozenset({"PROPOSED"}), "PUBLISHED", _REVIEWER),
+    Rule(TOPIC, "propose_reject", frozenset({"PROPOSED"}), "PROPOSAL_REJECTED", _REVIEWER, require_comment=True),
     # --- 选题 ---
     Rule(SELECTION, "submit", frozenset({"PENDING"}), "PENDING", _STUDENT),
     Rule(SELECTION, "approve", frozenset({"PENDING"}), "APPROVED", _REVIEWER),
@@ -381,7 +383,7 @@ def _apply_effects(db: Session, rule: Rule, obj: Any, actor: Any,
     if rule.action == "revoke" and hasattr(obj, "archived_at"):
         # 撤回即不再算归档, 残留 archived_at 会让归档率与时间轴谎报
         obj.archived_at = None
-    if rule.action == "publish":
+    if rule.action in ("publish", "propose_approve"):
         # 各表发布时间列名不统一: defense 用 published_at, topic/announcement 用 publish_time
         if hasattr(obj, "published_at"):
             obj.published_at = ts
@@ -392,6 +394,8 @@ def _apply_effects(db: Session, rule: Rule, obj: Any, actor: Any,
             obj.published_by = actor_id
         if hasattr(obj, "publisher_id") and getattr(obj, "publisher_id", None) is None:
             obj.publisher_id = actor_id
+    if rule.action in ("propose_approve", "propose_reject") and hasattr(obj, "proposal_comment"):
+        obj.proposal_comment = comment
     if rule.action == "withdraw":
         if hasattr(obj, "withdrawn_at"):
             obj.withdrawn_at = ts

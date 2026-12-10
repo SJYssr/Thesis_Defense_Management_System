@@ -16,8 +16,76 @@
       </div>
     </div>
 
+    <!-- 顶部标签切换：我的出题 / 学生自拟审批 -->
+    <div class="mode-tabs">
+      <button class="mode-tab" :class="{ active: activeTab === 'mine' }" @click="activeTab = 'mine'">
+        我的出题（{{ summary.total }}）
+      </button>
+      <button class="mode-tab" :class="{ active: activeTab === 'proposals' }" @click="switchToProposals">
+        学生自拟审批
+        <span v-if="pendingProposalsCount" class="mode-badge">{{ pendingProposalsCount }}</span>
+      </button>
+    </div>
+
+    <!-- 学生自拟审批面板 -->
+    <div v-if="activeTab === 'proposals'" class="table-card">
+      <div class="proposal-toolbar">
+        <el-input v-model="propQuery.keyword" placeholder="搜索学生姓名 / 学号 / 自拟题目" clearable style="width: 260px" @keyup.enter="loadProposals" />
+        <el-select v-model="propQuery.status" placeholder="全部状态" clearable style="width: 140px" @change="loadProposals">
+          <el-option label="待审批" value="PROPOSED" />
+          <el-option label="已批准立项" value="CLOSED" />
+          <el-option label="已退回" value="PROPOSAL_REJECTED" />
+        </el-select>
+        <el-button type="primary" @click="loadProposals">查询</el-button>
+      </div>
+      <el-table v-loading="propLoading" :data="proposalRows" class="topic-table" empty-text="暂无学生自拟题目申报">
+        <el-table-column label="申报学生" width="130">
+          <template #default="{ row }">
+            <div class="stu-cell">
+              <strong>{{ row.proposer_student_name || '—' }}</strong>
+              <small>{{ row.proposer_student_no || '' }}</small>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="自拟题目与背景" min-width="260">
+          <template #default="{ row }">
+            <div class="prop-cell">
+              <span class="topic-title">{{ row.title }}</span>
+              <p v-if="row.description" class="prop-desc">{{ row.description }}</p>
+              <p v-if="row.proposal_comment" class="prop-comment">审核意见：{{ row.proposal_comment }}</p>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="方向 / 难度" width="110" align="center">
+          <template #default="{ row }">
+            <span>{{ row.topic_type || '综合' }}</span>
+            <small class="prop-sub">{{ DIFF_CN[row.difficulty || ''] || '中等' }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="96" align="center">
+          <template #default="{ row }">
+            <span class="status-tag" :class="row.status === 'PROPOSED' ? 's-pending' : row.status === 'PROPOSAL_REJECTED' ? 's-closed' : 's-published'">
+              {{ row.status === 'PROPOSED' ? '待审批' : row.status === 'PROPOSAL_REJECTED' ? '已退回' : '已立项' }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="申报时间" width="152" align="center">
+          <template #default="{ row }">{{ (row.created_at || '').replace('T', ' ').slice(0, 19) || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="150" align="center">
+          <template #default="{ row }">
+            <template v-if="row.status === 'PROPOSED'">
+              <el-button link type="primary" size="small" @click="onApproveProposal(row)">批准立项</el-button>
+              <el-button link type="danger" size="small" @click="onRejectProposal(row)">退回</el-button>
+            </template>
+            <span v-else class="muted">已处理</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
     <!-- 主体两栏 -->
-    <div class="topic-layout">
+    <div v-else class="topic-layout">
       <div class="topic-main">
         <!-- 筛选区 -->
         <div class="filter-card">
@@ -227,6 +295,61 @@ const TYPE_PRESETS = Object.keys(TYPE_CLASS).filter(t => t !== '其他')
 const DIFF_CN: Record<string, string> = { EASY: '简单', MEDIUM: '中等', HARD: '困难' }
 
 const saving = ref(false)
+const activeTab = ref<'mine' | 'proposals'>('mine')
+const propLoading = ref(false)
+const proposalRows = ref<any[]>([])
+const pendingProposalsCount = ref(0)
+const propQuery = reactive({ keyword: '', status: '' })
+
+async function loadProposals() {
+  propLoading.value = true
+  try {
+    const res = await topicApi.teacherProposals({
+      page: 1,
+      page_size: 50,
+      status: propQuery.status || undefined,
+      keyword: propQuery.keyword.trim() || undefined,
+    })
+    proposalRows.value = res.data.items || []
+    const pendingRes = await topicApi.teacherProposals({ page: 1, page_size: 1, status: 'PROPOSED' })
+    pendingProposalsCount.value = pendingRes.data.total || 0
+  } finally {
+    propLoading.value = false
+  }
+}
+function switchToProposals() {
+  activeTab.value = 'proposals'
+  loadProposals()
+}
+async function onApproveProposal(row: any) {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `批准后将自动为 ${row.proposer_student_name} 完成选题立项并进入开题阶段，可填写审核意见（选填）：`,
+      '批准学生自拟题目',
+      { confirmButtonText: '确认立项', cancelButtonText: '取消', inputPlaceholder: '如：课题方向明确，同意立项' },
+    )
+    await topicApi.approveProposal(row.id, value || undefined)
+    ElMessage.success('已批准立项并自动完成学生选题')
+    await Promise.all([loadProposals(), refresh()])
+  } catch { /* 取消或已提示 */ }
+}
+async function onRejectProposal(row: any) {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `请填写退回「${row.title}」的修改意见或原因（必填）：`,
+      '退回自拟题目申报',
+      {
+        confirmButtonText: '确认退回',
+        cancelButtonText: '取消',
+        inputPlaceholder: '请说明需要调整的方向或范围',
+        inputValidator: (v: string) => Boolean(v && v.trim()) || '退回意见不能为空',
+      },
+    )
+    await topicApi.rejectProposal(row.id, value.trim())
+    ElMessage.success('已退回学生自拟申报')
+    await loadProposals()
+  } catch { /* 取消或已提示 */ }
+}
 const selected = ref<TopicRow[]>([])
 const summary = reactive({ total: 0, published: 0, draft: 0, closed: 0 })
 const query = reactive({ keyword: '', topicType: '', status: '' })
@@ -384,11 +507,46 @@ async function onBatchDelete() {
   await refresh()
 }
 
-onMounted(refresh)
+onMounted(() => {
+  refresh()
+  topicApi.teacherProposals({ page: 1, page_size: 1, status: 'PROPOSED' })
+    .then(res => { pendingProposalsCount.value = res.data.total || 0 })
+    .catch(() => {})
+})
 </script>
 
 <style scoped>
 /* 统计卡 */
+.mode-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.mode-tab {
+  border: 1px solid #e6e6e1;
+  background: #fff;
+  color: #52525b;
+  padding: 7px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+.mode-tab.active { background: #1b5e4a; border-color: #1b5e4a; color: #fff; }
+.mode-badge {
+  background: #dc2626;
+  color: #fff;
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 99px;
+  line-height: 17px;
+}
+.proposal-toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.stu-cell { display: flex; flex-direction: column; gap: 2px; }
+.stu-cell small, .prop-sub { display: block; font-size: 11px; color: #71717a; }
+.prop-cell { display: flex; flex-direction: column; gap: 3px; }
+.prop-desc { margin: 0; font-size: 12px; color: #52525b; line-height: 1.5; word-break: break-word; }
+.prop-comment { margin: 0; font-size: 12px; color: #925b0a; }
 .stat-cards {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
