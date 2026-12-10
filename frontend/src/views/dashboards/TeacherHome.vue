@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import SectionContent from '@/components/SectionContent.vue'
+import AiBriefCard from '@/components/AiBriefCard.vue'
 import { usePageSection } from '@/utils/usePageSection'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { useUserStore } from '@/stores/user'
@@ -161,6 +162,9 @@ watch(() => activity.status, status => {
         </span>
       </button>
     </div>
+
+    <!-- ===== AI 今日行动简报 ===== -->
+    <AiBriefCard />
 
     <!-- ===== 我的任务 + 我的学生情况 ===== -->
     <div class="mid-row">

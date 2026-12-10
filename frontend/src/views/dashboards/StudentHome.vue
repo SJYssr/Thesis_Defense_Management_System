@@ -7,6 +7,7 @@ import { progressApi } from '@/api/business'
 import { useUserStore } from '@/stores/user'
 import { aiEnabled } from '@/stores/app'
 import ProcessTimeline from '@/components/ProcessTimeline.vue'
+import AiBriefCard from '@/components/AiBriefCard.vue'
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -55,6 +56,7 @@ const plagiarismText = computed(() => {
     </header>
 
     <!-- 课题与进度总览卡片 -->
+    <AiBriefCard />
     <section class="page-card overview-card">
       <div v-if="progress.status === 'loading'" aria-label="正在加载课题" aria-busy="true">
         <el-skeleton :rows="2" />
