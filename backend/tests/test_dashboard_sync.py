@@ -50,7 +50,7 @@ class DashboardSyncTest(unittest.TestCase):
             GraduationTopic(id=30, teacher_id=10, title="已定课题A", max_students=1, status="CLOSED", origin="TEACHER"),
             GraduationTopic(
                 id=31, teacher_id=10, title="学生自拟课题B", max_students=1,
-                status="PENDING_REVIEW", origin="STUDENT_PROPOSED", proposer_student_id=20,
+                status="PROPOSED", origin="STUDENT", proposer_student_id=20,
                 created_at=datetime.now(),
             ),
         ])

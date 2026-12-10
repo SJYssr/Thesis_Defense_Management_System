@@ -1029,8 +1029,8 @@ def _get_proposal_and_blind_overview(db: Session, ctx: AgentContext, limit: Any 
     cap = _clean_top_k(limit, default=10)
 
     prop_q = select(GraduationTopic).where(
-        GraduationTopic.origin == "STUDENT_PROPOSED",
-        GraduationTopic.status == "PENDING_REVIEW",
+        GraduationTopic.origin == "STUDENT",
+        GraduationTopic.status == "PROPOSED",
         GraduationTopic.deleted_at.is_(None),
     )
     if role == "TEACHER":

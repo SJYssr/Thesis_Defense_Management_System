@@ -53,12 +53,12 @@ class SuperAgentNewToolsTest(unittest.TestCase):
             GraduationTopic(id=30, teacher_id=10, title="张导师题目", max_students=1, status="CLOSED", origin="TEACHER"),
             GraduationTopic(
                 id=31, teacher_id=10, title="甲自拟题目", max_students=1,
-                status="PENDING_REVIEW", origin="STUDENT_PROPOSED", proposer_student_id=20,
+                status="PROPOSED", origin="STUDENT", proposer_student_id=20,
                 created_at=datetime.now(),
             ),
             GraduationTopic(
                 id=32, teacher_id=11, title="乙自拟题目", max_students=1,
-                status="PENDING_REVIEW", origin="STUDENT_PROPOSED", proposer_student_id=21,
+                status="PROPOSED", origin="STUDENT", proposer_student_id=21,
                 created_at=datetime.now(),
             ),
         ])
