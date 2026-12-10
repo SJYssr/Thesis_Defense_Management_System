@@ -33,7 +33,7 @@ from app.core.permissions import (
 from app.core.response import ResponseUtil
 from app.db.redis import RedisKeys, redis_client
 from app.db.session import get_db
-from app.models.ai import AIConversation, AIDefenseSession, AIDefenseTurn, AIDocument, AIMessage
+from app.models.ai import AIConversation, AIDefenseSession, AIDefenseTurn, AIDocument, AIDocumentChunk, AIMessage
 from app.models.enums import AIDocumentType
 from app.shared.storage import pathlib_suffix, read_upload
 from app.shared.upload_policy import (
@@ -124,6 +124,67 @@ def list_documents(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=10
         "created_at": d.created_at.isoformat() if d.created_at else None,
     } for d, file_size, uploaded in rows]
     return ResponseUtil.page(items, total, page, size)
+
+
+@router.get("/documents/{doc_id}/chunks")
+def list_document_chunks(
+    doc_id: int,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    keyword: str | None = None,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """查看已索引知识库文档的切片(Chunk)明细(严格按角色与学生归属隔离)."""
+    from app.shared.query import paginate
+
+    doc = db.get(AIDocument, doc_id)
+    if doc is None:
+        raise ResourceNotFoundException("文档不存在或无权访问")
+    if user.role == "STUDENT":
+        if doc.scope == "STUDENT" and doc.student_id != user.profile_id:
+            raise ResourceNotFoundException("文档不存在或无权访问")
+    elif user.role == "TEACHER":
+        if doc.scope != "GLOBAL":
+            raise ResourceNotFoundException("文档不存在或无权访问")
+    elif user.role != "ADMIN":
+        raise PermissionDeniedException("无权查看文档切片")
+
+    rows, total = paginate(
+        db,
+        select(AIDocumentChunk).order_by(AIDocumentChunk.chunk_index.asc(), AIDocumentChunk.id.asc()),
+        filters=[AIDocumentChunk.document_id == doc.id],
+        page=page,
+        size=size,
+        keyword=keyword,
+        keyword_fields=(AIDocumentChunk.content, AIDocumentChunk.section_title),
+    )
+    items = [
+        {
+            "id": c.id,
+            "chunk_index": c.chunk_index,
+            "section_title": c.section_title,
+            "content": c.content,
+            "token_count": c.token_count,
+            "vector_indexed": bool(c.vector_key or c.embedding),
+            "created_at": c.created_at.isoformat() if c.created_at else None,
+        }
+        for c in rows
+    ]
+    return ResponseUtil.success({
+        "document": {
+            "id": doc.id,
+            "document_name": doc.document_name,
+            "document_type": doc.document_type,
+            "index_status": doc.index_status,
+            "status_cn": STATUS_CN.get(doc.index_status, doc.index_status),
+            "chunk_count": doc.chunk_count,
+        },
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": size,
+    })
 
 
 @router.get("/rag/config")
