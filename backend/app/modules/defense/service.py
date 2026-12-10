@@ -377,8 +377,59 @@ def compute_result(db: Session, assignment: DefenseAssignment, rubric: ReviewRub
 
 # ============ 场次序列化 ============
 
+def is_blind_viewer(session: DefenseSession, cycle: GraduationCycle | None, viewer) -> bool:
+    """盲审场次下, 非直属导师的评委教师须严格脱敏; 管理员/学生本人/直属导师可见完整身份."""
+    if not getattr(session, "is_blind", False) or viewer is None:
+        return False
+    role = getattr(viewer, "role", None)
+    if role != "TEACHER":
+        return False
+    profile_id = getattr(viewer, "profile_id", None)
+    if cycle is not None and profile_id is not None and cycle.teacher_id == profile_id:
+        return False
+    return True
+
+
+def next_anonymous_code(db: Session, session: DefenseSession) -> str:
+    """生成本盲审场次内递增且不暴露学号/ID的匿名编号(如 B2026-S12-001)."""
+    existing = set(db.scalars(
+        select(DefenseAssignment.anonymous_code).where(
+            DefenseAssignment.session_id == session.id,
+            DefenseAssignment.anonymous_code.is_not(None),
+        )
+    ).all())
+    idx = len(existing) + 1
+    while True:
+        code = f"B{session.academic_year}-S{session.id}-{idx:03d}"
+        if code not in existing:
+            return code
+        idx += 1
+
+
+def ensure_anonymous_codes(db: Session, session: DefenseSession) -> None:
+    """为盲审场次下所有尚未分配匿名编号的席位补齐编号."""
+    rows = db.execute(
+        select(DefenseAssignment).where(
+            DefenseAssignment.session_id == session.id,
+            DefenseAssignment.anonymous_code.is_(None),
+        ).order_by(DefenseAssignment.id.asc())
+    ).scalars().all()
+    for a in rows:
+        a.anonymous_code = next_anonymous_code(db, session)
+        db.flush()
+
+
+def blind_masked_filename(anonymous_code: str | None, material_type: str | None, original_name: str | None) -> str:
+    ext = ""
+    if original_name and "." in original_name:
+        ext = "." + original_name.rsplit(".", 1)[-1].lower()
+    code = anonymous_code or "BLIND"
+    kind = (material_type or "DOC").upper()
+    return f"{code}_{kind}{ext}"
+
+
 def session_item(db: Session, s: DefenseSession, with_members: bool = True,
-                 student_id: int | None = None) -> dict:
+                 student_id: int | None = None, viewer=None) -> dict:
     examiners = db.execute(
         select(DefenseExaminer, SysUser)
         .join(TeacherProfile, TeacherProfile.id == DefenseExaminer.teacher_id)
@@ -401,6 +452,7 @@ def session_item(db: Session, s: DefenseSession, with_members: bool = True,
         "ends_at": s.ends_at.isoformat() if s.ends_at else None,
         "location": s.location, "online_link": s.online_link,
         "is_online": _is_online(s),
+        "is_blind": bool(getattr(s, "is_blind", False)),
         "capacity": s.capacity, "status": s.status, "status_cn": SESSION_STATUS_CN.get(s.status, s.status),
         "revision": s.revision, "allowed_actions": allowed_actions(SESSION, s.status),
         "roster_editable": s.status not in (SessionStatus.CANCELLED.value, SessionStatus.FINISHED.value),
@@ -421,18 +473,22 @@ def session_item(db: Session, s: DefenseSession, with_members: bool = True,
             "id": ex.id, "teacher_id": ex.teacher_id, "teacher_name": u.real_name,
             "role": ex.examiner_role, "role_cn": {"CHAIR": "主席", "EXAMINER": "评委", "REVIEWER": "评阅人"}.get(ex.examiner_role, ex.examiner_role),
         } for ex, u in examiners]
-        item["assignments"] = [assignment_item(db, a, cycle) for a, cycle in assignments]
+        item["assignments"] = [
+            assignment_item(db, a, cycle, blind=is_blind_viewer(s, cycle, viewer))
+            for a, cycle in assignments
+        ]
         if any(a["result_status"] == ResultStatus.PUBLISHED.value for a in item["assignments"]):
             item["allowed_actions"] = [action for action in item["allowed_actions"] if action != "cancel"]
     return item
 
 
-def assignment_item(db: Session, a: DefenseAssignment, cycle: GraduationCycle | None = None) -> dict:
+def assignment_item(db: Session, a: DefenseAssignment, cycle: GraduationCycle | None = None,
+                    *, blind: bool = False) -> dict:
     if cycle is None:
         cycle = db.get(GraduationCycle, a.cycle_id)
     stu_user = None
     student_no = None
-    if cycle:
+    if cycle and not blind:
         row = db.execute(
             select(SysUser, StudentProfile).join(StudentProfile, StudentProfile.user_id == SysUser.id)
             .where(StudentProfile.id == cycle.student_id)
@@ -446,7 +502,7 @@ def assignment_item(db: Session, a: DefenseAssignment, cycle: GraduationCycle | 
 
         topic_title = db.execute(select(GraduationTopic.title).where(GraduationTopic.id == cycle.topic_id)).scalar()
     teacher_name = None
-    if cycle and cycle.teacher_id:
+    if cycle and cycle.teacher_id and not blind:
         teacher_name = db.execute(
             select(SysUser.real_name).join(TeacherProfile, TeacherProfile.user_id == SysUser.id)
             .where(TeacherProfile.id == cycle.teacher_id)
@@ -461,13 +517,18 @@ def assignment_item(db: Session, a: DefenseAssignment, cycle: GraduationCycle | 
     submitted = [x for x in effective_scores if x.status == ScoreStatus.SUBMITTED.value]
     result = db.execute(select(DefenseResult).where(DefenseResult.assignment_id == a.id)).scalar_one_or_none()
 
+    anon_code = getattr(a, "anonymous_code", None)
+    masked_code = anon_code or f"盲审席位#{a.id}"
     return {
         "id": a.id, "session_id": a.session_id, "cycle_id": a.cycle_id,
         "academic_year": cycle.academic_year if cycle else None,
-        "student_id": cycle.student_id if cycle else None,
-        "student_name": stu_user.real_name if stu_user else None,
-        "student_no": student_no,
-        "topic_title": topic_title, "teacher_name": teacher_name,
+        "student_id": None if blind else (cycle.student_id if cycle else None),
+        "student_name": f"盲审候选人 {masked_code}" if blind else (stu_user.real_name if stu_user else None),
+        "student_no": masked_code if blind else student_no,
+        "anonymous_code": anon_code,
+        "is_blind_masked": blind,
+        "topic_title": topic_title,
+        "teacher_name": "匿名" if blind else teacher_name,
         "seat_status": a.seat_status, "seat_status_cn": SEAT_STATUS_CN.get(a.seat_status, a.seat_status),
         "acknowledged_at": a.acknowledged_at.isoformat() if a.acknowledged_at else None,
         "remark": a.remark,

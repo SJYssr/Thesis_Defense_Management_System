@@ -85,6 +85,7 @@ class DefenseSession(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(16), default="DRAFT", index=True,
                                         comment="DRAFT/READY/PUBLISHED/IN_PROGRESS/FINISHED/CANCELLED")
     revision: Mapped[int] = mapped_column(Integer, default=0, comment="并发修改乐观锁")
+    is_blind: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, comment="是否开启匿名交叉盲审模式")
     cancelled_as_draft: Mapped[bool | None] = mapped_column(Boolean, comment="取消时仍是未发布草稿，历史来源未知时为空")
     created_by: Mapped[int | None] = mapped_column(BigInteger)
 
@@ -106,6 +107,7 @@ class DefenseAssignment(Base, TimestampMixin):
     seat_status: Mapped[str] = mapped_column(String(16), default="SCHEDULED",
                                              comment="SCHEDULED/ATTENDED/ABSENT/POSTPONED/RETAKE")
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime, comment="学生确认已读时间")
+    anonymous_code: Mapped[str | None] = mapped_column(String(32), index=True, comment="盲审匿名编号")
     remark: Mapped[str | None] = mapped_column(String(500))
 
     __table_args__ = (

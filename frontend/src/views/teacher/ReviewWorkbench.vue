@@ -115,8 +115,15 @@ onMounted(load)
       <div v-else-if="queueState === 'error'" role="status">评审任务加载失败。<el-button link type="primary" @click="load">重试</el-button></div>
       <el-empty v-else-if="!queue.length" description="暂无被指派的评审任务" />
       <el-table v-else :data="activeTab === 'todo' ? todo : mySubmitted" class="mat-table">
-        <el-table-column prop="student_name" label="学生" width="90" />
-        <el-table-column prop="student_no" label="学号" width="100" />
+        <el-table-column label="学生 / 盲审编号" min-width="150">
+          <template #default="{ row }">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span>{{ row.student_name || '—' }}</span>
+              <el-tag v-if="row.session?.is_blind" size="small" type="warning" effect="plain">盲审</el-tag>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="student_no" label="学号 / 编号" width="130" />
         <el-table-column prop="topic_title" label="课题" min-width="220">
           <template #default="{ row }">
             <span class="topic-title-cell">{{ row.topic_title || '—' }}</span>
@@ -148,10 +155,20 @@ onMounted(load)
       <template v-else>
         <div class="meta-line">
           <el-tag size="small">{{ detail.session.stage_cn }}</el-tag>
+          <el-tag v-if="detail.session.is_blind" size="small" type="warning" effect="dark">匿名交叉盲审</el-tag>
           <span>{{ detail.session.starts_at?.replace('T', ' ').slice(0, 16) }}</span>
           <span v-if="detail.session.location">· {{ detail.session.location }}</span>
           <el-tag v-if="detail.my_score" size="small" type="success">{{ detail.my_score.status_cn }}</el-tag>
         </div>
+
+        <el-alert
+          v-if="detail.session.is_blind"
+          type="warning"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 12px"
+          title="本场次已开启匿名交叉盲审：学生姓名、学号、指导教师及原始文件名均已由服务端脱敏，请依据学术与工程质量客观评分。"
+        />
 
         <div class="block-title">评审材料（只读，最小必要范围）</div>
         <div class="material-block">

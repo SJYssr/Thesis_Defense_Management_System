@@ -87,6 +87,35 @@ def upload_file(file: UploadFile,
     })
 
 
+def _blind_display_name(db: Session, user: CurrentUser, record: SysFile) -> str:
+    """若当前用户以盲审评委身份访问毕业材料文件, 返回脱敏后的匿名文件名."""
+    if user.role != "TEACHER" or user.profile_id is None:
+        return record.original_name
+    from sqlalchemy import select
+
+    from app.models.business import GraduationCycle, GraduationMaterial, GraduationMaterialFile
+    from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSession
+    from app.modules.defense.service import blind_masked_filename
+
+    row = db.execute(
+        select(DefenseAssignment.anonymous_code, GraduationMaterialFile.material_type, GraduationCycle.teacher_id)
+        .join(GraduationMaterial, GraduationMaterial.id == GraduationMaterialFile.material_id)
+        .join(GraduationCycle, GraduationCycle.id == GraduationMaterial.cycle_id)
+        .join(DefenseAssignment, DefenseAssignment.cycle_id == GraduationCycle.id)
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .join(DefenseExaminer, DefenseExaminer.session_id == DefenseSession.id)
+        .where(
+            GraduationMaterialFile.file_id == record.id,
+            DefenseSession.is_blind.is_(True),
+            DefenseExaminer.teacher_id == user.profile_id,
+        )
+        .limit(1)
+    ).first()
+    if row is not None and row[2] != user.profile_id:
+        return blind_masked_filename(row[0], row[1], record.original_name)
+    return record.original_name
+
+
 @router.get("/files/{file_id}/download")
 def download_file(file_id: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     record = db.get(SysFile, file_id)
@@ -96,7 +125,7 @@ def download_file(file_id: int, user: CurrentUser = Depends(get_current_user), d
     path = storage.abs_path(record.storage_path)
     if not path.exists():
         raise ResourceNotFoundException("文件已丢失")
-    return FileResponse(path, filename=record.original_name)
+    return FileResponse(path, filename=_blind_display_name(db, user, record))
 
 
 _IMAGE_EXTS = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
@@ -170,7 +199,7 @@ def preview_file(file_id: int, user: CurrentUser = Depends(get_current_user), db
     if record is None or record.deleted_at is not None:
         raise ResourceNotFoundException("文件不存在")
     ensure_file_access(db, user, record)
-    return ResponseUtil.success(build_file_preview(record))
+    return ResponseUtil.success(build_file_preview(record, display_name=_blind_display_name(db, user, record)))
 
 
 @router.get("/files/{file_id}/inline")

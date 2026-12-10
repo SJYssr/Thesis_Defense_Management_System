@@ -37,10 +37,14 @@ from app.modules.defense.service import (
     _notify_session_members,
     assignment_item,
     assignment_rubric,
+    blind_masked_filename,
     compute_result,
+    ensure_anonymous_codes,
     get_effective_score,
+    is_blind_viewer,
     load_session,
     mark_result_under_review,
+    next_anonymous_code,
     session_item,
     validate_session,
 )
@@ -127,6 +131,7 @@ class SessionCreate(BaseModel):
     location: str | None = Field(default=None, max_length=255)
     online_link: str | None = Field(default=None, max_length=512)
     capacity: int = Field(default=10, ge=1, le=200)
+    is_blind: bool = False
 
 
 class SessionPatch(BaseModel):
@@ -136,6 +141,7 @@ class SessionPatch(BaseModel):
     location: str | None = None
     online_link: str | None = None
     capacity: int | None = Field(default=None, ge=1, le=200)
+    is_blind: bool | None = None
     revision: int = Field(description="乐观锁: 客户端持有的版本号")
     change_reason: str | None = Field(default=None, max_length=500, description="已发布场次改期必填")
 
@@ -169,6 +175,7 @@ def create_session(body: SessionCreate, user: CurrentUser = Depends(require_admi
     s = DefenseSession(academic_year=body.academic_year, stage=body.stage, title=body.title,
                        starts_at=body.starts_at, ends_at=body.ends_at, location=body.location,
                        online_link=body.online_link, capacity=body.capacity,
+                       is_blind=bool(body.is_blind),
                        status=SessionStatus.DRAFT.value, created_by=user.id)
     db.add(s)
     db.commit()
@@ -239,7 +246,7 @@ def get_session(session_id: int, user: CurrentUser = Depends(get_current_user), 
     if linked is None:
         raise PermissionDeniedException("无权查看该场次")
     return ResponseUtil.success(session_item(
-        db, s, student_id=user.profile_id if user.role == "STUDENT" else None))
+        db, s, student_id=user.profile_id if user.role == "STUDENT" else None, viewer=user))
 
 
 @router.post("/defense-sessions/{session_id}/validate")
@@ -332,6 +339,25 @@ def patch_session(session_id: int, body: SessionPatch, user: CurrentUser = Depen
         s.capacity = body.capacity
     if body.title is not None:
         s.title = body.title
+    if body.is_blind is not None and bool(body.is_blind) != bool(s.is_blind):
+        if body.is_blind:
+            # 开启盲审前校验是否已有直属导师在评委组
+            conflict_sup = db.scalar(
+                select(DefenseExaminer.id)
+                .join(DefenseAssignment, DefenseAssignment.session_id == DefenseExaminer.session_id)
+                .join(GraduationCycle, GraduationCycle.id == DefenseAssignment.cycle_id)
+                .where(
+                    DefenseExaminer.session_id == s.id,
+                    GraduationCycle.teacher_id == DefenseExaminer.teacher_id,
+                )
+                .limit(1)
+            )
+            if conflict_sup is not None:
+                raise ConflictException("盲审回避：当前场次存在学生直属导师担任评委，请先调整评委后再开启盲审")
+            s.is_blind = True
+            ensure_anonymous_codes(db, s)
+        else:
+            s.is_blind = False
 
     published = s.status == SessionStatus.PUBLISHED.value
     arrangement_changed = before != (s.starts_at, s.ends_at, s.location, s.online_link or "")
@@ -399,7 +425,20 @@ def add_assignments(session_id: int, body: AssignmentAdd, user: CurrentUser = De
         student_conflicts = [c for c in _student_conflicts(db, s, cycle_id)]
         if student_conflicts:
             raise ConflictException(f"学生#{cycle.student_id}存在时间冲突: {student_conflicts[0]['detail']}")
-        a = DefenseAssignment(session_id=s.id, cycle_id=cycle_id, seat_status=SeatStatus.SCHEDULED.value)
+        if s.is_blind and cycle.teacher_id is not None:
+            sup_in_panel = db.scalar(
+                select(DefenseExaminer.id).where(
+                    DefenseExaminer.session_id == s.id,
+                    DefenseExaminer.teacher_id == cycle.teacher_id,
+                )
+            )
+            if sup_in_panel is not None:
+                raise ConflictException("盲审回避：该学生的直属导师已在本场次评委名单中，请先调整评委或更换场次")
+        anon_code = next_anonymous_code(db, s) if s.is_blind else None
+        a = DefenseAssignment(
+            session_id=s.id, cycle_id=cycle_id, seat_status=SeatStatus.SCHEDULED.value,
+            anonymous_code=anon_code,
+        )
         db.add(a)
         db.flush()
         added.append(a.id)
@@ -480,6 +519,15 @@ def add_examiner(session_id: int, body: ExaminerAdd, user: CurrentUser = Depends
             DefenseExaminer.session_id == s.id, DefenseExaminer.examiner_role == "CHAIR")).scalar_one_or_none()
         if chair:
             raise BusinessException("每场次只能有一名主席")
+    if s.is_blind:
+        supervised = db.scalar(
+            select(DefenseAssignment.id)
+            .join(GraduationCycle, GraduationCycle.id == DefenseAssignment.cycle_id)
+            .where(DefenseAssignment.session_id == s.id, GraduationCycle.teacher_id == body.teacher_id)
+            .limit(1)
+        )
+        if supervised is not None:
+            raise ConflictException("盲审回避：该教师是本场次部分学生的直属导师，不能加入盲审评委组")
     if s.status in (SessionStatus.PUBLISHED.value, SessionStatus.IN_PROGRESS.value):
         conflict = db.scalar(select(DefenseSession).join(DefenseExaminer)
                              .where(DefenseExaminer.teacher_id == body.teacher_id, DefenseSession.id != s.id,
@@ -527,12 +575,15 @@ def my_review_queue(user: CurrentUser = Depends(get_current_user), db: Session =
     ).all()
     items = []
     for a, s in rows:
-        item = assignment_item(db, a)
+        cycle = db.get(GraduationCycle, a.cycle_id)
+        blind = is_blind_viewer(s, cycle, user)
+        item = assignment_item(db, a, cycle, blind=blind)
         item["session"] = {
             "id": s.id, "title": s.title, "stage": s.stage, "stage_cn": STAGE_CN.get(s.stage, s.stage),
             "starts_at": s.starts_at.isoformat() if s.starts_at else None,
             "ends_at": s.ends_at.isoformat() if s.ends_at else None,
             "location": s.location, "status": s.status, "status_cn": SESSION_STATUS_CN.get(s.status, s.status),
+            "is_blind": bool(s.is_blind),
         }
         eff = get_effective_score(db, a.id, user.profile_id)
         item["my_score"] = {
@@ -568,16 +619,18 @@ def _ensure_scoring_owner(db: Session, a: DefenseAssignment, user: CurrentUser) 
     return s
 
 
-def _authorized_materials(db: Session, a: DefenseAssignment, stage: str) -> dict:
-    """评委可见的评审材料: 该场次阶段所需的流程材料(只读, 最小必要)."""
+def _authorized_materials(db: Session, a: DefenseAssignment, stage: str, *, blind: bool = False) -> dict:
+    """评委可见的评审材料: 该场次阶段所需的流程材料(只读, 最小必要; 盲审模式服务端脱敏)."""
     from app.models.business import FinalDefense, GraduationMaterial, MidtermReport, OpeningReport
     from app.models.system import SysFile
 
     cycle = db.get(GraduationCycle, a.cycle_id)
-    row = db.execute(
-        select(SysUser, StudentProfile).join(StudentProfile, StudentProfile.user_id == SysUser.id)
-        .where(StudentProfile.id == cycle.student_id)
-    ).first()
+    row = None
+    if not blind:
+        row = db.execute(
+            select(SysUser, StudentProfile).join(StudentProfile, StudentProfile.user_id == SysUser.id)
+            .where(StudentProfile.id == cycle.student_id)
+        ).first()
     topic_title = db.execute(select(GraduationTopic.title).where(
         GraduationTopic.id == cycle.topic_id)).scalar() if cycle.topic_id else None
 
@@ -593,8 +646,10 @@ def _authorized_materials(db: Session, a: DefenseAssignment, stage: str) -> dict
             return {"status": "NOT_SUBMITTED", "content": {}}
         return {"status": r.status, "content": {f: getattr(r, f) for f in REVIEW_FIELDS[model]}}
 
+    code = a.anonymous_code or f"盲审席位#{a.id}"
     materials = {"topic_title": topic_title, "student": {
-        "name": row[0].real_name if row else None, "student_no": row[1].student_no if row else None,
+        "name": f"盲审候选人 {code}" if blind else (row[0].real_name if row else None),
+        "student_no": code if blind else (row[1].student_no if row else None),
     }}
     include = {"OPENING": ["opening"], "MIDTERM": ["opening", "midterm"], "FINAL": ["opening", "midterm", "final"]}[stage]
     if "opening" in include:
@@ -613,8 +668,9 @@ def _authorized_materials(db: Session, a: DefenseAssignment, stage: str) -> dict
             select(GraduationMaterialFile, SysFile).join(SysFile, SysFile.id == GraduationMaterialFile.file_id)
             .where(GraduationMaterialFile.material_id == gm.id)
         ).all():
+            display = blind_masked_filename(a.anonymous_code, mf.material_type, f.original_name) if blind else f.original_name
             files.append({"file_id": f.id, "material_type": mf.material_type,
-                          "original_name": f.original_name, "size": f.size,
+                          "original_name": display, "size": f.size,
                           "url": f"/api/v1/files/{f.id}/download"})
     materials["graduation_files"] = files
     return materials
@@ -624,16 +680,18 @@ def _authorized_materials(db: Session, a: DefenseAssignment, stage: str) -> dict
 def get_review(assignment_id: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     a = _get_assignment_or_404(db, assignment_id)
     s = _ensure_examiner_can_review(db, a, user)
+    cycle = db.get(GraduationCycle, a.cycle_id)
+    blind = is_blind_viewer(s, cycle, user)
     eff = None
     if user.role == "TEACHER":
         eff = get_effective_score(db, a.id, user.profile_id)
     rubric = assignment_rubric(db, a, s)
     return ResponseUtil.success({
-        "assignment": assignment_item(db, a),
+        "assignment": assignment_item(db, a, cycle, blind=blind),
         "session": {"id": s.id, "stage": s.stage, "stage_cn": STAGE_CN.get(s.stage, s.stage),
                     "starts_at": s.starts_at.isoformat() if s.starts_at else None,
-                    "location": s.location, "status": s.status},
-        "materials": _authorized_materials(db, a, s.stage),
+                    "location": s.location, "status": s.status, "is_blind": bool(s.is_blind)},
+        "materials": _authorized_materials(db, a, s.stage, blind=blind),
         "rubric": {"id": rubric.id, "version": rubric.version, "weights": json.loads(rubric.weights_json),
                    "min_examiners": rubric.min_examiners, "pass_line": rubric.pass_line} if rubric else None,
         "my_score": {
