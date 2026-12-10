@@ -69,6 +69,10 @@ export const TOOL_LABELS_CN: Record<string, string> = {
   get_overdue_risk_students: '滞后与高风险学生名单',
   get_defense_archive_overview: '答辩排期与归档统计',
   get_vector_index_health: '知识库向量索引健康检查',
+  get_guidance_records: '过程指导与周报记录查询',
+  get_task_book_status: '任务书下发与签收状态查询',
+  get_plagiarism_overview: '毕业材料查重率达标查询',
+  get_proposal_and_blind_overview: '自拟题目与盲审场次概况查询',
 }
 
 export function toolDisplayLabel(name?: string | null, label?: string | null): string {

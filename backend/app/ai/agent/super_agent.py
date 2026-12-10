@@ -92,8 +92,12 @@ _QUICK_PROMPTS: dict[str, list[dict[str, str]]] = {
             "query": "汇总当前学年全校毕设人数、选题率、各阶段分布以及严重滞后学生名单。",
         },
         {
-            "label": "答辩排期与归档盘点",
-            "query": "目前全校答辩场次、缺少评委的场次、待评阅席位及归档完成情况如何？",
+            "label": "检查任务书与查重达标",
+            "query": "查询当前学年全校任务书签收率、待审批自拟题目、未选题人数以及查重率超标学生名单。",
+        },
+        {
+            "label": "答辩排期与盲审归档盘点",
+            "query": "目前全校答辩场次、匿名盲审场次、缺少评委的场次及归档完成情况如何？",
         },
         {
             "label": "RediSearch 向量索引体检",
@@ -114,7 +118,8 @@ _WORKFLOW_KEYWORDS = (
     "进度", "阶段", "滞后", "风险", "任务", "截止", "逾期", "审核", "评语",
     "打回", "驳回", "待办", "待审", "待评", "选题", "题目", "成绩", "分数",
     "答辩时间", "地点", "场次", "排期", "归档", "通知", "公告", "多少人",
-    "总览", "统计", "名单", "学生", "缺评委",
+    "总览", "统计", "名单", "学生", "缺评委", "任务书", "签收", "周报",
+    "指导记录", "自拟", "调剂", "盲审", "重复率", "查重率", "超标",
 )
 _VECTOR_OPS_KEYWORDS = (
     "redis", "redisearch", "向量", "索引", "chunk", "分块", "投影", "补建",
@@ -169,6 +174,9 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
             tools = [
                 "get_cohort_overview",
                 "get_overdue_risk_students",
+                "get_task_book_status",
+                "get_plagiarism_overview",
+                "get_proposal_and_blind_overview",
                 "get_defense_archive_overview",
                 "get_announcements",
             ]
@@ -191,6 +199,9 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
             tools = [
                 "get_teacher_pending_reviews",
                 "get_guided_students_overview",
+                "get_task_book_status",
+                "get_plagiarism_overview",
+                "get_proposal_and_blind_overview",
                 "get_teacher_defense_sessions",
                 "get_student_brief",
             ]
@@ -208,6 +219,9 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
             tools = [
                 "get_my_progress",
                 "get_my_tasks",
+                "get_task_book_status",
+                "get_guidance_records",
+                "get_plagiarism_overview",
                 "get_my_stage_status",
                 "get_my_defense",
                 "get_my_archive",

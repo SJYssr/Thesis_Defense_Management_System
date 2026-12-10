@@ -36,6 +36,9 @@ TOOL_LABELS_CN: dict[str, str] = {
     "get_defense_archive_overview": "答辩排期与归档统计",
     "get_vector_index_health": "知识库向量索引健康检查",
     "get_guidance_records": "过程指导与周报记录查询",
+    "get_task_book_status": "任务书下发与签收状态查询",
+    "get_plagiarism_overview": "毕业材料查重率达标查询",
+    "get_proposal_and_blind_overview": "自拟题目与盲审场次概况查询",
 }
 
 
@@ -104,6 +107,9 @@ STATUS_CN: dict[str, str] = {
     "INDEXING": "索引中",
     "PENDING_FEEDBACK": "待导师批阅",
     "CONFIRMED": "导师已确认",
+    "NOT_CREATED": "待起草",
+    "ISSUED": "已下发待签收",
+    "ACKNOWLEDGED": "学生已签收",
     "ONLINE": "线上指导",
     "OFFLINE": "线下当面",
     "WRITTEN": "书面/周报",

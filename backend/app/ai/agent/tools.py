@@ -870,6 +870,232 @@ def _get_vector_index_health(db: Session, ctx: AgentContext) -> dict:
     }
 
 
+def _get_task_book_status(db: Session, ctx: AgentContext, limit: Any = None) -> dict:
+    """读取任务书下发与签收状态(严格按角色隔离)."""
+    from app.models.business import GraduationCycle, TaskBook, TopicSelection
+    from app.models.user import StudentProfile, SysUser
+    from app.shared import sysconfig
+    from app.shared.cycle import academic_year_for, get_active_cycle
+
+    cfg = sysconfig.get_all(db)
+    require_ack = cfg.get("require_task_book_ack") == "true"
+    status_cn = {"NOT_CREATED": "待导师起草", "DRAFT": "草稿中", "ISSUED": "已下发待签收", "ACKNOWLEDGED": "学生已签收"}
+    role = str(ctx.role or "STUDENT").upper()
+    cap = _clean_top_k(limit, default=10)
+
+    if role == "STUDENT":
+        cycle = get_active_cycle(db, ctx.student_id)
+        if cycle is None:
+            return {"has_cycle": False, "status": "NOT_CREATED", "status_cn": "尚未确认选题", "require_task_book_ack": require_ack}
+        tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id)).scalar_one_or_none()
+        st = tb.status if tb else "NOT_CREATED"
+        return {
+            "has_cycle": True,
+            "status": st,
+            "status_cn": status_cn.get(st, st),
+            "issued_at": tb.issued_at.isoformat()[:19].replace("T", " ") if tb and tb.issued_at else None,
+            "acknowledged_at": tb.acknowledged_at.isoformat()[:19].replace("T", " ") if tb and tb.acknowledged_at else None,
+            "require_task_book_ack": require_ack,
+        }
+
+    year = academic_year_for(db)
+    sel_q = (
+        select(TopicSelection.cycle_id, TopicSelection.student_id, StudentProfile.student_no, SysUser.real_name)
+        .join(GraduationCycle, GraduationCycle.id == TopicSelection.cycle_id)
+        .join(StudentProfile, StudentProfile.id == TopicSelection.student_id)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(
+            GraduationCycle.academic_year == year,
+            TopicSelection.status == "APPROVED",
+            TopicSelection.active_flag == 1,
+        )
+    )
+    if role == "TEACHER":
+        sel_q = sel_q.where(TopicSelection.teacher_id == ctx.teacher_id)
+    rows = db.execute(sel_q).all()
+    cycle_ids = [r[0] for r in rows]
+    tb_map = {
+        tb.cycle_id: tb
+        for tb in (db.execute(select(TaskBook).where(TaskBook.cycle_id.in_(cycle_ids))).scalars().all() if cycle_ids else [])
+    }
+    counts = {"NOT_CREATED": 0, "DRAFT": 0, "ISSUED": 0, "ACKNOWLEDGED": 0}
+    pending_list = []
+    for cid, _sid, sno, sname in rows:
+        tb = tb_map.get(cid)
+        st = tb.status if tb else "NOT_CREATED"
+        counts[st] = counts.get(st, 0) + 1
+        if st != "ACKNOWLEDGED" and len(pending_list) < cap:
+            pending_list.append({"student_name": sname, "student_no": sno, "status": st, "status_cn": status_cn.get(st, st)})
+    total = len(rows)
+    acked = counts["ACKNOWLEDGED"]
+    return {
+        "academic_year": year,
+        "total_selected": total,
+        "acknowledged_count": acked,
+        "ack_rate_pct": round(acked / total * 100, 1) if total else 0.0,
+        "status_counts": counts,
+        "require_task_book_ack": require_ack,
+        "pending_students": pending_list,
+    }
+
+
+def _get_plagiarism_overview(db: Session, ctx: AgentContext, limit: Any = None) -> dict:
+    """读取查重率登记与达标情况(严格按角色隔离)."""
+    from app.models.business import GraduationCycle, GraduationMaterial
+    from app.models.user import StudentProfile, SysUser, TeacherProfile
+    from app.shared import sysconfig
+    from app.shared.cycle import academic_year_for, get_active_cycle
+
+    cfg = sysconfig.get_all(db)
+    max_rate = float(cfg.get("max_plagiarism_rate") or 30)
+    enforce = cfg.get("enforce_plagiarism_gate") == "true"
+    role = str(ctx.role or "STUDENT").upper()
+    cap = _clean_top_k(limit, default=10)
+
+    if role == "STUDENT":
+        cycle = get_active_cycle(db, ctx.student_id)
+        mat = db.execute(select(GraduationMaterial).where(
+            GraduationMaterial.cycle_id == cycle.id
+        )).scalar_one_or_none() if cycle else None
+        rate = float(mat.plagiarism_rate) if (mat and mat.plagiarism_rate is not None) else None
+        return {
+            "registered": rate is not None,
+            "plagiarism_rate": rate,
+            "plagiarism_source": mat.plagiarism_source if mat else None,
+            "passed": (rate <= max_rate) if rate is not None else None,
+            "max_plagiarism_rate": max_rate,
+            "enforce_plagiarism_gate": enforce,
+        }
+
+    year = academic_year_for(db)
+    q = (
+        select(GraduationMaterial, StudentProfile.student_no, SysUser.real_name)
+        .join(GraduationCycle, GraduationCycle.id == GraduationMaterial.cycle_id)
+        .join(StudentProfile, StudentProfile.id == GraduationMaterial.student_id)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(
+            GraduationCycle.academic_year == year,
+            GraduationMaterial.plagiarism_rate.is_not(None),
+        )
+    )
+    if role == "TEACHER":
+        q = q.where(GraduationMaterial.teacher_id == ctx.teacher_id)
+    rows = db.execute(q.order_by(GraduationMaterial.plagiarism_rate.desc())).all()
+    teacher_ids = {m.teacher_id for m, _, _ in rows if m.teacher_id}
+    teacher_names = dict(db.execute(
+        select(TeacherProfile.id, SysUser.real_name)
+        .join(SysUser, SysUser.id == TeacherProfile.user_id)
+        .where(TeacherProfile.id.in_(teacher_ids))
+    ).all()) if teacher_ids else {}
+
+    exceeded = []
+    passed_count = 0
+    for mat, sno, sname in rows:
+        rate = float(mat.plagiarism_rate)
+        if rate <= max_rate:
+            passed_count += 1
+        elif len(exceeded) < cap:
+            exceeded.append({
+                "student_name": sname,
+                "student_no": sno,
+                "teacher_name": teacher_names.get(mat.teacher_id) or "—",
+                "plagiarism_rate": rate,
+                "plagiarism_source": mat.plagiarism_source or "未填写",
+            })
+    return {
+        "academic_year": year,
+        "max_plagiarism_rate": max_rate,
+        "enforce_plagiarism_gate": enforce,
+        "registered_count": len(rows),
+        "passed_count": passed_count,
+        "exceeded_count": len(rows) - passed_count,
+        "exceeded_students": exceeded,
+    }
+
+
+def _get_proposal_and_blind_overview(db: Session, ctx: AgentContext, limit: Any = None) -> dict:
+    """读取自拟题目待审批、未选题待调剂与匿名盲审场次概况(仅教师/管理员)."""
+    from sqlalchemy import func
+
+    from app.models.business import GraduationCycle, GraduationTopic, TopicSelection
+    from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSession
+    from app.models.user import StudentProfile, SysUser
+    from app.shared.cycle import academic_year_for
+
+    role = str(ctx.role or "STUDENT").upper()
+    if role not in ("TEACHER", "ADMIN"):
+        raise AgentToolError("仅指导教师或教务管理员可查询自拟题目与盲审概况")
+    year = academic_year_for(db)
+    cap = _clean_top_k(limit, default=10)
+
+    prop_q = select(GraduationTopic).where(
+        GraduationTopic.origin == "STUDENT_PROPOSED",
+        GraduationTopic.status == "PENDING_REVIEW",
+        GraduationTopic.deleted_at.is_(None),
+    )
+    if role == "TEACHER":
+        prop_q = prop_q.where(GraduationTopic.teacher_id == ctx.teacher_id)
+    proposals = db.execute(prop_q.order_by(GraduationTopic.id.desc()).limit(cap)).scalars().all()
+    proposer_ids = {p.proposer_student_id for p in proposals if p.proposer_student_id}
+    proposer_names = dict(db.execute(
+        select(StudentProfile.id, SysUser.real_name)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(StudentProfile.id.in_(proposer_ids))
+    ).all()) if proposer_ids else {}
+
+    blind_q = select(DefenseSession).where(
+        DefenseSession.academic_year == year,
+        DefenseSession.is_blind.is_(True),
+        DefenseSession.status != "CANCELLED",
+    )
+    if role == "TEACHER":
+        blind_q = blind_q.join(DefenseExaminer, DefenseExaminer.session_id == DefenseSession.id).where(
+            DefenseExaminer.teacher_id == ctx.teacher_id
+        )
+    blind_sessions = db.execute(blind_q.order_by(DefenseSession.starts_at.desc()).limit(cap)).scalars().all()
+    blind_items = []
+    for s in blind_sessions:
+        seat_cnt = db.execute(select(func.count(DefenseAssignment.id)).where(
+            DefenseAssignment.session_id == s.id
+        )).scalar() or 0
+        blind_items.append({
+            "session_title": s.title or f"{s.stage}盲审场次",
+            "stage": s.stage,
+            "status": s.status,
+            "seat_count": seat_cnt,
+            "starts_at": s.starts_at.isoformat()[:19].replace("T", " ") if s.starts_at else None,
+        })
+
+    result = {
+        "academic_year": year,
+        "pending_student_proposals": len(proposals),
+        "proposal_items": [
+            {
+                "title": p.title,
+                "student_name": proposer_names.get(p.proposer_student_id) or "学生",
+                "created_at": p.created_at.isoformat()[:19].replace("T", " ") if p.created_at else None,
+            }
+            for p in proposals
+        ],
+        "blind_sessions_count": len(blind_items),
+        "blind_sessions": blind_items,
+    }
+    if role == "ADMIN":
+        selected_ids = select(TopicSelection.student_id).join(
+            GraduationCycle, GraduationCycle.id == TopicSelection.cycle_id
+        ).where(
+            GraduationCycle.academic_year == year,
+            TopicSelection.status == "APPROVED",
+            TopicSelection.active_flag == 1,
+        )
+        unassigned = db.execute(select(func.count(StudentProfile.id)).where(
+            StudentProfile.deleted_at.is_(None),
+            ~StudentProfile.id.in_(selected_ids),
+        )).scalar() or 0
+        result["unassigned_students_count"] = unassigned
+    return result
+
+
 # ---------- 注册表 ----------
 
 @dataclass(frozen=True)
@@ -991,6 +1217,20 @@ _register(AgentTool(
 ))
 
 _register(AgentTool(
+    name="get_task_book_status",
+    description="读取本人毕业设计任务书的下发、签收状态及学院是否要求强制签收。",
+    parameters={"type": "object", "properties": {}, "required": []},
+    func=_get_task_book_status,
+))
+
+_register(AgentTool(
+    name="get_plagiarism_overview",
+    description="读取本人毕业材料查重率登记值、检测来源、学院上限要求及是否达标。",
+    parameters={"type": "object", "properties": {}, "required": []},
+    func=_get_plagiarism_overview,
+))
+
+_register(AgentTool(
     name="get_announcements",
     description="读取全校最新有效公告(最多 5 条), 用于了解答辩时间通知与重要制度更新。",
     parameters={"type": "object", "properties": {}, "required": []},
@@ -1042,6 +1282,24 @@ TEACHER_TOOL_REGISTRY: dict[str, AgentTool] = {
             },
             func=_get_guidance_records,
         ),
+        AgentTool(
+            name="get_task_book_status",
+            description="读取本教师名下学生任务书下发与签收统计及待签收名单。",
+            parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+            func=_get_task_book_status,
+        ),
+        AgentTool(
+            name="get_plagiarism_overview",
+            description="读取本教师名下学生毕业材料查重率达标统计与超标学生名单。",
+            parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+            func=_get_plagiarism_overview,
+        ),
+        AgentTool(
+            name="get_proposal_and_blind_overview",
+            description="读取待本教师审批的学生自拟题目以及本教师参与的匿名盲审答辩场次概况。",
+            parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+            func=_get_proposal_and_blind_overview,
+        ),
         TOOL_REGISTRY["get_announcements"],
     )
 }
@@ -1087,6 +1345,24 @@ ADMIN_TOOL_REGISTRY: dict[str, AgentTool] = {
                 "required": [],
             },
             func=_get_guidance_records,
+        ),
+        AgentTool(
+            name="get_task_book_status",
+            description="读取当前学年全校任务书下发率、学生签收率与未签收学生抽样名单。",
+            parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+            func=_get_task_book_status,
+        ),
+        AgentTool(
+            name="get_plagiarism_overview",
+            description="读取当前学年全校毕业材料查重率登记情况、合格数及超标学生名单。",
+            parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+            func=_get_plagiarism_overview,
+        ),
+        AgentTool(
+            name="get_proposal_and_blind_overview",
+            description="读取全校待审批自拟题目数、未选题待调剂人数以及开启匿名盲审的答辩场次统计。",
+            parameters={"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_TOP_K}}, "required": []},
+            func=_get_proposal_and_blind_overview,
         ),
         TOOL_REGISTRY["get_announcements"],
     )
