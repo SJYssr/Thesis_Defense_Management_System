@@ -81,6 +81,17 @@ export const reviewApi = {
     request.get(`/defense-results/${resultId}/export-docx`, { responseType: 'blob' }),
 }
 
+// ---------- 三方加权评阅(导师评阅 + 交叉盲审评阅人) (G3) ----------
+export const evaluationApi = {
+  adminList: (academicYear?: string) =>
+    request.get('/admin/evaluations', { params: academicYear ? { academic_year: academicYear } : {} }),
+  assignPeer: (data: { cycle_ids?: number[]; teacher_id?: number; is_blind?: boolean; academic_year?: string }) =>
+    request.post('/admin/evaluations/assign-peer', data),
+  teacherList: () => request.get('/teacher/evaluations'),
+  teacherSubmit: (id: number, data: { score: number; comment?: string; submit?: boolean }) =>
+    request.put(`/teacher/evaluations/${id}`, data),
+}
+
 // ---------- 评分表配置(P2) ----------
 export const rubricApi = {
   list: (params?: Record<string, unknown>) => request.get('/review-rubrics', { params }),

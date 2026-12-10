@@ -51,10 +51,23 @@ const form = reactive({
   min_guidance_records: 0,
   max_plagiarism_rate: 30,
   enforce_plagiarism_gate: false,
+  /** 三方加权总评成绩与去极值开关 */
+  score_composite_enabled: false,
+  score_weight_supervisor: 30,
+  score_weight_peer: 20,
+  score_weight_defense: 50,
+  score_drop_extremes: false,
 })
 
-const INT_KEYS = ['ai_rate_limit_per_minute', 'max_upload_size_mb', 'max_upload_daily_mb', 'min_guidance_records', 'max_plagiarism_rate']
-const BOOL_KEYS = ['require_task_book_ack', 'enforce_plagiarism_gate']
+const INT_KEYS = [
+  'ai_rate_limit_per_minute', 'max_upload_size_mb', 'max_upload_daily_mb',
+  'min_guidance_records', 'max_plagiarism_rate',
+  'score_weight_supervisor', 'score_weight_peer', 'score_weight_defense',
+]
+const BOOL_KEYS = ['require_task_book_ack', 'enforce_plagiarism_gate', 'score_composite_enabled', 'score_drop_extremes']
+const compositeWeightSum = computed(() =>
+  Number(form.score_weight_supervisor || 0) + Number(form.score_weight_peer || 0) + Number(form.score_weight_defense || 0),
+)
 
 /** 后端 PUT /admin/system-configs 的 items 上限(pydantic max_length=20), 超出要分批 */
 const MAX_ITEMS_PER_PUT = 20
@@ -423,6 +436,10 @@ async function save(): Promise<void> {
     ElMessage.warning('系统名称不能为空')
     return
   }
+  if (form.score_composite_enabled && compositeWeightSum.value !== 100) {
+    ElMessage.warning(`开启三方加权总评时，导师 + 评阅人 + 答辩组权重合计须等于 100%，当前为 ${compositeWeightSum.value}%`)
+    return
+  }
   saving.value = true
   try {
     // 只提交发生变化的字段: 后端对未知 key 整体拒绝(40001), 全量提交必然踩雷
@@ -676,6 +693,32 @@ onMounted(async () => {
             <el-input-number v-model="form.max_plagiarism_rate" :min="0" :max="100" />
             <span class="unit">%</span>
             <div class="field-hint">毕业论文查重率达标判定标准（默认 30%）</div>
+          </el-form-item>
+        </el-form>
+      </section>
+
+      <section class="settings-block">
+        <h3 class="block-title">成绩总评与三方权重</h3>
+        <el-form label-width="140px" label-position="left">
+          <el-form-item label="答辩组去极值">
+            <el-switch v-model="form.score_drop_extremes" active-text="开启" inactive-text="关闭" />
+            <div class="field-hint">开启后，答辩组有效评委人数 ≥ 3 人时，复算将自动去掉 1 个最高分和 1 个最低分再求平均</div>
+          </el-form-item>
+          <el-form-item label="三方加权总评">
+            <el-switch v-model="form.score_composite_enabled" active-text="开启" inactive-text="关闭" />
+            <div class="field-hint">仅对终期答辩生效：开启后总评 = 导师评阅 × 权重 + 交叉评阅 × 权重 + 答辩组 × 权重</div>
+          </el-form-item>
+          <el-form-item label="导师评阅权重">
+            <el-input-number v-model="form.score_weight_supervisor" :min="0" :max="100" :disabled="!form.score_composite_enabled" />
+            <span class="unit">%</span>
+          </el-form-item>
+          <el-form-item label="交叉评阅权重">
+            <el-input-number v-model="form.score_weight_peer" :min="0" :max="100" :disabled="!form.score_composite_enabled" />
+            <span class="unit">%</span>
+          </el-form-item>
+          <el-form-item label="答辩小组权重">
+            <el-input-number v-model="form.score_weight_defense" :min="0" :max="100" :disabled="!form.score_composite_enabled" />
+            <span class="unit">%（当前合计 {{ compositeWeightSum }}%）</span>
           </el-form-item>
         </el-form>
       </section>

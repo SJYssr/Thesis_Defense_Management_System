@@ -44,6 +44,7 @@ from app.models.defense import (  # noqa: F401
     ReviewRubric,
     StageTask,
     StageTaskVersion,
+    ThesisEvaluation,
 )
 from app.models.system import (  # noqa: F401
     Announcement,

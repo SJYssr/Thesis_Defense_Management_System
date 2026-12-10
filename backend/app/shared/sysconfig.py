@@ -29,6 +29,12 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "min_guidance_records": ("0", "终期提交前最低已确认指导记录次数(0表示不限制)", "nonneg_int"),
     "max_plagiarism_rate": ("30", "允许的最高查重率上限(%)", "nonneg_int"),
     "enforce_plagiarism_gate": ("false", "提交毕业材料前是否强制校验查重率达标", "bool"),
+    # G3 三方加权总评成绩与去极值开关(默认关闭, 保持答辩组 100% 评分向后兼容)
+    "score_composite_enabled": ("false", "是否启用三方加权总评成绩(导师+评阅人+答辩组)", "bool"),
+    "score_weight_supervisor": ("30", "三方总评: 指导教师评分权重(%)", "nonneg_int"),
+    "score_weight_peer": ("20", "三方总评: 交叉评阅人评分权重(%)", "nonneg_int"),
+    "score_weight_defense": ("50", "三方总评: 答辩小组评分权重(%)", "nonneg_int"),
+    "score_drop_extremes": ("false", "答辩评委>=3人时是否去掉一个最高分和一个最低分", "bool"),
     # P11: AI 配置只有两个自由度 —— 选哪个供应商(ai_provider 表) + 用哪个模型名。
     # Base URL 与 API Key 属于供应商行, 不再按能力各填一遍, 运行期也不读任何 AI 环境变量。
     "ai_chat_provider_id": ("", "会话模型来源供应商 id(ai_provider.id)", "str"),
@@ -136,6 +142,20 @@ def update_configs(db: Session, items: dict[str, str], updater_id: int | None) -
         if len(text) > 500:
             raise SystemConfigError(f"{FIELDS[key][1]} 超过长度限制")
         normalized[key] = text
+
+    # 联合校验: 启用三方加权总评时, 导师/评阅人/答辩组权重之和必须等于 100
+    if any(k in normalized for k in (
+        "score_composite_enabled", "score_weight_supervisor", "score_weight_peer", "score_weight_defense"
+    )):
+        effective = {**_load_from_db(db), **normalized}
+        if effective.get("score_composite_enabled") == "true":
+            w_sum = (
+                int(effective.get("score_weight_supervisor") or 0)
+                + int(effective.get("score_weight_peer") or 0)
+                + int(effective.get("score_weight_defense") or 0)
+            )
+            if w_sum != 100:
+                raise SystemConfigError(f"启用三方加权总评时，导师/评阅人/答辩组权重之和必须等于 100%（当前为 {w_sum}%）")
 
     for key, value in normalized.items():
         row = db.get(SystemConfig, key)
