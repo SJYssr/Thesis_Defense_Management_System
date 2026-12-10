@@ -27,6 +27,7 @@ from app.models.business import (  # noqa: F401
     OpeningReport,
     OpeningReportVersion,
     TaskBook,
+    TopicChangeRequest,
     TopicSelection,
 )
 from app.models.defense import (  # noqa: F401

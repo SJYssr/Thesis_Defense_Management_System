@@ -81,6 +81,7 @@ class ReviewAction(str, Enum):
 class BusinessType(str, Enum):
     """审核记录/通知关联的业务类型."""
     TOPIC_SELECTION = "TOPIC_SELECTION"
+    TOPIC_CHANGE = "TOPIC_CHANGE"
     TASK_BOOK = "TASK_BOOK"
     GUIDANCE_RECORD = "GUIDANCE_RECORD"
     OPENING_REPORT = "OPENING_REPORT"
