@@ -3,7 +3,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0014_topic_proposal_and_allocation"
+revision = "0014_topic_proposal"
 down_revision = "0013_cancelled_draft"
 branch_labels = None
 depends_on = None
