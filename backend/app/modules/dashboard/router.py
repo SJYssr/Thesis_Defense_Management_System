@@ -140,14 +140,14 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
     # R1.1: 补充新流程待办 —— 学生自拟题目待审批 & 过程指导周报待批阅
     proposal_count = db.execute(select(func.count(GraduationTopic.id)).where(
         GraduationTopic.teacher_id == user.profile_id,
-        GraduationTopic.origin == "STUDENT_PROPOSED",
-        GraduationTopic.status == "PENDING_REVIEW",
+        GraduationTopic.origin == "STUDENT",
+        GraduationTopic.status == "PROPOSED",
         GraduationTopic.deleted_at.is_(None),
     )).scalar_one()
     proposal_rows = db.execute(select(GraduationTopic).where(
         GraduationTopic.teacher_id == user.profile_id,
-        GraduationTopic.origin == "STUDENT_PROPOSED",
-        GraduationTopic.status == "PENDING_REVIEW",
+        GraduationTopic.origin == "STUDENT",
+        GraduationTopic.status == "PROPOSED",
         GraduationTopic.deleted_at.is_(None),
     ).order_by(GraduationTopic.id.desc()).limit(10)).scalars().all()
     guidance_count = db.execute(select(func.count(GuidanceRecord.id)).where(
@@ -412,13 +412,13 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
                              .order_by(date_field.desc()).limit(5)).all()
         todo_specs.append((label, kind, path, pending))
 
-    # R1.1: 补充「题目审核」与「待审归档」待办
+    # R1.1: 补充「待发布/自拟题目」与「待审归档」待办
     pending_topics_count = db.execute(select(func.count(GraduationTopic.id)).where(
-        GraduationTopic.status == "PENDING_REVIEW", GraduationTopic.deleted_at.is_(None),
+        GraduationTopic.status.in_(("DRAFT", "PROPOSED")), GraduationTopic.deleted_at.is_(None),
     )).scalar_one()
     counts.append({"label": "题目审核", "count": pending_topics_count})
     pending_topics = db.execute(select(GraduationTopic.title, GraduationTopic.created_at).where(
-        GraduationTopic.status == "PENDING_REVIEW", GraduationTopic.deleted_at.is_(None),
+        GraduationTopic.status.in_(("DRAFT", "PROPOSED")), GraduationTopic.deleted_at.is_(None),
     ).order_by(GraduationTopic.created_at.desc()).limit(5)).all()
 
     pending_archives_count = db.execute(select(func.count(ArchivePackage.id)).where(
@@ -500,7 +500,7 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
                     GraduationProcess.risk_level.in_(["WARNING", "HIGH"]),
                     GraduationProcess.cycle_id.in_(year_cycles))).scalar(),
                 "pending_topics": db.execute(select(func.count(GraduationTopic.id)).where(
-                    GraduationTopic.status == "PENDING_REVIEW", GraduationTopic.deleted_at.is_(None))).scalar(),
+                    GraduationTopic.status.in_(("DRAFT", "PROPOSED")), GraduationTopic.deleted_at.is_(None))).scalar(),
                 "pending_archives": db.execute(select(func.count(ArchivePackage.id)).where(
                     ArchivePackage.status == "PENDING")).scalar(),
             },
@@ -527,8 +527,8 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
         pending_material = db.execute(select(func.count(GraduationMaterial.id)).where(GraduationMaterial.teacher_id == user.profile_id, GraduationMaterial.status == "SUBMITTED")).scalar()
         pending_proposals = db.execute(select(func.count(GraduationTopic.id)).where(
             GraduationTopic.teacher_id == user.profile_id,
-            GraduationTopic.origin == "STUDENT_PROPOSED",
-            GraduationTopic.status == "PENDING_REVIEW",
+            GraduationTopic.origin == "STUDENT",
+            GraduationTopic.status == "PROPOSED",
             GraduationTopic.deleted_at.is_(None),
         )).scalar()
         pending_guidance = db.execute(select(func.count(GuidanceRecord.id)).where(
