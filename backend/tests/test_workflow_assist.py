@@ -1,0 +1,243 @@
+"""A1 单元测试: 统一流程 AI 辅助引擎(10场景)、权限/盲审/隐私隔离与三端首页行动简报."""
+from __future__ import annotations
+
+import json
+import unittest
+from datetime import date, datetime, timedelta
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.ai.llm.factory import MockLLM
+from app.core.exceptions import register_exception_handlers
+from app.core.permissions import CurrentUser, get_current_user
+from app.db.base import Base
+from app.db.session import get_db
+from app.models import all as _models  # noqa: F401
+from app.models.business import (
+    FinalDefense,
+    GraduationCycle,
+    GraduationSchedule,
+    GraduationTopic,
+    GuidanceRecord,
+    OpeningReport,
+)
+from app.models.defense import (
+    ArchivePackage,
+    DefenseAssignment,
+    DefenseExaminer,
+    DefenseResult,
+    DefenseSession,
+    ExcellenceNomination,
+)
+from app.models.system import SystemConfig
+from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.modules.ai.router import router as ai_router
+
+
+def _parse_sse(raw: str) -> list[tuple[str, dict | str]]:
+    out = []
+    for block in raw.replace("\r\n", "\n").split("\n\n"):
+        if not block.strip():
+            continue
+        ev, data = "", ""
+        for line in block.split("\n"):
+            if line.startswith("event:"):
+                ev = line[6:].strip()
+            elif line.startswith("data:"):
+                data += line[5:].strip()
+        if ev:
+            try:
+                out.append((ev, json.loads(data)))
+            except ValueError:
+                out.append((ev, data))
+    return out
+
+
+class WorkflowAssistTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        self.SessionLocal = sessionmaker(bind=self.engine, autoflush=False, autocommit=False)
+        seq = [100]
+
+        @event.listens_for(Session, "before_flush")
+        def _ids(session, *_):
+            if session.get_bind() is not self.engine:
+                return
+            for obj in session.new:
+                if hasattr(obj, "id") and getattr(obj, "id", None) is None:
+                    obj.id = seq[0]
+                    seq[0] += 1
+
+        self.current_user: CurrentUser | None = None
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.include_router(ai_router, prefix="/api/v1")
+
+        def override_db():
+            db = self.SessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_db
+        app.dependency_overrides[get_current_user] = lambda: self.current_user
+        self.client = TestClient(app)
+
+        db = self.SessionLocal()
+        try:
+            db.add(GraduationSchedule(id=1, academic_year="2025-2026", is_active=1))
+            db.add(SystemConfig(key="ai_defense_enabled", value="true"))
+            u_admin = SysUser(username="admin", password_hash="x", real_name="教务", role="ADMIN", status=1)
+            u_t1 = SysUser(username="t1", password_hash="x", real_name="张导师", role="TEACHER", status=1)
+            u_t2 = SysUser(username="t2", password_hash="x", real_name="王评委", role="TEACHER", status=1)
+            u_s1 = SysUser(username="s1", password_hash="x", real_name="机密姓名学生", role="STUDENT", status=1)
+            db.add_all([u_admin, u_t1, u_t2, u_s1])
+            db.flush()
+            tp1 = TeacherProfile(user_id=u_t1.id, teacher_no="T01")
+            tp2 = TeacherProfile(user_id=u_t2.id, teacher_no="T02")
+            sp1 = StudentProfile(user_id=u_s1.id, student_no="SECRET-2025001")
+            db.add_all([tp1, tp2, sp1])
+            db.flush()
+
+            topic = GraduationTopic(title="基于 Spark 与微信小程序的餐厅推荐系统设计", teacher_id=tp1.id, status="PUBLISHED")
+            db.add(topic)
+            db.flush()
+            cycle = GraduationCycle(student_id=sp1.id, academic_year="2025-2026", teacher_id=tp1.id, topic_id=topic.id, status="ACTIVE")
+            db.add(cycle)
+            db.flush()
+            op = OpeningReport(
+                cycle_id=cycle.id, student_id=sp1.id, topic_id=topic.id, teacher_id=tp1.id,
+                title=topic.title, research_background="采用 mysql 与 vue", status="SUBMITTED", current_version=1,
+            )
+            fin = FinalDefense(cycle_id=cycle.id, student_id=sp1.id, topic_id=topic.id, teacher_id=tp1.id, summary="已完成原型", status="APPROVED")
+            gr = GuidanceRecord(
+                cycle_id=cycle.id, student_id=sp1.id, teacher_id=tp1.id, week_no=3,
+                guidance_date=date.today(), student_summary="完成登录模块与数据库设计", status="PENDING_FEEDBACK",
+            )
+            db.add_all([op, fin, gr])
+            db.flush()
+
+            now = datetime.now()
+            sess = DefenseSession(
+                academic_year="2025-2026", stage="FINAL", title="盲审第1组",
+                starts_at=now, ends_at=now + timedelta(hours=2), status="IN_PROGRESS", capacity=10, is_blind=True,
+            )
+            db.add(sess)
+            db.flush()
+            db.add(DefenseExaminer(session_id=sess.id, teacher_id=tp2.id, examiner_role="CHAIR"))
+            asgn = DefenseAssignment(session_id=sess.id, cycle_id=cycle.id, seat_status="ATTENDED", anonymous_code="BLIND-001")
+            db.add(asgn)
+            db.flush()
+            res = DefenseResult(assignment_id=asgn.id, cycle_id=cycle.id, stage="FINAL", score=95, decision="PASS", status="PUBLISHED")
+            db.add(res)
+            db.flush()
+            pkg = ArchivePackage(
+                cycle_id=cycle.id, student_id=sp1.id, teacher_id=tp1.id, result_id=res.id,
+                title=topic.title, abstract="未授权私密摘要不应该出现在模型提示中", status="ARCHIVED",
+            )
+            db.add(pkg)
+            nom = ExcellenceNomination(
+                cycle_id=cycle.id, student_id=sp1.id, teacher_id=tp1.id, academic_year="2025-2026",
+                award_level="UNIVERSITY", final_score=95, nomination_reason="工程完整，创新突出",
+                nominated_by=u_t1.id, status="APPROVED",
+            )
+            db.add(nom)
+            db.commit()
+
+            self.admin = CurrentUser(id=u_admin.id, username="admin", real_name="教务", role="ADMIN", profile_id=None)
+            self.t1 = CurrentUser(id=u_t1.id, username="t1", real_name="张导师", role="TEACHER", profile_id=tp1.id)
+            self.t2 = CurrentUser(id=u_t2.id, username="t2", real_name="王评委", role="TEACHER", profile_id=tp2.id)
+            self.s1 = CurrentUser(id=u_s1.id, username="s1", real_name="机密姓名学生", role="STUDENT", profile_id=sp1.id)
+            self.cycle_id = cycle.id
+            self.op_id = op.id
+            self.gr_id = gr.id
+            self.asgn_id = asgn.id
+            self.nom_id = nom.id
+        finally:
+            db.close()
+
+    def tearDown(self) -> None:
+        self.engine.dispose()
+
+    def test_workflow_assist_all_core_scenes_and_guards(self) -> None:
+        with patch("app.ai.workflow_assist.LLMFactory.get", return_value=MockLLM()), \
+             patch("app.db.session.SessionLocal", self.SessionLocal):
+            # 1. topic_audit 检出相似题目
+            self.current_user = self.t1
+            r = self.client.post("/api/v1/ai/workflow-assist/stream", json={
+                "scene": "topic_audit",
+                "payload": {"title": "基于 Spark 和微信小程序的餐厅推荐系统", "description": "使用 mysql"},
+            })
+            self.assertEqual(r.status_code, 200)
+            evs = dict(_parse_sse(r.text))
+            self.assertIn("result", evs)
+            self.assertGreaterEqual(len(evs["result"]["similar_topics"]), 1)
+
+            # 2. task_book_draft 学生越权 -> 403, 导师通过并返回9阶段
+            self.current_user = self.s1
+            r_deny = self.client.post("/api/v1/ai/workflow-assist/stream", json={
+                "scene": "task_book_draft", "payload": {"cycle_id": self.cycle_id},
+            })
+            self.assertEqual(r_deny.status_code, 403)
+
+            self.current_user = self.t1
+            r_tb = self.client.post("/api/v1/ai/workflow-assist/stream", json={
+                "scene": "task_book_draft", "payload": {"cycle_id": self.cycle_id},
+            })
+            self.assertEqual(r_tb.status_code, 200)
+            tb_res = dict(_parse_sse(r_tb.text))["result"]
+            self.assertEqual(len(tb_res["schedule_items"]), 9)
+
+            # 3. stage_review_assist
+            r_sr = self.client.post("/api/v1/ai/workflow-assist/stream", json={
+                "scene": "stage_review_assist", "payload": {"stage": "opening", "report_id": self.op_id},
+            })
+            self.assertEqual(r_sr.status_code, 200)
+            sr_res = dict(_parse_sse(r_sr.text))["result"]
+            self.assertGreaterEqual(sr_res["terminology"]["issue_count"], 2)
+
+            # 4. defense_questions 盲审隔离 + 非评委 t1 拒绝(403)
+            r_dq_deny = self.client.post("/api/v1/ai/workflow-assist/stream", json={
+                "scene": "defense_questions", "payload": {"assignment_id": self.asgn_id},
+            })
+            self.assertEqual(r_dq_deny.status_code, 403)
+
+            self.current_user = self.t2
+            r_dq = self.client.post("/api/v1/ai/workflow-assist/stream", json={
+                "scene": "defense_questions", "payload": {"assignment_id": self.asgn_id},
+            })
+            self.assertEqual(r_dq.status_code, 200)
+            self.assertNotIn("机密姓名学生", r_dq.text)
+            self.assertNotIn("SECRET-2025001", r_dq.text)
+            dq_res = dict(_parse_sse(r_dq.text))["result"]
+            self.assertTrue(dq_res["is_blind"])
+            self.assertGreaterEqual(len(dq_res["questions"]), 4)
+
+            # 5. showcase_digest 严格遵守 ArchiveConsent (未授权不传摘要)
+            self.current_user = self.s1
+            r_sc = self.client.post("/api/v1/ai/workflow-assist/stream", json={
+                "scene": "showcase_digest", "payload": {"nomination_id": self.nom_id},
+            })
+            self.assertEqual(r_sc.status_code, 200)
+            sc_evs = dict(_parse_sse(r_sc.text))
+            self.assertFalse(sc_evs["meta"]["consent_metadata"])
+
+            # 6. dashboard-brief 三角色均成功
+            for u in (self.s1, self.t1, self.admin):
+                self.current_user = u
+                r_b = self.client.post("/api/v1/ai/dashboard-brief/stream", json={"force": True})
+                self.assertEqual(r_b.status_code, 200)
+                b_res = dict(_parse_sse(r_b.text))["result"]
+                self.assertEqual(b_res["role"], u.role)
+                self.assertTrue(len(b_res["actions"]) >= 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

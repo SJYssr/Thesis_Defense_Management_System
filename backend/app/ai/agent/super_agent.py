@@ -321,7 +321,8 @@ class SuperAgentOrchestrator:
         raise RuntimeError(f"不支持的 Super-Agent 角色: {role}")
 
     def stream(self, query: str, *, user: CurrentUser,
-               history: list[dict] | None = None, scene: str = "QA") -> Generator[dict, None, None]:
+               history: list[dict] | None = None, scene: str = "QA",
+               page_context: dict | None = None) -> Generator[dict, None, None]:
         """三角色 Super-Agent SSE 事件流: meta → step(route) → step* → delta* → citations → done."""
         from app.ai.rag.rag_service import RAGService
 
@@ -403,14 +404,26 @@ class SuperAgentOrchestrator:
             if ctx is None:
                 raise RuntimeError(failure or "Super-Agent 上下文不可用")
 
+            from app.shared.terminology import terminology_prompt_clause
+
+            ctx_note = ""
+            if isinstance(page_context, dict) and page_context:
+                parts = []
+                for k, lbl in (("title", "所在页面"), ("path", "页面路径"), ("stage", "当前阶段"), ("entity_label", "当前对象")):
+                    val = str(page_context.get(k) or "").strip()[:120]
+                    if val:
+                        parts.append(f"{lbl}={val}")
+                if parts:
+                    ctx_note = "\n当前前端页面上下文（仅作语境参考，仍须以工具查询到的真实数据为准）：" + "；".join(parts)
+
             runner = AgentRunner(
                 self.db,
                 ctx,
                 toolbox=toolbox,
                 llm=llm,
                 stream_deltas=not citation_check,
-                specialist_note=route.specialist_note,
-                answer_note=route.answer_note,
+                specialist_note=route.specialist_note + ctx_note,
+                answer_note=route.answer_note + ctx_note + "\n" + terminology_prompt_clause(),
             )
             for event in runner.run(query, history):
                 name = event["event"]

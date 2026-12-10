@@ -8,6 +8,16 @@ import { aiEnabled, loadPublicConfig, schoolName, systemName } from '@/stores/ap
 import { notificationApi } from '@/api/common'
 import { prefetchRoute, prefetchRoleRoutes } from '@/router'
 import { useMainScroll } from './useMainScroll'
+import AiCopilotDrawer from '@/components/AiCopilotDrawer.vue'
+
+const copilotOpen = ref(false)
+function onGlobalKeydown(e: KeyboardEvent) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    if (!aiEnabled.value) return
+    e.preventDefault()
+    copilotOpen.value = !copilotOpen.value
+  }
+}
 
 const router = useRouter()
 const route = useRoute()
@@ -400,6 +410,7 @@ function handleCommand(cmd: string) {
 
 onMounted(() => {
   mobileQuery.addEventListener('change', syncViewport)
+  window.addEventListener('keydown', onGlobalKeydown)
   loadPublicConfig()
   loadNotifications()
   prefetchRoleRoutes(userStore.role)
@@ -407,6 +418,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   mobileQuery.removeEventListener('change', syncViewport)
+  window.removeEventListener('keydown', onGlobalKeydown)
   removeBefore()
   removeAfter()
   removeError()
@@ -529,6 +541,18 @@ onUnmounted(() => {
         </div>
 
         <div class="topbar-right">
+          <button
+            v-if="aiEnabled"
+            type="button"
+            class="copilot-trigger"
+            title="打开 AI 流程副驾驶（Ctrl/Cmd + K）"
+            @click="copilotOpen = true"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" class="copilot-ic" v-html="ICONS.spark" />
+            <span>AI 副驾驶</span>
+            <kbd class="copilot-kbd">⌘K</kbd>
+          </button>
+
           <el-popover
             v-if="aiTasks.backgroundTasks.length"
             placement="bottom-end"
@@ -636,11 +660,24 @@ onUnmounted(() => {
         </div>
       </el-main>
     </el-container>
+    <AiCopilotDrawer v-if="aiEnabled" v-model="copilotOpen" :page-title="pageTitle" />
   </el-container>
 </template>
 
 <style scoped>
 .app-shell { height: 100dvh; min-width: 0; }
+.copilot-trigger {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px;
+  border-radius: 8px; border: 1px solid #d7e5de; background: #f4faf7; color: #1b5e4a;
+  font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .15s, border-color .15s;
+}
+.copilot-trigger:hover { background: #e6f4ec; border-color: #1b5e4a; }
+.copilot-ic { width: 14px; height: 14px; flex: none; }
+.copilot-kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
+  color: #52525b; background: #fff; border: 1px solid #d4d4cd; border-radius: 4px; padding: 0 4px; line-height: 1.5;
+}
+@media (max-width: 760px) { .copilot-kbd { display: none; } }
 .app-shell > .el-container { min-width: 0; }
 .sidebar-backdrop { position: fixed; inset: 0; z-index: 20; background: rgba(15, 33, 68, .42); }
 .sidebar {

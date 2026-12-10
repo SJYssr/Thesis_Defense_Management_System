@@ -768,6 +768,7 @@ class SuperAgentRequest(BaseModel):
     history: list[dict] | None = Field(default=None, max_length=20, description='[{"role":"user","content":"..."}]')
     conversation_id: int | None = Field(default=None, ge=1, description="持久化会话 ID(可选)")
     persist: bool = Field(default=False, description="未传 conversation_id 时是否自动创建持久化会话")
+    page_context: dict[str, str] | None = Field(default=None, description="当前前端页面上下文(path/title/stage/entity_label)")
 
 
 @router.get("/super-agent/capabilities")
@@ -830,10 +831,72 @@ def super_agent_stream(body: SuperAgentRequest, user: CurrentUser = Depends(get_
         local_db = SessionLocal()
         try:
             orchestrator = SuperAgentOrchestrator(local_db)
-            events = orchestrator.stream(body.query, user=user, history=body.history)
+            events = orchestrator.stream(body.query, user=user, history=body.history, page_context=body.page_context)
             yield from _persist_stream_events(
                 local_db, user, body.query, body.conversation_id, body.persist, "SUPER_AGENT", events,
             )
+        finally:
+            local_db.close()
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+class WorkflowAssistRequest(BaseModel):
+    scene: str = Field(min_length=2, max_length=40)
+    payload: dict = Field(default_factory=dict)
+
+
+@router.post("/workflow-assist/stream")
+def workflow_assist_stream(
+    body: WorkflowAssistRequest,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """全流程嵌入式 AI 辅助统一流式端点(SSE): stage -> meta? -> delta* -> result -> done."""
+    from app.ai.workflow_assist import WorkflowAssistService
+
+    _check_ai_rate(user, db, bucket="workflow-assist")
+    prepared = WorkflowAssistService(db).preflight(scene=body.scene, payload=body.payload, user=user)
+
+    def event_stream():
+        from app.db.session import SessionLocal
+
+        local_db = SessionLocal()
+        try:
+            for event in WorkflowAssistService(local_db).stream(
+                scene=body.scene, payload=body.payload, user=user, prepared=prepared
+            ):
+                yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
+        finally:
+            local_db.close()
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+class DashboardBriefRequest(BaseModel):
+    force: bool = Field(default=False, description="是否跳过 5 分钟缓存强制流式重算")
+
+
+@router.post("/dashboard-brief/stream")
+def dashboard_brief_stream(
+    body: DashboardBriefRequest = DashboardBriefRequest(),
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """三端首页「AI 今日行动简报」流式端点(SSE, 支持 Redis 5 分钟短缓存)."""
+    from app.ai.workflow_assist import DashboardBriefService
+
+    _check_ai_rate(user, db, bucket="dashboard-brief")
+
+    def event_stream():
+        from app.db.session import SessionLocal
+
+        local_db = SessionLocal()
+        try:
+            for event in DashboardBriefService(local_db).stream(user, force=body.force):
+                yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
         finally:
             local_db.close()
 
