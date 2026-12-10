@@ -4,9 +4,13 @@ D21: 新建账号必须显式给出强密码(>=8 位且含字母+数字), 并打
 D22: create/update/password/status/delete 全部写入操作日志(成功 SUCCESS / 失败 FAIL);
 D25: 删除死代码 _user_list_query, 列表 items 与 total 复用同一个条件构造器.
 """
+import io
 from datetime import datetime
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from openpyxl import Workbook, load_workbook
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -112,6 +116,224 @@ def _user_conditions(role: str, keyword: str | None, status: int | None,
             sp_stmt = sp_stmt.where(StudentProfile.class_id == class_id)
         conds.append(SysUser.id.in_(sp_stmt))
     return conds
+
+
+@router.get("/import-template")
+def download_import_template(
+    role: str = Query("STUDENT", pattern="^(STUDENT|TEACHER)$"),
+    _: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """生成带字段说明、示例行和院系专业参考表的 Excel(.xlsx) 导入模板."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "导入数据"
+    if role == "STUDENT":
+        ws.append(["登录名(必填)", "姓名(必填)", "初始密码(必填,>=8位含字母数字)", "学号(必填)", "学院名称", "专业名称", "年级", "手机号", "邮箱"])
+        ws.append(["20269001", "示例学生", "Student2026!", "20269001", "计算机学院", "软件工程", "2026", "13800000001", "stu@example.edu.cn"])
+    else:
+        ws.append(["登录名(必填)", "姓名(必填)", "初始密码(必填,>=8位含字母数字)", "工号(必填)", "职称", "院系/部门", "研究方向", "最大指导人数", "手机号", "邮箱"])
+        ws.append(["t202601", "示例教师", "Teacher2026!", "T202601", "副教授", "计算机学院", "分布式系统", 8, "13800000002", "tea@example.edu.cn"])
+
+    ref = wb.create_sheet("院系专业参考")
+    ref.append(["学院ID", "学院名称", "专业ID", "专业名称"])
+    colleges = {c.id: c.name for c in db.execute(select(College).order_by(College.id)).scalars().all()}
+    for m in db.execute(select(Major).order_by(Major.id)).scalars().all():
+        ref.append([m.college_id, colleges.get(m.college_id, ""), m.id, m.name])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    filename = f"{'学生' if role == 'STUDENT' else '教师'}批量导入模板.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+@router.post("/batch-import")
+def batch_import_users(
+    file: UploadFile,
+    request: Request,
+    role: str = Query("STUDENT", pattern="^(STUDENT|TEACHER)$"),
+    dry_run: bool = Query(True, description="true=仅预检不落库, false=正式导入有效行"),
+    current: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Excel(.xlsx) 批量导入学生/教师: 支持先预检(dry_run=true)返回逐行错误报告, 再正式落库."""
+    raw_name = (file.filename or "").lower()
+    if not raw_name.endswith(".xlsx"):
+        raise BusinessException("请上传 .xlsx 格式的 Excel 模板文件")
+    raw_bytes = file.file.read(5 * 1024 * 1024 + 1)
+    if len(raw_bytes) > 5 * 1024 * 1024:
+        raise BusinessException("导入文件不能超过 5MB")
+    try:
+        wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise BusinessException(f"无法解析 Excel 文件: {exc}") from exc
+
+    ws = wb.active
+    rows = list(ws.iter_rows(min_row=2, values_only=True))
+    if len(rows) > 1000:
+        raise BusinessException("单次批量导入最多支持 1000 行")
+
+    existing_usernames = set(db.scalars(select(SysUser.username)).all())
+    existing_stu_nos = set(db.scalars(select(StudentProfile.student_no)).all())
+    existing_tea_nos = set(db.scalars(select(TeacherProfile.teacher_no)).all())
+    college_by_name = {c.name.strip(): c.id for c in db.execute(select(College)).scalars().all()}
+    major_by_name = {m.name.strip(): (m.id, m.college_id) for m in db.execute(select(Major)).scalars().all()}
+
+    seen_usernames: set[str] = set()
+    seen_nos: set[str] = set()
+    valid_records: list[dict] = []
+    errors: list[dict] = []
+
+    def _cell(row, idx: int) -> str:
+        if idx >= len(row) or row[idx] is None:
+            return ""
+        return str(row[idx]).strip()
+
+    for offset, row in enumerate(rows, start=2):
+        if not row or not any(str(x or "").strip() for x in row):
+            continue
+        username = _cell(row, 0)
+        real_name = _cell(row, 1)
+        password = _cell(row, 2)
+        code_no = _cell(row, 3)
+
+        row_errs: list[str] = []
+        if len(username) < 2 or len(username) > 64:
+            row_errs.append("登录名长度须在 2~64 之间")
+        elif username in existing_usernames or username in seen_usernames:
+            row_errs.append(f"登录名「{username}」已存在或重复")
+        if not real_name:
+            row_errs.append("姓名不能为空")
+        if len(password) < PASSWORD_MIN_LENGTH:
+            row_errs.append(f"密码长度至少 {PASSWORD_MIN_LENGTH} 位")
+        else:
+            try:
+                _validate_password_strength(password)
+            except ValueError as exc:
+                row_errs.append(str(exc))
+        if not code_no:
+            row_errs.append("学号/工号不能为空")
+        elif role == "STUDENT" and (code_no in existing_stu_nos or code_no in seen_nos):
+            row_errs.append(f"学号「{code_no}」已存在或重复")
+        elif role == "TEACHER" and (code_no in existing_tea_nos or code_no in seen_nos):
+            row_errs.append(f"工号「{code_no}」已存在或重复")
+
+        item: dict = {
+            "row": offset,
+            "username": username,
+            "real_name": real_name,
+            "password": password,
+            "code_no": code_no,
+        }
+        if role == "STUDENT":
+            c_name = _cell(row, 4)
+            m_name = _cell(row, 5)
+            grade = _cell(row, 6) or None
+            phone = _cell(row, 7) or None
+            email = _cell(row, 8) or None
+            college_id = college_by_name.get(c_name) if c_name else None
+            major_id = None
+            if m_name:
+                m_hit = major_by_name.get(m_name)
+                if m_hit:
+                    major_id, inferred_college = m_hit
+                    college_id = college_id or inferred_college
+                else:
+                    row_errs.append(f"未找到专业「{m_name}」")
+            if c_name and college_id is None:
+                row_errs.append(f"未找到学院「{c_name}」")
+            item.update({"college_id": college_id, "major_id": major_id, "grade": grade, "phone": phone, "email": email})
+        else:
+            title = _cell(row, 4) or None
+            department = _cell(row, 5) or None
+            research = _cell(row, 6) or None
+            max_stu_raw = _cell(row, 7) or "8"
+            try:
+                max_stu = int(float(max_stu_raw))
+                if max_stu < 1 or max_stu > 100:
+                    raise ValueError
+            except ValueError:
+                row_errs.append("最大指导人数须为 1~100 的整数")
+                max_stu = 8
+            phone = _cell(row, 8) or None
+            email = _cell(row, 9) or None
+            item.update({
+                "title": title, "department": department, "research_direction": research,
+                "max_students": max_stu, "phone": phone, "email": email,
+            })
+
+        if row_errs:
+            errors.append({"row": offset, "username": username or "—", "real_name": real_name or "—", "reason": "；".join(row_errs)})
+        else:
+            seen_usernames.add(username)
+            seen_nos.add(code_no)
+            valid_records.append(item)
+
+    created_count = 0
+    if not dry_run and valid_records:
+        try:
+            for rec in valid_records:
+                u = SysUser(
+                    username=rec["username"],
+                    password_hash=hash_password(rec["password"]),
+                    real_name=rec["real_name"],
+                    role=role,
+                    phone=rec["phone"],
+                    email=rec["email"],
+                    status=1,
+                    must_change_password=True,
+                )
+                db.add(u)
+                db.flush()
+                if role == "STUDENT":
+                    db.add(StudentProfile(
+                        user_id=u.id,
+                        student_no=rec["code_no"],
+                        college_id=rec["college_id"],
+                        major_id=rec["major_id"],
+                        grade=rec["grade"],
+                    ))
+                else:
+                    db.add(TeacherProfile(
+                        user_id=u.id,
+                        teacher_no=rec["code_no"],
+                        title=rec["title"],
+                        department=rec["department"],
+                        research_direction=rec["research_direction"],
+                        max_students=rec["max_students"],
+                    ))
+                created_count += 1
+            db.commit()
+            audit.record(
+                db, current, "USER", "BATCH_IMPORT_USERS", audit.RESULT_SUCCESS, request=request,
+                detail={"role": role, "created": created_count, "errors": len(errors)},
+            )
+        except Exception as exc:
+            db.rollback()
+            audit.record(
+                db, current, "USER", "BATCH_IMPORT_USERS", audit.RESULT_FAIL, request=request,
+                detail={"role": role, "reason": str(exc)},
+            )
+            raise BusinessException(f"批量导入失败，已整体回滚: {exc}") from exc
+
+    return ResponseUtil.success({
+        "role": role,
+        "dry_run": dry_run,
+        "total_rows": len(valid_records) + len(errors),
+        "valid_count": len(valid_records),
+        "error_count": len(errors),
+        "created_count": created_count,
+        "errors": errors[:100],
+        "preview": [
+            {"row": r["row"], "username": r["username"], "real_name": r["real_name"], "code_no": r["code_no"]}
+            for r in valid_records[:20]
+        ],
+    }, message=("预检完成" if dry_run else f"批量导入完成，成功创建 {created_count} 个账号"))
 
 
 @router.get("/{role}")

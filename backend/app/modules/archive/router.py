@@ -7,11 +7,16 @@
 公开范围默认私有; 学生授权后才可展示元数据或全文; 撤回立即失效。
 """
 import csv
+import hashlib
 import io
+import json
 import logging
+import re
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, StreamingResponse
@@ -683,6 +688,109 @@ def inline_archive_file(archive_file_id: int, user: CurrentUser = Depends(get_cu
     if not allowed:
         raise PermissionDeniedException("无权预览该归档文件(需作者或全文明授权)")
     return build_inline_response(sf)
+
+
+def _safe_zip_name(name: str, fallback: str = "file") -> str:
+    clean = re.sub(r"[\\/:*?\"<>|\r\n]+", "_", str(name or "").strip()).strip(".")
+    return clean[:120] or fallback
+
+
+@router.get("/archive-packages/{package_id}/export-zip")
+def export_archive_package_zip(
+    package_id: int,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """一键打包归档 ZIP: 元数据 + 任务书/阶段报告/指导记录过程材料 + 归档原文件 + SHA-256 校验清单."""
+    from app.models.business import FinalDefense, GuidanceRecord, MidtermReport, OpeningReport, TaskBook
+    from app.modules.taskbook.router import build_task_book_docx
+
+    pkg = db.get(ArchivePackage, package_id)
+    if pkg is None:
+        raise ResourceNotFoundException("归档包不存在")
+    cycle = db.get(GraduationCycle, pkg.cycle_id)
+    view = _archive_view(db, pkg, cycle, user)
+    if not view.can_download(pkg.status):
+        raise PermissionDeniedException("无权打包下载该归档包")
+
+    meta = _package_item(db, pkg, user, view=view, cycle=cycle)
+    buf = io.BytesIO()
+    checksums: list[str] = []
+
+    def _add_bytes(zf: zipfile.ZipFile, arcname: str, data: bytes, expected_sha: str | None = None) -> None:
+        zf.writestr(arcname, data)
+        actual = hashlib.sha256(data).hexdigest()
+        note = ""
+        if expected_sha:
+            note = "  [校验一致]" if actual.lower() == expected_sha.lower() else f"  [快照不匹配 expected={expected_sha}]"
+        checksums.append(f"{actual}  {arcname}{note}")
+
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        _add_bytes(zf, "01_归档摘要与元数据.json", json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
+
+        # 过程材料(仅对有权查看详情的角色打包: 管理员/本人/导师/评委)
+        if view.detail and cycle is not None:
+            tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id)).scalar_one_or_none()
+            if tb is not None:
+                try:
+                    _add_bytes(zf, "02_过程材料/毕业设计任务书.docx", build_task_book_docx(db, cycle, tb))
+                except Exception:  # noqa: BLE001
+                    pass
+
+            for label, model, fields in (
+                ("开题报告", OpeningReport, ("title", "research_background", "research_significance", "research_content", "research_method", "technical_route", "schedule_plan", "references")),
+                ("中期报告", MidtermReport, ("progress_description", "completed_content", "remaining_content", "existing_problems", "next_plan")),
+                ("终期答辩材料", FinalDefense, ("summary", "innovation", "technical_solution", "test_result")),
+            ):
+                rep = db.execute(select(model).where(model.cycle_id == cycle.id)).scalar_one_or_none()
+                if rep is not None:
+                    lines = [f"# {label} (v{rep.current_version} / 状态: {rep.status})", ""]
+                    for f in fields:
+                        val = getattr(rep, f, None)
+                        if val:
+                            lines.extend([f"## {f}", str(val), ""])
+                    _add_bytes(zf, f"02_过程材料/{label}_v{rep.current_version}.txt", "\n".join(lines).encode("utf-8"))
+
+            guidances = db.execute(
+                select(GuidanceRecord).where(GuidanceRecord.cycle_id == cycle.id).order_by(GuidanceRecord.guidance_date.asc(), GuidanceRecord.id.asc())
+            ).scalars().all()
+            if guidances:
+                g_lines = [f"共 {len(guidances)} 条过程指导记录", ""]
+                for g in guidances:
+                    g_lines.append(f"[第{g.week_no}周 | {g.guidance_date} | {g.mode} | {g.status}]")
+                    g_lines.append(f"学生进展：{g.student_summary or '无'}")
+                    g_lines.append(f"导师意见：{g.teacher_feedback or '待批阅'}")
+                    g_lines.append("-" * 40)
+                _add_bytes(zf, "02_过程材料/过程指导记录汇总.txt", "\n".join(g_lines).encode("utf-8"))
+
+        # 归档原文件
+        archive_files = db.execute(
+            select(ArchiveFile, SysFile).join(SysFile, SysFile.id == ArchiveFile.file_id)
+            .where(ArchiveFile.package_id == pkg.id).order_by(ArchiveFile.id.asc())
+        ).all()
+        for idx, (af, sf) in enumerate(archive_files, 1):
+            path = storage.abs_path(sf.storage_path)
+            if not path.exists():
+                continue
+            safe_name = _safe_zip_name(sf.original_name, f"file_{sf.id}")
+            _add_bytes(zf, f"03_归档原文件/{idx:02d}_{af.file_role}_{safe_name}", path.read_bytes(), expected_sha=af.sha256)
+            db.add(ArchiveDownloadLog(package_id=pkg.id, file_id=af.file_id, user_id=user.id, allowed=1))
+
+        zf.writestr("SHA256SUMS.txt", ("\n".join(checksums) + "\n").encode("utf-8"))
+
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="ARCHIVE", action="EXPORT_ARCHIVE_ZIP",
+        detail=f"打包导出归档包#{pkg.id}",
+    ))
+    db.commit()
+
+    buf.seek(0)
+    zip_name = _safe_zip_name(f"毕业归档包_{meta.get('academic_year') or ''}_{meta.get('student_no') or pkg.id}_{meta.get('student_name') or ''}.zip", f"archive_{pkg.id}.zip")
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(zip_name)}"},
+    )
 
 
 logger = logging.getLogger(__name__)

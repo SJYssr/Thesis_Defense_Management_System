@@ -6,6 +6,7 @@ import { userAdminApi } from '@/api/common'
 import { usePagedList } from '@/utils/usePagedList'
 import { STAT_ICONS } from '@/components/statIcons'
 import { useUserStore } from '@/stores/user'
+import { downloadBlob } from '@/utils/download'
 
 type RoleKey = 'ADMIN' | 'TEACHER' | 'STUDENT'
 
@@ -69,6 +70,55 @@ const formClasses = computed(() =>
 )
 
 const editing = ref(false)
+const importVisible = ref(false)
+const importing = ref(false)
+const importFile = ref<File | null>(null)
+const importReport = ref<any>(null)
+
+function openBatchImport() {
+  importFile.value = null
+  importReport.value = null
+  importVisible.value = true
+}
+
+async function downloadTemplate() {
+  const role = activeRole.value === 'TEACHER' ? 'TEACHER' : 'STUDENT'
+  try {
+    const blob: any = await userAdminApi.downloadImportTemplate(role)
+    downloadBlob(blob instanceof Blob ? blob : new Blob([blob]), `${role === 'STUDENT' ? '学生' : '教师'}批量导入模板.xlsx`)
+  } catch { /* 已提示 */ }
+}
+
+async function handleImportFile(file: File) {
+  if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    ElMessage.warning('请上传 .xlsx 格式的 Excel 文件')
+    return false
+  }
+  importFile.value = file
+  importReport.value = null
+  const role = activeRole.value === 'TEACHER' ? 'TEACHER' : 'STUDENT'
+  importing.value = true
+  try {
+    const res = await userAdminApi.batchImport(role, file, true)
+    importReport.value = res.data
+    ElMessage.success(`预检完成：可导入 ${res.data.valid_count} 条，异常 ${res.data.error_count} 条`)
+  } catch { /* 已提示 */ }
+  finally { importing.value = false }
+  return false
+}
+
+async function confirmBatchImport() {
+  if (!importFile.value || !importReport.value?.valid_count) return
+  const role = activeRole.value === 'TEACHER' ? 'TEACHER' : 'STUDENT'
+  importing.value = true
+  try {
+    const res = await userAdminApi.batchImport(role, importFile.value, false)
+    ElMessage.success(`批量导入完成，成功创建 ${res.data.created_count} 个账号`)
+    importVisible.value = false
+    await refresh()
+  } catch { /* 已提示 */ }
+  finally { importing.value = false }
+}
 const originalStatus = ref(1)
 const saving = ref(false)
 const togglingId = ref<number | null>(null)
@@ -476,6 +526,7 @@ watch(resolveRoleFromRoute, role => {
           <button type="button" class="tab" :class="{ active: activeRole === 'ADMIN' }" @click="switchRole('ADMIN')">管理员信息</button>
         </div>
         <div class="tab-actions">
+          <el-button v-if="activeRole !== 'ADMIN'" plain @click="openBatchImport">Excel 批量导入</el-button>
           <el-button type="primary" @click="openCreate">新增{{ roleMeta.noun }}</el-button>
         </div>
       </div>
@@ -696,6 +747,53 @@ watch(resolveRoleFromRoute, role => {
       <template #footer>
         <el-button @click="editing = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- Excel 批量导入弹窗 -->
+    <el-dialog v-model="importVisible" :title="`Excel 批量导入${activeRole === 'TEACHER' ? '教师' : '学生'}`" width="680px" append-to-body destroy-on-close>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;padding:12px 14px;background:#fafaf8;border:1px solid #e6e6e1;border-radius:8px">
+        <div style="font-size:13px;color:#3f3f46">
+          <b>第 1 步：</b>下载标准模板（内含「院系专业参考」工作表），填写后上传自动预检。
+        </div>
+        <el-button size="small" plain type="primary" @click="downloadTemplate">下载 Excel 模板</el-button>
+      </div>
+
+      <el-upload
+        drag
+        :show-file-list="false"
+        accept=".xlsx"
+        :disabled="importing"
+        :before-upload="handleImportFile"
+      >
+        <div style="padding:14px 8px;color:#52525b;font-size:13px">
+          {{ importing ? '正在解析并校验 Excel…' : (importFile ? `已选择：${importFile.name}（点击重新上传）` : '点击或拖拽 .xlsx 文件到此处进行预检') }}
+        </div>
+      </el-upload>
+
+      <div v-if="importReport" style="margin-top:16px">
+        <div style="display:flex;gap:12px;margin-bottom:10px;font-size:13px">
+          <el-tag type="info">总行数：{{ importReport.total_rows }}</el-tag>
+          <el-tag type="success">校验通过：{{ importReport.valid_count }}</el-tag>
+          <el-tag :type="importReport.error_count ? 'danger' : 'info'">异常行：{{ importReport.error_count }}</el-tag>
+        </div>
+        <el-table v-if="importReport.errors?.length" :data="importReport.errors" size="small" max-height="220" border>
+          <el-table-column prop="row" label="行号" width="64" align="center" />
+          <el-table-column prop="username" label="登录名" width="120" />
+          <el-table-column prop="real_name" label="姓名" width="90" />
+          <el-table-column prop="reason" label="异常原因" min-width="220" />
+        </el-table>
+        <el-alert v-else type="success" :closable="false" show-icon title="全部数据行校验通过，可点击下方按钮正式导入。" />
+      </div>
+
+      <template #footer>
+        <el-button @click="importVisible = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="importing"
+          :disabled="!importReport || !importReport.valid_count"
+          @click="confirmBatchImport"
+        >确认正式导入（{{ importReport?.valid_count || 0 }} 条）</el-button>
       </template>
     </el-dialog>
   </div>
