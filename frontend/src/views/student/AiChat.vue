@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ChatDotRound, Delete, EditPen, Expand, Fold, Loading, Plus } from '@element-plus/icons-vue'
+import { ChatDotRound, CopyDocument, Delete, Download, EditPen, Expand, Fold, Loading, Plus, Promotion, Search } from '@element-plus/icons-vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
 import { authorizedFetch } from '@/api/sse'
 import { aiApi, healthApi } from '@/api/common'
 import { useUserStore } from '@/stores/user'
 import { useAiTasksStore, type AiConversationSummary, type ChatMessage } from '@/stores/aiTasks'
 import { formatDateTime } from '@/utils/datetime'
+import { downloadBlob } from '@/utils/download'
 import {
   aiAvailabilityNotice,
   citationLine,
@@ -28,9 +29,11 @@ import type {
 type Message = ChatMessage
 
 const route = useRoute()
+const router = useRouter()
 const userStore = useUserStore()
 const aiTasks = useAiTasksStore()
 const isStudent = computed(() => userStore.role === 'STUDENT')
+const isAdmin = computed(() => userStore.role === 'ADMIN')
 const pageTitle = computed(() => {
   if (userStore.role === 'ADMIN') return '教务 Super-Agent 运维助手'
   if (userStore.role === 'TEACHER') return '教师 Super-Agent 指导助手'
@@ -48,6 +51,12 @@ const activeConversationId = computed(() => aiTasks.chat.activeConversationId)
 const conversationsLoading = computed(() => aiTasks.chat.conversationsLoading)
 const messagesLoading = computed(() => aiTasks.chat.messagesLoading)
 const historyOpen = ref(typeof window === 'undefined' ? true : window.innerWidth >= 960)
+const convKeyword = ref('')
+const filteredConversations = computed(() => {
+  const kw = convKeyword.value.trim().toLowerCase()
+  if (!kw) return conversations.value
+  return conversations.value.filter((c) => (c.title || '').toLowerCase().includes(kw))
+})
 const input = ref('')
 const sending = computed(() => aiTasks.chat.sending)
 const listRef = ref<HTMLElement>()
@@ -117,6 +126,58 @@ function stopStream() {
 function handleNewChat() {
   if (sending.value) return
   aiTasks.startNewConversation()
+}
+
+async function copyMessage(content: string) {
+  try {
+    await navigator.clipboard.writeText(content)
+    ElMessage.success('回答内容已复制到剪贴板')
+  } catch {
+    ElMessage.error('复制失败，请手动选中复制')
+  }
+}
+
+function sendToAnnouncementDraft(msg: Message) {
+  const currentConv = conversations.value.find((c) => c.id === activeConversationId.value)
+  const title = `【教务通知】${(currentConv?.title || '毕业设计进展提醒').slice(0, 48)}`
+  sessionStorage.setItem(
+    'ai_announcement_draft',
+    JSON.stringify({ title, content: msg.content.slice(0, 4800), priority: 'IMPORTANT' }),
+  )
+  void router.push('/admin/announcements')
+}
+
+function exportConversationMarkdown() {
+  if (!messages.value.length) return
+  const currentConv = conversations.value.find((c) => c.id === activeConversationId.value)
+  const title = currentConv?.title || pageTitle.value
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `- 导出时间：${formatDateTime(new Date().toISOString())}`,
+    `- 助手模式：${pageTitle.value}`,
+    '',
+    '---',
+    '',
+  ]
+  for (const m of messages.value) {
+    if (m.role === 'user') {
+      lines.push(`## 提问`, '', m.content, '')
+    } else {
+      lines.push(`## AI 回复${m.specialistLabel ? `（${m.specialistLabel}）` : ''}`, '', m.content, '')
+      const refs = citationSources(m)
+      if (refs.length) {
+        lines.push('### 引用来源', '')
+        refs.forEach((s, idx) => {
+          const line = citationLine(s)
+          lines.push(`${idx + 1}. **${line.meta}** ${line.body}`)
+        })
+        lines.push('')
+      }
+    }
+  }
+  const safeTitle = title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || 'AI对话记录'
+  downloadBlob(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }), `${safeTitle}.md`)
 }
 
 async function handleSelectConversation(conv: AiConversationSummary) {
@@ -360,12 +421,21 @@ const suggestions = [
           新对话
         </el-button>
       </div>
+      <div class="conv-search">
+        <el-input
+          v-model="convKeyword"
+          size="small"
+          clearable
+          :prefix-icon="Search"
+          placeholder="搜索历史会话标题…"
+        />
+      </div>
       <div class="conv-list">
-        <div v-if="!conversations.length" class="conv-empty">
-          暂无历史会话，发起提问将自动保存
+        <div v-if="!filteredConversations.length" class="conv-empty">
+          {{ convKeyword.trim() ? '未找到匹配的历史会话' : '暂无历史会话，发起提问将自动保存' }}
         </div>
         <div
-          v-for="conv in conversations"
+          v-for="conv in filteredConversations"
           :key="conv.id"
           class="conv-item"
           :class="{ active: activeConversationId === conv.id }"
@@ -426,6 +496,7 @@ const suggestions = [
           </div>
         </div>
         <div class="header-right">
+          <el-button v-if="hasMessages" link size="small" :icon="Download" :disabled="sending" @click="exportConversationMarkdown">导出 Markdown</el-button>
           <el-button v-if="hasMessages" link size="small" :disabled="sending" @click="handleNewChat">新建对话</el-button>
           <el-tooltip v-if="isStudent" content="关闭后只做单轮检索作答, 不展示规划与工具调用过程" placement="top">
             <span class="agent-switch">
@@ -531,6 +602,13 @@ const suggestions = [
               />
 
               <div v-if="!m.streaming && m.degraded" class="degraded-hint">降级作答: 未经过多步检索</div>
+
+              <div v-if="!m.streaming && m.content" class="msg-actions">
+                <el-button link size="small" :icon="CopyDocument" @click="copyMessage(m.content)">复制回答</el-button>
+                <el-button v-if="isAdmin" link size="small" type="primary" :icon="Promotion" @click="sendToAnnouncementDraft(m)">
+                  带入公告草稿
+                </el-button>
+              </div>
             </template>
           </div>
         </div>
@@ -586,6 +664,19 @@ const suggestions = [
   font-size: 13.5px;
   font-weight: 600;
   color: #18181b;
+}
+
+.conv-search {
+  padding: 8px 10px 4px;
+}
+
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #efefe9;
 }
 
 .conv-list {
