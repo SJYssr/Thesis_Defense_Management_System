@@ -6,16 +6,78 @@ P1-A 改造点:
 - 列表关键字过滤下推 SQL: 由 `shared.query.paginate` 完成, total 与过滤结果口径一致(§9/D10);
 - 审核读接口区分"可写视图"与"评委只读视图", 响应新增 `can_edit` / `is_examiner` 两个可选字段(§8)。
 """
+import io
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_admin, require_student, require_teacher
 from app.core.response import ResponseUtil
 from app.db.session import get_db
 from app.modules.stages.engine import StageConfig, StageEngine
+from app.shared.doc_export import build_stage_report_docx
+
+STAGE_STATUS_CN = {
+    "DRAFT": "草稿", "SUBMITTED": "待审核", "APPROVED": "已通过",
+    "REJECTED": "已驳回", "RESUBMIT_REQUIRED": "需修改重交",
+}
+
+
+def _stage_docx_response(db: Session, cfg: StageConfig, report) -> StreamingResponse:
+    from app.models.business import GraduationCycle, GraduationTopic
+    from app.models.system import ReviewRecord
+    from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+
+    sp = db.get(StudentProfile, report.student_id)
+    stu_u = db.get(SysUser, sp.user_id) if sp else None
+    tp = db.get(TeacherProfile, report.teacher_id) if report.teacher_id else None
+    tea_u = db.get(SysUser, tp.user_id) if tp else None
+    topic = db.get(GraduationTopic, report.topic_id) if report.topic_id else None
+    cycle = db.get(GraduationCycle, report.cycle_id) if report.cycle_id else None
+    college_name = db.scalar(select(College.name).where(College.id == sp.college_id)) if sp and sp.college_id else None
+    major_name = db.scalar(select(Major.name).where(Major.id == sp.major_id)) if sp and sp.major_id else None
+    last_review = db.execute(
+        select(ReviewRecord.comment)
+        .where(
+            ReviewRecord.business_type == cfg.business_type.value,
+            ReviewRecord.business_id == report.id,
+            ReviewRecord.action.in_(("APPROVE", "REJECT", "RETURN")),
+        )
+        .order_by(ReviewRecord.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    ctx = {
+        "academic_year": cycle.academic_year if cycle else "",
+        "student_name": stu_u.real_name if stu_u else "",
+        "student_no": sp.student_no if sp else "",
+        "college_name": college_name,
+        "major_name": major_name,
+        "teacher_name": tea_u.real_name if tea_u else "",
+        "topic_title": topic.title if topic else "",
+    }
+    content_map = {f: getattr(report, f, "") for f in cfg.fields}
+    data = build_stage_report_docx(
+        cfg.stage.value,
+        cfg.label,
+        ctx,
+        content_map,
+        STAGE_STATUS_CN.get(report.status, report.status),
+        submitted_at=getattr(report, "submitted_at", None),
+        reviewed_at=getattr(report, "reviewed_at", None),
+        review_comment=last_review,
+    )
+    fname = f"{cfg.label}_{ctx['student_no'] or report.id}_{ctx['student_name'] or ''}.docx"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}"},
+    )
 
 REVIEW_DECISION = Literal["approve", "reject", "request_revision"]
 
@@ -65,6 +127,13 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
             return ResponseUtil.success({"fields": [], "changed_fields_count": 0})
         return ResponseUtil.success(engine.diff_versions(db, report.id, from_v, to_v))
 
+    @router.get("/export-docx")
+    def export_docx(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+        report = engine.get_report(db, user.profile_id)
+        if report is None:
+            raise ResourceNotFoundException(f"尚未保存{cfg.label}，请先填写并保存草稿")
+        return _stage_docx_response(db, cfg, report)
+
     return router
 
 
@@ -98,6 +167,11 @@ def make_teacher_router(cfg: StageConfig, path: str) -> APIRouter:
                     user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
         view = engine.get_for_review(db, report_id, user.profile_id)
         return ResponseUtil.success(engine.diff_versions(db, view.report.id, from_v, to_v))
+
+    @router.get("/{report_id}/export-docx")
+    def export_report_docx(report_id: int, user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
+        view = engine.get_for_review(db, report_id, user.profile_id)
+        return _stage_docx_response(db, cfg, view.report)
 
     @router.post("/{report_id}/approve")
     def approve(report_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_teacher),
@@ -150,6 +224,11 @@ def make_admin_router(cfg: StageConfig, path: str) -> APIRouter:
                     _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
         view = engine.get_for_review(db, report_id, None)
         return ResponseUtil.success(engine.diff_versions(db, view.report.id, from_v, to_v))
+
+    @router.get("/{report_id}/export-docx")
+    def export_report_docx(report_id: int, _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+        view = engine.get_for_review(db, report_id, None)
+        return _stage_docx_response(db, cfg, view.report)
 
     @router.post("/{report_id}/approve")
     def approve(report_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_admin),

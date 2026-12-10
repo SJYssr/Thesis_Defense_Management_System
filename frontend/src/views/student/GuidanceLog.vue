@@ -6,6 +6,7 @@
         <p>按周记录毕设研发与论文撰写进展，及时获取指导教师反馈与确认</p>
       </div>
       <div class="head-actions">
+        <el-button v-if="data.has_topic" plain :loading="exporting" @click="exportDocx">导出记录表（Word）</el-button>
         <el-button v-if="data.has_topic" type="primary" @click="openCreate">提交周报 / 进展打卡</el-button>
       </div>
     </header>
@@ -100,10 +101,21 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { guidanceApi } from '@/api/business'
+import { downloadBlob } from '@/utils/download'
 
 const loading = ref(false)
 const submitting = ref(false)
+const exporting = ref(false)
 const dialogVisible = ref(false)
+
+async function exportDocx() {
+  exporting.value = true
+  try {
+    const res: any = await guidanceApi.studentExportDocx()
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), '毕业设计过程指导记录表.docx')
+  } catch { /* 已提示 */ }
+  finally { exporting.value = false }
+}
 const data = reactive({
   has_topic: false,
   min_required: 0,

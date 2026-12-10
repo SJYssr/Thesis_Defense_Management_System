@@ -9,8 +9,19 @@ import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
 import { materialWriteScope } from '@/utils/materialWrites'
+import { downloadBlob } from '@/utils/download'
 
 const diffVisible = ref(false)
+const exporting = ref(false)
+
+async function exportDocx() {
+  exporting.value = true
+  try {
+    const res: any = await stageApi.studentExportDocx(stage)
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), `${conf.title}.docx`)
+  } catch { /* 已提示 */ }
+  finally { exporting.value = false }
+}
 const precheckVisible = ref(false)
 const prechecking = ref(false)
 const precheckResult = ref<any>(null)
@@ -252,10 +263,12 @@ onBeforeUnmount(() => { mounted = false })
           <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
           <el-button v-if="aiEnabled" plain type="primary" :loading="prechecking" :disabled="!!operation" @click="runPrecheck">AI 提交前规范预审</el-button>
           <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交审核</el-button>
+          <el-button v-if="view?.id" plain :loading="exporting" @click="exportDocx">导出 Word</el-button>
           <el-button v-if="(view?.current_version || 0) >= 2" plain @click="diffVisible = true">历史版本对比</el-button>
         </div>
-        <div v-else-if="(view?.current_version || 0) >= 2" class="form-actions">
-          <el-button plain @click="diffVisible = true">查看历史版本变更对比（共 {{ view.current_version }} 版）</el-button>
+        <div v-else-if="view?.id || (view?.current_version || 0) >= 2" class="form-actions">
+          <el-button v-if="view?.id" plain :loading="exporting" @click="exportDocx">导出 Word 表格</el-button>
+          <el-button v-if="(view?.current_version || 0) >= 2" plain @click="diffVisible = true">查看历史版本变更对比（共 {{ view.current_version }} 版）</el-button>
         </div>
       </template>
     </section>

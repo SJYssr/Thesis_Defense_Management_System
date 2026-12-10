@@ -1,9 +1,12 @@
 """Guidance 模块: 过程指导记录 / 周报打卡、导师批阅确认及教务统计."""
 from __future__ import annotations
 
+import io
 from datetime import date
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -271,6 +274,62 @@ def teacher_confirm_guidance(
                  detail={"guidance_id": rec.id, "student_id": rec.student_id})
     db.commit()
     return ResponseUtil.success(_record_item(db, rec), message="已批阅确认")
+
+
+def _export_guidance_docx(db: Session, cycle: GraduationCycle) -> StreamingResponse:
+    from app.models.user import College, Major
+    from app.shared.doc_export import build_guidance_log_docx
+
+    sp = db.get(StudentProfile, cycle.student_id)
+    stu_u = db.get(SysUser, sp.user_id) if sp else None
+    tp = db.get(TeacherProfile, cycle.teacher_id) if cycle.teacher_id else None
+    tea_u = db.get(SysUser, tp.user_id) if tp else None
+    topic = db.get(GraduationTopic, cycle.topic_id) if cycle.topic_id else None
+    college_name = db.scalar(select(College.name).where(College.id == sp.college_id)) if sp and sp.college_id else None
+    major_name = db.scalar(select(Major.name).where(Major.id == sp.major_id)) if sp and sp.major_id else None
+    recs = db.execute(
+        select(GuidanceRecord)
+        .where(GuidanceRecord.cycle_id == cycle.id)
+        .order_by(GuidanceRecord.week_no.asc(), GuidanceRecord.guidance_date.asc(), GuidanceRecord.id.asc())
+    ).scalars().all()
+    ctx = {
+        "academic_year": cycle.academic_year,
+        "student_name": stu_u.real_name if stu_u else "",
+        "student_no": sp.student_no if sp else "",
+        "college_name": college_name,
+        "major_name": major_name,
+        "teacher_name": tea_u.real_name if tea_u else "",
+        "topic_title": topic.title if topic else "",
+    }
+    data = build_guidance_log_docx(ctx, [_record_item(db, r) for r in recs])
+    fname = f"过程指导记录表_{ctx['student_no'] or cycle.id}_{ctx['student_name'] or ''}.docx"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}"},
+    )
+
+
+@router.get("/student/guidance-records/export-docx")
+def student_export_guidance_docx(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+    cycle = get_active_cycle(db, user.profile_id)
+    if cycle is None or cycle.topic_id is None:
+        raise ResourceNotFoundException("尚未确认选题，暂无可导出的过程指导记录")
+    return _export_guidance_docx(db, cycle)
+
+
+@router.get("/teacher/guidance-records/{cycle_id}/export-docx")
+def teacher_export_guidance_docx(
+    cycle_id: int,
+    user: CurrentUser = Depends(require_teacher_or_admin),
+    db: Session = Depends(get_db),
+):
+    cycle = db.get(GraduationCycle, cycle_id)
+    if cycle is None or cycle.topic_id is None:
+        raise ResourceNotFoundException("该学生尚未完成选题")
+    if user.role == "TEACHER" and cycle.teacher_id != user.profile_id:
+        raise PermissionDeniedException("仅可导出本人指导学生的过程指导记录")
+    return _export_guidance_docx(db, cycle)
 
 
 @router.get("/admin/guidance-records/stats")

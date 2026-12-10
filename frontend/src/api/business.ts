@@ -60,6 +60,9 @@ export const guidanceApi = {
   teacherCreate: (data: Record<string, unknown>) => request.post('/teacher/guidance-records', data),
   teacherConfirm: (id: number, teacher_feedback: string) =>
     request.post(`/teacher/guidance-records/${id}/confirm`, { teacher_feedback }),
+  studentExportDocx: () => request.get('/student/guidance-records/export-docx', { responseType: 'blob' }),
+  teacherExportDocx: (cycleId: number) =>
+    request.get(`/teacher/guidance-records/${cycleId}/export-docx`, { responseType: 'blob' }),
   adminStats: (params: Record<string, unknown>) => request.get('/admin/guidance-records/stats', { params }),
 }
 
@@ -104,11 +107,15 @@ export const stageApi = {
   versions: (stage: string) => request.get(`${STAGE_API[stage].studentBase}/versions`),
   studentDiff: (stage: string, from_v: number, to_v: number) =>
     request.get(`${STAGE_API[stage].studentBase}/diff`, { params: { from_v, to_v } }),
+  studentExportDocx: (stage: string) =>
+    request.get(`${STAGE_API[stage].studentBase}/export-docx`, { responseType: 'blob' }),
   teacherList: (stage: string, params: Record<string, unknown>, signal?: AbortSignal) => request.get(STAGE_API[stage].teacherBase, { params, signal }),
   teacherDetail: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].teacherBase}/${id}`, { signal }),
   teacherVersions: (stage: string, id: number) => request.get(`${STAGE_API[stage].teacherBase}/${id}/versions`),
   teacherDiff: (stage: string, id: number, from_v: number, to_v: number) =>
     request.get(`${STAGE_API[stage].teacherBase}/${id}/diff`, { params: { from_v, to_v } }),
+  teacherExportDocx: (stage: string, id: number) =>
+    request.get(`${STAGE_API[stage].teacherBase}/${id}/export-docx`, { responseType: 'blob' }),
   // 注意: score 参数已废弃 —— P1-A 起后端 materials/stages 审核不再写 FinalDefense.score，
   // 正式成绩唯一真源是 DefenseResult.score。这里只传 { comment, decision }。
   approve: (stage: string, id: number, comment?: string) =>
@@ -123,6 +130,8 @@ export const stageApi = {
   adminVersions: (stage: string, id: number) => request.get(`${STAGE_API[stage].adminBase}/${id}/versions`),
   adminDiff: (stage: string, id: number, from_v: number, to_v: number) =>
     request.get(`${STAGE_API[stage].adminBase}/${id}/diff`, { params: { from_v, to_v } }),
+  adminExportDocx: (stage: string, id: number) =>
+    request.get(`${STAGE_API[stage].adminBase}/${id}/export-docx`, { responseType: 'blob' }),
   adminApprove: (stage: string, id: number, comment?: string) =>
     request.post(`${STAGE_API[stage].adminBase}/${id}/approve`, {
       comment,
@@ -182,4 +191,6 @@ export const progressApi = {
   adminRemind: (data: { student_ids: number[]; title: string; content: string }) => request.post('/admin/progress/reminders', data),
   /** P7-B: 逾期扫描; 响应新增 mode(celery|sync)/queued/batches, 入队路径 scanned=0 */
   overdueScan: () => request.post<unknown, ApiEnvelope<OverdueScanResult>>('/admin/progress/overdue-scan'),
+  exportXlsx: (params?: Record<string, unknown>) =>
+    request.get('/admin/progress/export-xlsx', { params, responseType: 'blob' }),
 }

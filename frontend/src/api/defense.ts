@@ -71,6 +71,10 @@ export const reviewApi = {
   publish: (resultId: number) => request.post(`/defense-results/${resultId}/publish`),
   withdraw: (resultId: number, reason: string) => request.post(`/defense-results/${resultId}/withdraw`, { reason }),
   reopen: (scoreId: number, reason: string) => request.post(`/examiner-scores/${scoreId}/reopen`, { reason }),
+  exportResultsXlsx: (params?: { academic_year?: string; session_id?: number }) =>
+    request.get('/defense-results/export-xlsx', { params, responseType: 'blob' }),
+  exportResultDocx: (resultId: number) =>
+    request.get(`/defense-results/${resultId}/export-docx`, { responseType: 'blob' }),
 }
 
 // ---------- 评分表配置(P2) ----------

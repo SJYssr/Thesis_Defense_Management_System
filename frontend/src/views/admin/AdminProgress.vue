@@ -211,6 +211,19 @@ async function exportCsv() {
     statusLabel(row), row.updated_at].map(csvCell).join(','))
   downloadBlob(new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), '毕业设计进度.csv')
 }
+const exportingXlsx = ref(false)
+async function exportXlsx() {
+  exportingXlsx.value = true
+  try {
+    const res: any = await progressApi.exportXlsx({
+      academic_year: applied.value.year || undefined,
+      risk_level: applied.value.status || undefined,
+      keyword: applied.value.student || undefined,
+    })
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), `毕设进度台账_${applied.value.year || '当前学年'}.xlsx`)
+  } catch { /* 已提示 */ }
+  finally { exportingXlsx.value = false }
+}
 onMounted(async () => {
   try {
     const res = await materialApi.adminFilters()
@@ -238,7 +251,7 @@ onMounted(async () => {
       <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" @keyup.enter="search" /></label>
       <label>指导教师<el-select v-model="query.teacherId" clearable placeholder="全部教师"><el-option v-for="t in filters.teachers" :key="t.id" :label="t.name" :value="t.id" /></el-select></label>
     </div><div class="filter-actions"><el-button type="primary" @click="search">查询</el-button><el-button @click="reset">重置</el-button></div></div>
-    <div class="table-card"><div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button type="primary" plain @click="openUnassignedDrawer">未选题调剂</el-button><el-button :loading="scanning" @click="runOverdueScan">逾期扫描</el-button><el-button @click="exportCsv">导出数据</el-button><el-button @click="openRemind(selected.map(row => row.student_id))">批量提醒</el-button></div></div>
+    <div class="table-card"><div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button type="primary" plain @click="openUnassignedDrawer">未选题调剂</el-button><el-button :loading="scanning" @click="runOverdueScan">逾期扫描</el-button><el-button :loading="exportingXlsx" @click="exportXlsx">导出进度台账（Excel）</el-button><el-button @click="exportCsv">导出 CSV</el-button><el-button @click="openRemind(selected.map(row => row.student_id))">批量提醒</el-button></div></div>
       <p class="scope-note">{{ query.year || '当前学年' }} · 已建立流程 {{ summary.process_total }} 条，未开始 {{ summary.not_started }} 人。未开始的学生尚无流程记录。</p>
       <el-table v-loading="loading" :data="rows" class="pg-table" empty-text="暂无符合条件的流程记录" @selection-change="(value: ProgressRow[]) => selected = value">
         <el-table-column type="selection" width="38" />

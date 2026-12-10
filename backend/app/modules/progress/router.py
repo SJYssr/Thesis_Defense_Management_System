@@ -1,8 +1,11 @@
 """Progress 模块: 毕设进度时间轴/教师提醒/风险视图."""
+import io
 import logging
 from datetime import datetime, timedelta
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
@@ -404,3 +407,72 @@ def admin_overdue_scan(user: CurrentUser = Depends(require_admin), db: Session =
                         detail=f"扫描{summary['scanned']}个流程: 高风险{summary['high']} 警告{summary['warning']}"))
     db.commit()
     return ResponseUtil.success(summary, message=message)
+
+
+@admin_router.get("/export-xlsx")
+def admin_export_progress_xlsx(
+    academic_year: str | None = None,
+    stage: str | None = None,
+    risk_level: str | None = None,
+    keyword: str | None = None,
+    user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """导出全校毕设进度台账 Excel(.xlsx), 含任务书/指导次数/查重率, 并写入审计日志."""
+    from app.models.business import GuidanceRecord, TaskBook
+    from app.shared.doc_export import build_progress_xlsx
+
+    year = academic_year or academic_year_for(db)
+    stmt = (
+        select(GraduationProcess)
+        .join(GraduationCycle, GraduationCycle.id == GraduationProcess.cycle_id)
+        .join(StudentProfile, StudentProfile.id == GraduationProcess.student_id)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(GraduationCycle.academic_year == year, StudentProfile.deleted_at.is_(None))
+    )
+    if stage:
+        stmt = stmt.where(GraduationProcess.current_stage == stage)
+    if risk_level:
+        stmt = stmt.where(GraduationProcess.risk_level == risk_level)
+    if keyword and keyword.strip():
+        kw = f"%{keyword.strip()}%"
+        stmt = stmt.where(or_(SysUser.real_name.ilike(kw), StudentProfile.student_no.ilike(kw)))
+    procs = db.execute(stmt.order_by(GraduationProcess.id.asc())).scalars().all()
+    cycle_ids = [p.cycle_id for p in procs if p.cycle_id]
+    tb_map = {
+        tb.cycle_id: tb.status
+        for tb in (db.execute(select(TaskBook).where(TaskBook.cycle_id.in_(cycle_ids))).scalars().all() if cycle_ids else [])
+    }
+    guidance_map = dict(db.execute(
+        select(GuidanceRecord.cycle_id, func.count(GuidanceRecord.id))
+        .where(GuidanceRecord.cycle_id.in_(cycle_ids), GuidanceRecord.status == "CONFIRMED")
+        .group_by(GuidanceRecord.cycle_id)
+    ).all()) if cycle_ids else {}
+    plag_map = dict(db.execute(
+        select(GraduationMaterial.cycle_id, GraduationMaterial.plagiarism_rate)
+        .where(GraduationMaterial.cycle_id.in_(cycle_ids))
+    ).all()) if cycle_ids else {}
+    tb_cn = {"DRAFT": "草稿", "ISSUED": "已下发待签收", "ACKNOWLEDGED": "已签收"}
+    risk_cn = {"NORMAL": "正常", "WARNING": "进度滞后", "HIGH": "严重滞后"}
+
+    rows = []
+    for p in procs:
+        item = _progress_item(db, p, p.student_id)
+        item["risk_level_cn"] = risk_cn.get(p.risk_level, p.risk_level)
+        item["task_book_status_cn"] = tb_cn.get(tb_map.get(p.cycle_id, ""), "未起草")
+        item["guidance_confirmed"] = int(guidance_map.get(p.cycle_id, 0) or 0)
+        item["plagiarism_rate"] = plag_map.get(p.cycle_id)
+        rows.append(item)
+
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="PROGRESS", action="EXPORT_PROGRESS_XLSX",
+        detail=f"导出{year}学年全校毕设进度台账({len(rows)}条)",
+    ))
+    db.commit()
+    data = build_progress_xlsx(rows, year)
+    fname = f"毕设进度台账_{year}.xlsx"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}"},
+    )
