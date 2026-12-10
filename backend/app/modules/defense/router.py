@@ -204,14 +204,17 @@ def my_sessions(user: CurrentUser = Depends(get_current_user), db: Session = Dep
             result = db.execute(select(DefenseResult).where(DefenseResult.assignment_id == a.id)).scalar_one_or_none()
             if result and result.status == ResultStatus.PUBLISHED.value:
                 item["result"] = {
+                    "id": result.id,
                     "status": result.status,
                     "score": result.score, "decision": result.decision,
                     "published_at": result.published_at.isoformat() if result.published_at else None,
                 }
             elif result:
+                item["assignment"]["qa_minutes"] = None
                 item["result"] = {"status": result.status,
                                   "status_cn": "复核中" if result.status == ResultStatus.WITHDRAWN.value else None}
             else:
+                item["assignment"]["qa_minutes"] = None
                 item["result"] = None
             items.append(item)
         return ResponseUtil.success(items)
@@ -225,6 +228,73 @@ def my_sessions(user: CurrentUser = Depends(get_current_user), db: Session = Dep
         return ResponseUtil.success([session_item(db, s) for s in rows])
 
     raise PermissionDeniedException("该接口面向学生与教师")
+
+
+@router.get("/defense-sessions/retake-candidates")
+def retake_candidates(
+    academic_year: str | None = None,
+    stage: str = Query(default="FINAL", pattern="^(OPENING|MIDTERM|FINAL)$"),
+    _: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """查询本学年指定阶段需安排二辩/重答辩的候选学生(上次未通过/延期/缺席且尚无新有效席位)."""
+    from app.shared.cycle import academic_year_for
+
+    year = academic_year or academic_year_for(db)
+    rows = db.execute(
+        select(DefenseAssignment, DefenseSession, GraduationCycle, DefenseResult)
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .join(GraduationCycle, GraduationCycle.id == DefenseAssignment.cycle_id)
+        .outerjoin(DefenseResult, DefenseResult.assignment_id == DefenseAssignment.id)
+        .where(
+            GraduationCycle.academic_year == year,
+            GraduationCycle.status == "ACTIVE",
+            DefenseSession.stage == stage,
+            DefenseSession.status != SessionStatus.CANCELLED.value,
+        )
+        .order_by(DefenseAssignment.id.desc())
+    ).all()
+
+    latest_by_cycle: dict[int, tuple] = {}
+    for a, s, c, r in rows:
+        if c.id not in latest_by_cycle:
+            latest_by_cycle[c.id] = (a, s, c, r)
+
+    candidates = []
+    for cycle_id, (a, s, c, r) in latest_by_cycle.items():
+        # 若该学生最新席位仍处在未结束场次且状态为 SCHEDULED/ATTENDED, 则无需再次排入二辩
+        if s.status in (
+            SessionStatus.DRAFT.value,
+            SessionStatus.READY.value,
+            SessionStatus.PUBLISHED.value,
+            SessionStatus.IN_PROGRESS.value,
+        ) and a.seat_status in (SeatStatus.SCHEDULED.value, SeatStatus.ATTENDED.value):
+            continue
+        needs_retake = (
+            (r is not None and r.status == ResultStatus.PUBLISHED.value and r.decision in ("FAIL", "POSTPONED"))
+            or a.seat_status in (SeatStatus.ABSENT.value, SeatStatus.POSTPONED.value, SeatStatus.RETAKE.value)
+        )
+        if not needs_retake:
+            continue
+        info = assignment_item(db, a, c)
+        reason = (
+            "一辩未通过" if (r and r.decision == "FAIL")
+            else "申请延期/缓答辩" if (a.seat_status == SeatStatus.POSTPONED.value or (r and r.decision == "POSTPONED"))
+            else "答辩缺席" if a.seat_status == SeatStatus.ABSENT.value
+            else "待重答辩"
+        )
+        candidates.append({
+            "cycle_id": cycle_id,
+            "student_id": c.student_id,
+            "student_name": info["student_name"],
+            "student_no": info["student_no"],
+            "topic_title": info["topic_title"],
+            "teacher_name": info["teacher_name"],
+            "last_session_title": s.title or f"场次#{s.id}",
+            "last_score": r.score if r else None,
+            "reason": reason,
+        })
+    return ResponseUtil.success({"academic_year": year, "stage": stage, "items": candidates})
 
 
 @router.get("/defense-sessions/{session_id}")
@@ -438,9 +508,19 @@ def add_assignments(session_id: int, body: AssignmentAdd, user: CurrentUser = De
             if sup_in_panel is not None:
                 raise ConflictException("盲审回避：该学生的直属导师已在本场次评委名单中，请先调整评委或更换场次")
         anon_code = next_anonymous_code(db, s) if s.is_blind else None
+        prior_same_stage = db.scalar(
+            select(DefenseAssignment.id)
+            .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+            .where(
+                DefenseAssignment.cycle_id == cycle_id,
+                DefenseSession.stage == s.stage,
+                DefenseSession.status != SessionStatus.CANCELLED.value,
+            )
+            .limit(1)
+        )
         a = DefenseAssignment(
             session_id=s.id, cycle_id=cycle_id, seat_status=SeatStatus.SCHEDULED.value,
-            anonymous_code=anon_code,
+            anonymous_code=anon_code, is_retake=prior_same_stage is not None,
         )
         db.add(a)
         db.flush()
@@ -702,6 +782,38 @@ def get_review(assignment_id: int, user: CurrentUser = Depends(get_current_user)
             "scores": _load_body_scores(eff.scores_json), "comment": eff.comment, "version": eff.version,
         } if eff else None,
     })
+
+
+class MinutesSaveRequest(BaseModel):
+    qa_minutes: str = Field(default="", max_length=8000)
+
+
+@router.put("/defense-assignments/{assignment_id}/minutes")
+def save_defense_minutes(
+    assignment_id: int,
+    body: MinutesSaveRequest,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """保存正式答辩现场提问与回答纪要(该场次评委或教务管理员可编辑)."""
+    a = _get_assignment_or_404(db, assignment_id)
+    if user.role == "TEACHER":
+        _ensure_examiner_of(db, a.session_id, user)
+    elif user.role != "ADMIN":
+        raise PermissionDeniedException("仅该场次评委或教务管理员可填写答辩问答纪要")
+    a.qa_minutes = body.qa_minutes.strip() or None
+    a.qa_updated_by = user.id
+    a.qa_updated_at = datetime.now()
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="SAVE_QA_MINUTES",
+        detail=f"更新席位#{a.id}答辩问答纪要({len(a.qa_minutes or '')}字)",
+    ))
+    db.commit()
+    return ResponseUtil.success({
+        "assignment_id": a.id,
+        "qa_minutes": a.qa_minutes,
+        "qa_updated_at": a.qa_updated_at.isoformat() if a.qa_updated_at else None,
+    }, message="答辩问答纪要已保存")
 
 
 class ReviewSave(BaseModel):

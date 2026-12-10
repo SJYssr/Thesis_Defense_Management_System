@@ -108,6 +108,10 @@ class DefenseAssignment(Base, TimestampMixin):
                                              comment="SCHEDULED/ATTENDED/ABSENT/POSTPONED/RETAKE")
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime, comment="学生确认已读时间")
     anonymous_code: Mapped[str | None] = mapped_column(String(32), index=True, comment="盲审匿名编号")
+    qa_minutes: Mapped[str | None] = mapped_column(Text, comment="答辩现场提问与回答纪要")
+    qa_updated_by: Mapped[int | None] = mapped_column(BigInteger, comment="纪要最后更新人")
+    qa_updated_at: Mapped[datetime | None] = mapped_column(DateTime, comment="纪要最后更新时间")
+    is_retake: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False, comment="是否二辩/重答辩席位")
     remark: Mapped[str | None] = mapped_column(String(500))
 
     __table_args__ = (

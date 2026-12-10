@@ -21,6 +21,7 @@ export const topicApi = {
   adminCreate: (data: Record<string, unknown>) => request.post('/admin/topics', data),
   adminUpdate: (id: number, data: Record<string, unknown>) => request.put(`/admin/topics/${id}`, data),
   adminPublish: (id: number) => request.post(`/admin/topics/${id}/publish`),
+  adminBatchPublish: (topic_ids: number[]) => request.post('/admin/topics/batch-publish', { topic_ids }),
   adminRemove: (id: number) => request.delete(`/admin/topics/${id}`),
 }
 
@@ -60,6 +61,8 @@ export const guidanceApi = {
   teacherCreate: (data: Record<string, unknown>) => request.post('/teacher/guidance-records', data),
   teacherConfirm: (id: number, teacher_feedback: string) =>
     request.post(`/teacher/guidance-records/${id}/confirm`, { teacher_feedback }),
+  teacherBatchConfirm: (record_ids: number[], teacher_feedback: string) =>
+    request.post('/teacher/guidance-records/batch-confirm', { record_ids, teacher_feedback }),
   studentExportDocx: () => request.get('/student/guidance-records/export-docx', { responseType: 'blob' }),
   teacherExportDocx: (cycleId: number) =>
     request.get(`/teacher/guidance-records/${cycleId}/export-docx`, { responseType: 'blob' }),

@@ -52,6 +52,8 @@ export const defenseApi = {
   removeExaminer: (sessionId: number, examinerId: number) =>
     request.delete(`/defense-sessions/${sessionId}/examiners/${examinerId}`),
   mine: () => request.get('/defense-sessions/mine'),
+  retakeCandidates: (params?: { academic_year?: string; stage?: string }) =>
+    request.get('/defense-sessions/retake-candidates', { params }),
   acknowledge: (assignmentId: number, revision: number) => request.post(`/defense-assignments/${assignmentId}/acknowledge`, { revision }),
 }
 
@@ -63,6 +65,8 @@ export const reviewApi = {
     request.put(`/defense-assignments/${assignmentId}/review`, data),
   submitScore: (assignmentId: number, data: { scores: Record<string, number>; comment?: string }) =>
     request.post(`/defense-assignments/${assignmentId}/scores/submit`, data),
+  saveMinutes: (assignmentId: number, qa_minutes: string) =>
+    request.put(`/defense-assignments/${assignmentId}/minutes`, { qa_minutes }),
   results: (sessionId?: number) => request.get('/defense-results', { params: sessionId ? { session_id: sessionId } : {} }),
   generateResult: (assignmentId: number) => request.post('/defense-results/generate', { assignment_id: assignmentId }),
   // PENDING -> READY; 重复复算返回 40003, 因此按钮只在 result.status === 'PENDING' 时出现
@@ -117,6 +121,8 @@ export const archiveApi = {
       `/archive-packages/${id}/approve`,
       comment ? { comment } : {},
     ),
+  batchApprove: (package_ids: number[], comment?: string) =>
+    request.post('/archive-packages/batch-approve', { package_ids, comment }),
   grantConsent: (id: number, visibility: string) => request.post(`/archive-packages/${id}/consent`, { visibility }),
   revokeConsent: (id: number) => request.delete(`/archive-packages/${id}/consent`),
   returnPackage: (id: number, comment: string) => request.post(`/archive-packages/${id}/return`, { comment }),

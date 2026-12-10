@@ -12,12 +12,16 @@
           <el-option label="导师已确认" value="CONFIRMED" />
         </el-select>
         <el-button type="primary" @click="onSearch">查询</el-button>
+        <el-button v-if="selectedPendingIds.length" type="success" plain @click="batchConfirm">
+          批量确认（{{ selectedPendingIds.length }}）
+        </el-button>
         <el-button type="primary" plain @click="openCreate">主动登记指导</el-button>
       </div>
     </header>
 
     <div class="table-card">
-      <el-table v-loading="loading" :data="rows" empty-text="暂无过程指导记录">
+      <el-table v-loading="loading" :data="rows" empty-text="暂无过程指导记录" @selection-change="(val: any[]) => selectedRows = val">
+        <el-table-column type="selection" width="42" :selectable="(row: any) => row.status === 'PENDING_FEEDBACK'" />
         <el-table-column label="学生" width="130">
           <template #default="{ row }">
             <div class="cell-stack">
@@ -129,11 +133,33 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { guidanceApi } from '@/api/business'
 import { usePagedList } from '@/utils/usePagedList'
 import { downloadBlob } from '@/utils/download'
+
+const selectedRows = ref<any[]>([])
+const selectedPendingIds = computed(() => selectedRows.value.filter((r) => r.status === 'PENDING_FEEDBACK').map((r) => r.id))
+
+async function batchConfirm() {
+  if (!selectedPendingIds.value.length) return
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `将为选中的 ${selectedPendingIds.value.length} 条待批阅周报填写统一指导意见并确认：`,
+      '批量批阅确认',
+      {
+        inputType: 'textarea',
+        inputPlaceholder: '例如：已阅本周进展，按计划继续推进下一阶段开发与论文撰写',
+        inputValidator: (v: string) => (v && v.trim().length >= 2) || '请至少输入 2 个字指导意见',
+      },
+    )
+    const res: any = await guidanceApi.teacherBatchConfirm(selectedPendingIds.value, value.trim())
+    ElMessage.success(res?.message || '批量确认完成')
+    selectedRows.value = []
+    await reload()
+  } catch { /* 取消或失败 */ }
+}
 
 async function exportStudentDocx(row: any) {
   try {

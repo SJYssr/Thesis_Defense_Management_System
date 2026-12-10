@@ -12,6 +12,8 @@ const { visible: detailVisible, detail, open, failed: detailFailed, retry } =
   useReviewDetail(async (id, signal) => (await reviewApi.getReview(id, signal)).data)
 const scores = reactive<Record<string, number>>({})
 const comment = ref('')
+const qaMinutes = ref('')
+const savingMinutes = ref(false)
 const submitting = ref(false)
 
 const mySubmitted = computed(() => queue.value.filter((q) => ['SUBMITTED'].includes(q.my_score?.status)))
@@ -33,7 +35,19 @@ watch(detail, record => {
   Object.keys(scores).forEach(key => delete scores[key])
   Object.assign(scores, record.my_score?.scores || {})
   comment.value = record.my_score?.comment || ''
+  qaMinutes.value = record.assignment?.qa_minutes || ''
 }, { flush: 'sync' })
+
+async function saveMinutes() {
+  if (savingMinutes.value || !detail.value?.assignment?.id) return
+  savingMinutes.value = true
+  try {
+    await reviewApi.saveMinutes(detail.value.assignment.id, qaMinutes.value)
+    detail.value.assignment.qa_minutes = qaMinutes.value
+    ElMessage.success('答辩问答纪要已保存')
+  } catch { /* 已提示 */ }
+  finally { savingMinutes.value = false }
+}
 
 function weightTotal() {
   const weights = detail.value?.rubric?.weights || []
@@ -206,6 +220,19 @@ onMounted(load)
           <div v-else class="locked-tip">评分已提交锁定。如需修改，请申请管理员复核重开。</div>
         </template>
         <el-alert v-else type="warning" title="本学年未配置启用的评分表，无法评分" />
+
+        <div class="block-title">答辩现场提问与回答纪要</div>
+        <el-input
+          v-model="qaMinutes"
+          type="textarea"
+          :rows="4"
+          maxlength="8000"
+          show-word-limit
+          placeholder="记录答辩现场评委核心提问及学生作答要点（将同步写入答辩评审签字表，成绩正式发布后学生可见）"
+        />
+        <div class="foot-actions">
+          <el-button plain type="primary" :loading="savingMinutes" @click="saveMinutes">保存问答纪要</el-button>
+        </div>
       </template>
     </el-drawer>
   </div>

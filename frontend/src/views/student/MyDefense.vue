@@ -4,8 +4,17 @@ import SectionContent from '@/components/SectionContent.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import { usePageSection } from '@/utils/usePageSection'
 import { ElMessage } from 'element-plus'
-import { defenseApi } from '@/api/defense'
+import { defenseApi, reviewApi } from '@/api/defense'
+import { downloadBlob } from '@/utils/download'
 import { aiEnabled } from '@/stores/app'
+
+async function exportMySheet(s: any) {
+  if (!s.result?.id) return
+  try {
+    const res: any = await reviewApi.exportResultDocx(s.result.id)
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), `正式答辩评审表_${s.title || s.id}.docx`)
+  } catch { /* 已提示 */ }
+}
 
 const section = usePageSection(async () => (await defenseApi.mine()).data)
 const sessions = computed(() => section.data || [])
@@ -82,6 +91,7 @@ async function ack(s: any) {
       <div class="session-head">
         <div>
           <el-tag size="small">{{ s.stage_cn }}</el-tag>
+          <el-tag v-if="s.assignment?.is_retake" size="small" type="warning" effect="dark">二辩 / 重答辩</el-tag>
           <strong class="title">{{ s.title || '答辩场次' }}</strong>
           <el-tag size="small" :type="s.status === 'PUBLISHED' ? 'success' : 'info'">{{ s.status_cn }}</el-tag>
         </div>
@@ -114,6 +124,11 @@ async function ack(s: any) {
         </div>
       </div>
 
+      <div v-if="s.result?.status === 'PUBLISHED' && s.assignment?.qa_minutes" class="changes" style="margin-top: 10px">
+        <strong>答辩现场问答纪要</strong>
+        <div class="change-row" style="white-space: pre-wrap; margin-top: 4px">{{ s.assignment.qa_minutes }}</div>
+      </div>
+
       <div class="result-card" :class="s.result?.status === 'PUBLISHED' && decisionType(s.result.decision)">
         <template v-if="s.result?.status === 'PUBLISHED'">
           <strong>正式结论</strong>
@@ -121,7 +136,8 @@ async function ack(s: any) {
           <el-tag :type="decisionType(s.result.decision)">
             {{ DECISION_CN[s.result.decision] || s.result.decision || '待定' }}
           </el-tag>
-          <span v-if="s.result.published_at" class="muted">发布于 {{ s.result.published_at.replace('T', ' ').slice(0, 16) }}</span>
+          <span v-if="s.result.published_at" class="muted">发布于 {{ s.result.published_at.replace('T', ' ').slice(0, 19) }}</span>
+          <el-button v-if="s.result.id" size="small" plain style="margin-left: auto" @click="exportMySheet(s)">导出评审表（Word）</el-button>
         </template>
         <template v-else-if="s.status === 'CANCELLED'"><strong>场次已取消</strong></template>
         <template v-else-if="['WITHDRAWN', 'UNDER_REVIEW'].includes(s.result?.status)">

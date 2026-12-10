@@ -582,6 +582,38 @@ def admin_update_topic(topic_id: int, body: AdminTopicRequest,
     return ResponseUtil.success(message="题目已更新")
 
 
+class BatchTopicIds(BaseModel):
+    topic_ids: list[int] = Field(min_length=1, max_length=100)
+
+
+@admin_router.post("/batch-publish")
+def admin_batch_publish_topics(
+    body: BatchTopicIds,
+    user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """教务批量发布草稿题目(逐条经 state_machine.transition 校验)."""
+    succeeded: list[int] = []
+    errors: list[dict] = []
+    for tid in dict.fromkeys(body.topic_ids):
+        try:
+            topic = _admin_topic_or_404(db, tid, for_update=True)
+            sm.transition(db, sm.TOPIC, topic, "publish", user)
+            succeeded.append(tid)
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"id": tid, "reason": getattr(exc, "message", None) or str(exc)})
+    if succeeded:
+        db.add(OperationLog(
+            user_id=user.id, username=user.username, module="TOPIC", action="BATCH_PUBLISH_TOPIC",
+            detail=f"批量发布题目 {len(succeeded)} 条: {succeeded[:20]}",
+        ))
+    db.commit()
+    return ResponseUtil.success(
+        {"succeeded": succeeded, "failed": len(errors), "errors": errors},
+        message=f"批量发布完成：成功 {len(succeeded)} 条，失败 {len(errors)} 条",
+    )
+
+
 @admin_router.post("/{topic_id}/publish")
 def admin_publish_topic(topic_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     topic = _admin_topic_or_404(db, topic_id)

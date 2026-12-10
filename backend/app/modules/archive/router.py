@@ -850,6 +850,44 @@ class ArchiveApprove(BaseModel):
     comment: str | None = Field(default=None, max_length=1000, description="确认意见(纯文本)")
 
 
+class BatchArchiveApprove(BaseModel):
+    package_ids: list[int] = Field(min_length=1, max_length=100)
+    comment: str | None = Field(default=None, max_length=1000)
+
+
+@router.post("/archive-packages/batch-approve")
+def batch_approve_packages(
+    body: BatchArchiveApprove,
+    user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """教务批量确认归档包(逐条复核归档资格、走状态机并重算毕业进度)."""
+    succeeded: list[int] = []
+    errors: list[dict] = []
+    for pid in dict.fromkeys(body.package_ids):
+        try:
+            pkg = db.get(ArchivePackage, pid)
+            if pkg is None:
+                raise ResourceNotFoundException("归档包不存在")
+            _, result = _validate_archive_eligible(db, pkg.cycle_id, lock=True)
+            pkg.result_id = result.id
+            archive_transition(db, pkg, "approve", user, comment=body.comment)
+            _recompute_progress(db, pkg.cycle_id)
+            succeeded.append(pid)
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"id": pid, "reason": getattr(exc, "message", None) or str(exc)})
+    if succeeded:
+        db.add(OperationLog(
+            user_id=user.id, username=user.username, module="ARCHIVE", action="BATCH_APPROVE_PACKAGE",
+            detail=f"批量确认归档包 {len(succeeded)} 个: {succeeded[:20]}",
+        ))
+    db.commit()
+    return ResponseUtil.success(
+        {"succeeded": succeeded, "failed": len(errors), "errors": errors},
+        message=f"批量确认完成：成功 {len(succeeded)} 个，失败 {len(errors)} 个",
+    )
+
+
 @router.post("/archive-packages/{package_id}/approve")
 def approve_package(package_id: int, body: ArchiveApprove | None = None,
                     user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
