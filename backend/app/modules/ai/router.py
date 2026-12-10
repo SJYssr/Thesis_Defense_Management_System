@@ -778,6 +778,42 @@ def super_agent_capabilities(user: CurrentUser = Depends(get_current_user), db: 
     return ResponseUtil.success(SuperAgentOrchestrator(db).capabilities(user.role))
 
 
+class TerminologyCheckRequest(BaseModel):
+    fields: dict[str, str] = Field(default_factory=dict)
+    field_labels: dict[str, str] | None = None
+
+
+@router.get("/terminology-spec")
+def get_terminology_spec(_: CurrentUser = Depends(get_current_user)):
+    """返回学校《毕业设计专业术语及英文大小写规范》速查结构与默认模板常量(零延迟, 不耗模型额度)."""
+    from app.shared.terminology import (
+        DEFAULT_OPENING_SCHEDULE_TEXT,
+        DEFAULT_TASK_BOOK_SCHEDULE_ITEMS,
+        OPENING_TOPIC_CATEGORIES,
+        OPENING_TOPIC_SOURCES,
+        TERMINOLOGY_SPEC,
+    )
+
+    return ResponseUtil.success({
+        "spec": TERMINOLOGY_SPEC,
+        "opening_topic_sources": list(OPENING_TOPIC_SOURCES),
+        "opening_topic_categories": list(OPENING_TOPIC_CATEGORIES),
+        "default_opening_schedule": DEFAULT_OPENING_SCHEDULE_TEXT,
+        "default_task_book_schedule_items": DEFAULT_TASK_BOOK_SCHEDULE_ITEMS,
+    })
+
+
+@router.post("/terminology-check")
+def check_terminology(
+    body: TerminologyCheckRequest,
+    _: CurrentUser = Depends(get_current_user),
+):
+    """对开题/中期/终期/任务书文本执行《毕业设计专业术语及英文大小写规范》即时校验与一键纠错(不依赖 LLM)."""
+    from app.shared.terminology import lint_terminology
+
+    return ResponseUtil.success(lint_terminology(body.fields, body.field_labels))
+
+
 @router.post("/super-agent/stream")
 def super_agent_stream(body: SuperAgentRequest, user: CurrentUser = Depends(get_current_user),
                        db: Session = Depends(get_db)):

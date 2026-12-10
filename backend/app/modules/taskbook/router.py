@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import io
+import json
 from urllib.parse import quote
 
 from docx import Document
+from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Pt
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -40,10 +43,17 @@ STATUS_CN = {
 }
 
 
+class TaskBookScheduleItem(BaseModel):
+    seq: int = Field(ge=1, le=50)
+    date_range: str = Field(default="", max_length=100)
+    tasks: str = Field(default="", max_length=2000)
+
+
 class TaskBookSaveRequest(BaseModel):
     main_tasks: str | None = Field(default=None, max_length=8000)
     basic_requirements: str | None = Field(default=None, max_length=8000)
     schedule_arrangement: str | None = Field(default=None, max_length=8000)
+    schedule_items: list[TaskBookScheduleItem] | None = Field(default=None, max_length=20)
     reference_materials: str | None = Field(default=None, max_length=8000)
 
 
@@ -77,9 +87,35 @@ def _cycle_context(db: Session, cycle: GraduationCycle) -> dict:
     }
 
 
+def _parse_schedule_items(tb: TaskBook | None) -> list[dict]:
+    from app.shared.terminology import DEFAULT_TASK_BOOK_SCHEDULE_ITEMS
+
+    if tb is not None and tb.schedule_items_json:
+        try:
+            parsed = json.loads(tb.schedule_items_json)
+            if isinstance(parsed, list) and parsed:
+                return [
+                    {
+                        "seq": int(it.get("seq") or idx),
+                        "date_range": str(it.get("date_range") or ""),
+                        "tasks": str(it.get("tasks") or ""),
+                    }
+                    for idx, it in enumerate(parsed, 1)
+                    if isinstance(it, dict)
+                ]
+        except (TypeError, ValueError):
+            pass
+    if tb is None:
+        return [dict(it) for it in DEFAULT_TASK_BOOK_SCHEDULE_ITEMS]
+    return []
+
+
 def _task_book_payload(db: Session, cycle: GraduationCycle, tb: TaskBook | None) -> dict:
+    from app.shared.terminology import DEFAULT_TASK_BOOK_SCHEDULE_ITEMS, schedule_items_to_text
+
     ctx = _cycle_context(db, cycle)
     status = tb.status if tb is not None else "NOT_CREATED"
+    schedule_items = _parse_schedule_items(tb)
     return {
         **ctx,
         "id": tb.id if tb else None,
@@ -87,12 +123,8 @@ def _task_book_payload(db: Session, cycle: GraduationCycle, tb: TaskBook | None)
         "status_cn": STATUS_CN.get(status, status),
         "main_tasks": tb.main_tasks if tb else (ctx["topic_description"] or ""),
         "basic_requirements": tb.basic_requirements if tb else (ctx["topic_requirements"] or ""),
-        "schedule_arrangement": tb.schedule_arrangement if tb else (
-            "第 1-3 周：文献调研与开题报告撰写；\n"
-            "第 4-9 周：核心系统设计与实验实现，完成中期检查；\n"
-            "第 10-13 周：系统测试、性能调优与毕业论文初稿撰写；\n"
-            "第 14-16 周：论文查重修改、终稿定稿与毕业答辩。"
-        ),
+        "schedule_arrangement": tb.schedule_arrangement if tb else schedule_items_to_text(DEFAULT_TASK_BOOK_SCHEDULE_ITEMS),
+        "schedule_items": schedule_items,
         "reference_materials": tb.reference_materials if tb else "",
         "issued_at": tb.issued_at.isoformat() if tb and tb.issued_at else None,
         "acknowledged_at": tb.acknowledged_at.isoformat() if tb and tb.acknowledged_at else None,
@@ -173,8 +205,16 @@ def save_task_book(
     user: CurrentUser = Depends(require_teacher_or_admin),
     db: Session = Depends(get_db),
 ):
+    from app.shared.terminology import schedule_items_to_text
+
     cycle = _require_cycle_access(db, cycle_id, user)
     tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id).with_for_update()).scalar_one_or_none()
+    items_dicts = [it.model_dump() for it in body.schedule_items] if body.schedule_items is not None else None
+    derived_schedule = (
+        schedule_items_to_text(items_dicts)
+        if items_dicts is not None and not (body.schedule_arrangement or "").strip()
+        else body.schedule_arrangement
+    )
     if tb is None:
         tb = TaskBook(
             cycle_id=cycle.id,
@@ -184,7 +224,8 @@ def save_task_book(
             status="DRAFT",
             main_tasks=body.main_tasks,
             basic_requirements=body.basic_requirements,
-            schedule_arrangement=body.schedule_arrangement,
+            schedule_arrangement=derived_schedule,
+            schedule_items_json=json.dumps(items_dicts, ensure_ascii=False) if items_dicts is not None else None,
             reference_materials=body.reference_materials,
         )
         db.add(tb)
@@ -196,7 +237,10 @@ def save_task_book(
             tb.main_tasks = body.main_tasks
         if body.basic_requirements is not None:
             tb.basic_requirements = body.basic_requirements
-        if body.schedule_arrangement is not None:
+        if items_dicts is not None:
+            tb.schedule_items_json = json.dumps(items_dicts, ensure_ascii=False)
+            tb.schedule_arrangement = derived_schedule or schedule_items_to_text(items_dicts)
+        elif body.schedule_arrangement is not None:
             tb.schedule_arrangement = body.schedule_arrangement
         if body.reference_materials is not None:
             tb.reference_materials = body.reference_materials
@@ -309,46 +353,106 @@ def student_acknowledge_task_book(
 
 # ---------- Word(.docx) 导出 ----------
 
+def _tb_cell(cell, text: str, *, bold: bool = False, align=None) -> None:
+    cell.text = ""
+    p = cell.paragraphs[0]
+    if align is not None:
+        p.alignment = align
+    run = p.add_run(str(text or ""))
+    run.bold = bold
+    run.font.size = Pt(10.5)
+
+
 def build_task_book_docx(db: Session, cycle: GraduationCycle, tb: TaskBook) -> bytes:
-    """生成标准排版《毕业设计(论文)任务书》Word 文档字节流(供接口导出及归档 ZIP 复用)."""
+    """按学校正式《毕业论文（设计）任务书》模板生成高保真 Word 文档字节流(含竖排进度安排9阶段表)."""
     ctx = _cycle_context(db, cycle)
-    school = sysconfig.get_all(db).get("school_name", "").strip()
+    school = (sysconfig.get_all(db).get("school_name") or "").strip()
     doc = Document()
 
-    heading = doc.add_heading(f"{school + ' ' if school else ''}本科毕业设计（论文）任务书", level=0)
+    title_text = f"{school}毕业论文（设计）任务书" if school else "毕业论文（设计）任务书"
+    heading = doc.add_heading(title_text, level=0)
     heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    table = doc.add_table(rows=4, cols=4)
-    table.style = "Table Grid"
-    meta_rows = [
-        ("学生姓名", ctx["student_name"] or "—", "学号", ctx["student_no"] or "—"),
-        ("学院", ctx["college_name"] or "—", "专业", ctx["major_name"] or "—"),
-        ("指导教师", f"{ctx['teacher_name'] or '—'} {ctx['teacher_title'] or ''}".strip(), "学年", ctx["academic_year"] or "—"),
-        ("题目名称", ctx["topic_title"] or "—", "任务书状态", STATUS_CN.get(tb.status, tb.status)),
-    ]
-    for r_idx, row_vals in enumerate(meta_rows):
-        cells = table.rows[r_idx].cells
-        for c_idx, val in enumerate(row_vals):
-            cells[c_idx].text = str(val)
+    # 1. 表头 + 目的与任务 + 基本要求 (6列网格表)
+    top_tbl = doc.add_table(rows=4, cols=6)
+    top_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    top_tbl.style = "Table Grid"
+    _tb_cell(top_tbl.cell(0, 0), "姓名", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _tb_cell(top_tbl.cell(0, 1), ctx["student_name"] or "—", align=WD_ALIGN_PARAGRAPH.CENTER)
+    _tb_cell(top_tbl.cell(0, 2), "学号", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _tb_cell(top_tbl.cell(0, 3), ctx["student_no"] or "—", align=WD_ALIGN_PARAGRAPH.CENTER)
+    _tb_cell(top_tbl.cell(0, 4), "专业", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _tb_cell(top_tbl.cell(0, 5), ctx["major_name"] or "—", align=WD_ALIGN_PARAGRAPH.CENTER)
 
-    sections = [
-        ("一、主要任务与内容", tb.main_tasks or "（无）"),
-        ("二、基本要求与技术指标", tb.basic_requirements or "（无）"),
-        ("三、进度安排", tb.schedule_arrangement or "（无）"),
-        ("四、主要参考资料", tb.reference_materials or "（无）"),
-    ]
-    for title, text in sections:
-        doc.add_heading(title, level=2)
-        for line in (text or "").splitlines() or [""]:
-            doc.add_paragraph(line)
+    title_row = top_tbl.cell(1, 0).merge(top_tbl.cell(1, 5))
+    _tb_cell(title_row, f"题目：{ctx['topic_title'] or '—'}", bold=True)
 
-    doc.add_heading("五、下发与签收记录", level=2)
-    issued = tb.issued_at.strftime("%Y-%m-%d %H:%M:%S") if tb.issued_at else "未下发"
-    acked = tb.acknowledged_at.strftime("%Y-%m-%d %H:%M:%S") if tb.acknowledged_at else "待学生签收"
-    doc.add_paragraph(f"导师下发时间：{issued}")
-    doc.add_paragraph(f"学生签收时间：{acked}")
-    if tb.student_ack_note:
-        doc.add_paragraph(f"学生签收备注：{tb.student_ack_note}")
+    # 研究（设计）目的与任务
+    task_cell = top_tbl.cell(2, 0).merge(top_tbl.cell(2, 5))
+    task_cell.text = ""
+    tp0 = task_cell.paragraphs[0]
+    tr0 = tp0.add_run("研究（设计）目的与任务：")
+    tr0.bold = True
+    tr0.font.size = Pt(11)
+    for line in (tb.main_tasks or "（未填写）").splitlines():
+        lp = task_cell.add_paragraph(line)
+        lp.paragraph_format.space_after = Pt(2)
+        for run in lp.runs:
+            run.font.size = Pt(10.5)
+
+    # 基本要求（合并参考资料）
+    req_cell = top_tbl.cell(3, 0).merge(top_tbl.cell(3, 5))
+    req_cell.text = ""
+    rp0 = req_cell.paragraphs[0]
+    rr0 = rp0.add_run("基本要求：")
+    rr0.bold = True
+    rr0.font.size = Pt(11)
+    req_body = (tb.basic_requirements or "").strip()
+    ref_body = (tb.reference_materials or "").strip()
+    full_req = f"{req_body}\n\n主要参考资料：\n{ref_body}" if (req_body and ref_body) else (req_body or ref_body or "（未填写）")
+    for line in full_req.splitlines():
+        lp = req_cell.add_paragraph(line)
+        lp.paragraph_format.space_after = Pt(2)
+        for run in lp.runs:
+            run.font.size = Pt(10.5)
+
+    # 2. 进度安排结构化表格(左侧竖排合并「进 度 安 排」 + 序号 | 起止日期 | 主要任务 + 底部双栏签字)
+    schedule_items = _parse_schedule_items(tb)
+    if not schedule_items and (tb.schedule_arrangement or "").strip():
+        schedule_items = [
+            {"seq": idx, "date_range": "", "tasks": line}
+            for idx, line in enumerate((tb.schedule_arrangement or "").splitlines(), 1)
+            if line.strip()
+        ]
+    if not schedule_items:
+        schedule_items = [{"seq": 1, "date_range": "—", "tasks": "（未填写进度安排）"}]
+
+    sched_tbl = doc.add_table(rows=1 + len(schedule_items) + 1, cols=4)
+    sched_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    sched_tbl.style = "Table Grid"
+
+    # 左侧竖排合并单元格: 0..len(schedule_items)
+    side_cell = sched_tbl.cell(0, 0).merge(sched_tbl.cell(len(schedule_items), 0))
+    _tb_cell(side_cell, "进\n\n度\n\n安\n\n排", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+
+    # 表头
+    _tb_cell(sched_tbl.cell(0, 1), "序号", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _tb_cell(sched_tbl.cell(0, 2), "起止日期", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _tb_cell(sched_tbl.cell(0, 3), "主要任务", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+
+    for idx, it in enumerate(schedule_items, 1):
+        _tb_cell(sched_tbl.cell(idx, 1), str(it.get("seq") or idx), align=WD_ALIGN_PARAGRAPH.CENTER)
+        _tb_cell(sched_tbl.cell(idx, 2), str(it.get("date_range") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
+        _tb_cell(sched_tbl.cell(idx, 3), str(it.get("tasks") or "—"))
+
+    # 底部双栏落款(指导教师 / 学生签收)
+    foot_row = len(schedule_items) + 1
+    issued = tb.issued_at.strftime("%Y-%m-%d") if tb.issued_at else "______年____月____日"
+    acked = tb.acknowledged_at.strftime("%Y-%m-%d") if tb.acknowledged_at else "______年____月____日"
+    left_sig = sched_tbl.cell(foot_row, 0).merge(sched_tbl.cell(foot_row, 2))
+    _tb_cell(left_sig, f"指导教师：{ctx['teacher_name'] or '________'}\n下发日期：{issued}")
+    right_sig = sched_tbl.cell(foot_row, 3)
+    _tb_cell(right_sig, f"学生签收：{ctx['student_name'] or '________'}\n签收日期：{acked}")
 
     buf = io.BytesIO()
     doc.save(buf)

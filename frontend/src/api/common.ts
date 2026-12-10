@@ -62,6 +62,9 @@ export const aiApi = {
     request.post(`/ai/defense/sessions/${id}/report/retry`, undefined, oralRequest(signal)),
   analyseProgress: (studentId: number) => request.post(`/ai/progress/student/${studentId}/analyse`),
   precheck: (data: { stage: string; content?: Record<string, string> }) => request.post('/ai/precheck', data),
+  terminologySpec: () => request.get('/ai/terminology-spec'),
+  terminologyCheck: (data: { fields: Record<string, string>; field_labels?: Record<string, string> }) =>
+    request.post('/ai/terminology-check', data),
   listConversations: () => request.get('/ai/conversations'),
   createConversation: (data?: { title?: string; type?: string }) =>
     request.post('/ai/conversations', data ?? {}),
