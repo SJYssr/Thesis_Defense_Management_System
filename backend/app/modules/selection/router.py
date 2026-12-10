@@ -20,9 +20,10 @@ from app.core.exceptions import BusinessException, ConflictException, ResourceNo
 from app.core.permissions import CurrentUser, require_admin, require_student, require_teacher
 from app.core.response import ResponseUtil
 from app.db.session import get_db
-from app.models.business import GraduationTopic, TopicSelection
+from app.models.business import GraduationCycle, GraduationTopic, TopicSelection
 from app.models.enums import BusinessType
-from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+from app.shared import audit
 from app.shared import state_machine as sm
 from app.shared.events import add_review_record, now, push_notification
 from app.shared.progress import ProgressService
@@ -341,3 +342,177 @@ def admin_reject(selection_id: int, body: ReviewRequest, user: CurrentUser = Dep
                  db: Session = Depends(get_db)):
     decision = "request_revision" if body.decision == "request_revision" else "reject"
     return ResponseUtil.success(_review_selection(db, selection_id, user, decision, body.comment))
+
+
+class AllocateSelectionRequest(BaseModel):
+    student_id: int
+    topic_id: int
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@admin_router.get("/unassigned-students")
+def admin_unassigned_students(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    keyword: str | None = None,
+    college_id: int | None = None,
+    major_id: int | None = None,
+    _: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """查询当前学年尚未最终确定选题(无 APPROVED 生效选题)的在籍学生."""
+    from app.shared.cycle import academic_year_for
+
+    year = academic_year_for(db)
+    approved_student_ids = (
+        select(TopicSelection.student_id)
+        .join(GraduationCycle, GraduationCycle.id == TopicSelection.cycle_id)
+        .where(
+            GraduationCycle.academic_year == year,
+            TopicSelection.status == "APPROVED",
+            TopicSelection.active_flag == 1,
+        )
+    )
+    conds = [
+        SysUser.role == "STUDENT",
+        SysUser.status == 1,
+        SysUser.deleted_at.is_(None),
+        StudentProfile.deleted_at.is_(None),
+        StudentProfile.id.notin_(approved_student_ids),
+    ]
+    if college_id is not None:
+        conds.append(StudentProfile.college_id == college_id)
+    if major_id is not None:
+        conds.append(StudentProfile.major_id == major_id)
+
+    stmt = (
+        select(StudentProfile)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .order_by(StudentProfile.id.asc())
+    )
+    rows, total = paginate(
+        db, stmt, page=page, size=page_size, filters=conds,
+        keyword=keyword, keyword_fields=(SysUser.real_name, StudentProfile.student_no, SysUser.username),
+    )
+
+    items = []
+    for sp in rows:
+        u = db.get(SysUser, sp.user_id)
+        college_name = db.scalar(select(College.name).where(College.id == sp.college_id)) if sp.college_id else None
+        major_name = db.scalar(select(Major.name).where(Major.id == sp.major_id)) if sp.major_id else None
+        pending = db.execute(
+            select(TopicSelection.id, GraduationTopic.title)
+            .join(GraduationCycle, GraduationCycle.id == TopicSelection.cycle_id)
+            .join(GraduationTopic, GraduationTopic.id == TopicSelection.topic_id)
+            .where(
+                GraduationCycle.academic_year == year,
+                TopicSelection.student_id == sp.id,
+                TopicSelection.status == "PENDING",
+                TopicSelection.active_flag == 1,
+            )
+        ).first()
+        items.append({
+            "student_id": sp.id,
+            "user_id": sp.user_id,
+            "student_name": u.real_name if u else None,
+            "student_no": sp.student_no,
+            "grade": sp.grade,
+            "college_id": sp.college_id,
+            "college_name": college_name,
+            "major_id": sp.major_id,
+            "major_name": major_name,
+            "has_pending_selection": pending is not None,
+            "pending_topic_title": pending.title if pending else None,
+        })
+    return ResponseUtil.page(items, total, page, page_size)
+
+
+@admin_router.post("/allocate")
+def admin_allocate_selection(body: AllocateSelectionRequest, user: CurrentUser = Depends(require_admin),
+                             db: Session = Depends(get_db)):
+    """教务管理员对未选题学生进行调剂分配: 直接立项生效并通知师生双方."""
+    from app.shared.cycle import ensure_cycle
+
+    sp = db.execute(
+        select(StudentProfile).where(
+            StudentProfile.id == body.student_id, StudentProfile.deleted_at.is_(None)
+        ).with_for_update()
+    ).scalar_one_or_none()
+    if sp is None:
+        raise ResourceNotFoundException("学生档案不存在")
+    student_user = db.get(SysUser, sp.user_id)
+    if student_user is None or student_user.deleted_at is not None or student_user.status != 1:
+        raise BusinessException("该学生账号已停用或不存在")
+
+    topic = db.execute(
+        select(GraduationTopic).where(
+            GraduationTopic.id == body.topic_id,
+            GraduationTopic.status == "PUBLISHED",
+            GraduationTopic.deleted_at.is_(None),
+        ).with_for_update()
+    ).scalar_one_or_none()
+    if topic is None:
+        raise ResourceNotFoundException("目标题目不存在或未处于已发布状态")
+
+    approved = len(_approved_selection_ids(db, topic.id))
+    if approved >= topic.max_students:
+        raise BusinessException("目标题目名额已满, 请选择其他有余量的题目")
+
+    cycle = ensure_cycle(db, sp.id)
+    existing = db.execute(
+        select(TopicSelection).where(
+            TopicSelection.cycle_id == cycle.id, TopicSelection.active_flag == 1
+        ).with_for_update()
+    ).scalars().all()
+    for o in existing:
+        if o.status == "APPROVED":
+            raise ConflictException("该学生当前学年已完成选题, 无需调剂")
+        if o.status == "PENDING":
+            sm.transition(db, sm.SELECTION, o, "reject", user, comment="教务管理员调剂分配，覆盖原待审申请")
+            o.reviewer_id = user.id
+            o.review_time = now()
+        o.active_flag = None
+    if existing:
+        db.flush()
+
+    note = (body.reason or "").strip() or "教务管理员未选题调剂分配"
+    sel = TopicSelection(
+        student_id=sp.id,
+        cycle_id=cycle.id,
+        topic_id=topic.id,
+        teacher_id=topic.teacher_id,
+        status="PENDING",
+        student_reason=note,
+        active_flag=1,
+    )
+    db.add(sel)
+    db.flush()
+    sm.transition(db, sm.SELECTION, sel, "approve", user, comment=note)
+    sel.reviewer_id = user.id
+    sel.review_time = now()
+    GraduationWorkflowService.on_selection_approved(db, sel)
+    if topic.max_students <= approved + 1 and sm.can(sm.TOPIC, "close", topic, user):
+        sm.transition(db, sm.TOPIC, topic, "close", user)
+
+    teacher_user_id = db.scalar(
+        select(TeacherProfile.user_id).where(TeacherProfile.id == topic.teacher_id)
+    )
+    push_notification(
+        db, user_id=student_user.id, type="REVIEW_RESULT",
+        title=f"教务选题调剂通知: {topic.title}",
+        content=f"教务管理员已为您调剂分配题目「{topic.title}」。说明：{note}",
+        business_type=BusinessType.TOPIC_SELECTION.value, business_id=sel.id,
+    )
+    if teacher_user_id:
+        push_notification(
+            db, user_id=teacher_user_id, type="REVIEW_RESULT",
+            title=f"教务调剂学生通知: {student_user.real_name}",
+            content=f"教务管理员已将学生 {student_user.real_name}({sp.student_no}) 调剂至您的题目「{topic.title}」。说明：{note}",
+            business_type=BusinessType.TOPIC_SELECTION.value, business_id=sel.id,
+        )
+    audit.record(
+        db, user, "SELECTION", "ALLOCATE_SELECTION", commit=False,
+        detail={"selection_id": sel.id, "student_id": sp.id, "topic_id": topic.id, "reason": note},
+    )
+    db.commit()
+    return ResponseUtil.success(_selection_item(db, sel), message="调剂分配成功")

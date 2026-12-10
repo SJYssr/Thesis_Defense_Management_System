@@ -2,8 +2,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { progressApi } from '@/api/business'
-import { materialApi } from '@/api/business'
+import { progressApi, materialApi, selectionApi, topicApi } from '@/api/business'
 import { STAT_ICONS } from '@/components/statIcons'
 import { downloadBlob } from '@/utils/download'
 import type { OverdueScanResult } from '@/types/api'
@@ -49,6 +48,59 @@ const remindVisible = ref(false)
 const remindIds = ref<number[]>([])
 const remindForm = reactive({ title: '毕业设计进度提醒', content: '' })
 const sending = ref(false)
+// 未选题调剂抽屉
+const unassignedVisible = ref(false)
+const unassignedLoading = ref(false)
+const unassignedKeyword = ref('')
+const unassignedRows = ref<any[]>([])
+const unassignedTotal = ref(0)
+const allocateVisible = ref(false)
+const allocating = ref(false)
+const allocateStudent = ref<any>(null)
+const availableTopics = ref<any[]>([])
+const allocateForm = reactive({ topic_id: null as number | null, reason: '' })
+
+async function loadUnassigned() {
+  unassignedLoading.value = true
+  try {
+    const res = await selectionApi.unassignedStudents({
+      page: 1, page_size: 100, keyword: unassignedKeyword.value.trim() || undefined,
+    })
+    unassignedRows.value = res.data.items || []
+    unassignedTotal.value = res.data.total || 0
+  } finally { unassignedLoading.value = false }
+}
+async function openUnassignedDrawer() {
+  unassignedVisible.value = true
+  await loadUnassigned()
+}
+async function openAllocateDialog(row: any) {
+  allocateStudent.value = row
+  allocateForm.topic_id = null
+  allocateForm.reason = ''
+  allocateVisible.value = true
+  try {
+    const res = await topicApi.adminList({ page: 1, page_size: 100, status: 'PUBLISHED' })
+    availableTopics.value = (res.data.items || []).filter((t: any) => (t.approved_count || 0) < (t.max_students || 1))
+  } catch { availableTopics.value = [] }
+}
+async function submitAllocate() {
+  if (!allocateStudent.value || !allocateForm.topic_id) {
+    ElMessage.warning('请选择要调剂分配的题目'); return
+  }
+  allocating.value = true
+  try {
+    await selectionApi.allocate({
+      student_id: allocateStudent.value.student_id,
+      topic_id: allocateForm.topic_id,
+      reason: allocateForm.reason.trim() || undefined,
+    })
+    ElMessage.success(`已为 ${allocateStudent.value.student_name} 完成选题调剂`)
+    allocateVisible.value = false
+    await Promise.all([loadUnassigned(), load(), loadSummary()])
+  } catch { /* 拦截器已提示 */ }
+  finally { allocating.value = false }
+}
 const stageChartRef = ref<HTMLElement>()
 const distChartRef = ref<HTMLElement>()
 const trendChartRef = ref<HTMLElement>()
@@ -186,7 +238,7 @@ onMounted(async () => {
       <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" @keyup.enter="search" /></label>
       <label>指导教师<el-select v-model="query.teacherId" clearable placeholder="全部教师"><el-option v-for="t in filters.teachers" :key="t.id" :label="t.name" :value="t.id" /></el-select></label>
     </div><div class="filter-actions"><el-button type="primary" @click="search">查询</el-button><el-button @click="reset">重置</el-button></div></div>
-    <div class="table-card"><div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button :loading="scanning" @click="runOverdueScan">逾期扫描</el-button><el-button @click="exportCsv">导出数据</el-button><el-button @click="openRemind(selected.map(row => row.student_id))">批量提醒</el-button></div></div>
+    <div class="table-card"><div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button type="primary" plain @click="openUnassignedDrawer">未选题调剂</el-button><el-button :loading="scanning" @click="runOverdueScan">逾期扫描</el-button><el-button @click="exportCsv">导出数据</el-button><el-button @click="openRemind(selected.map(row => row.student_id))">批量提醒</el-button></div></div>
       <p class="scope-note">{{ query.year || '当前学年' }} · 已建立流程 {{ summary.process_total }} 条，未开始 {{ summary.not_started }} 人。未开始的学生尚无流程记录。</p>
       <el-table v-loading="loading" :data="rows" class="pg-table" empty-text="暂无符合条件的流程记录" @selection-change="(value: ProgressRow[]) => selected = value">
         <el-table-column type="selection" width="38" />
@@ -213,6 +265,61 @@ onMounted(async () => {
     </div>
     <el-dialog v-model="detailVisible" :title="`${detail?.student_name || '学生'}的毕设进度`" width="620px"><el-descriptions :column="1" border><el-descriptions-item label="学号">{{ detail?.student_no }}</el-descriptions-item><el-descriptions-item label="题目">{{ detail?.topic_title || '—' }}</el-descriptions-item><el-descriptions-item label="指导教师">{{ detail?.teacher_name || '—' }}</el-descriptions-item><el-descriptions-item label="阶段">{{ detail?.current_stage_cn }}</el-descriptions-item><el-descriptions-item label="进度">{{ detail?.progress_percent }}%</el-descriptions-item><el-descriptions-item label="风险原因">{{ detail?.risk_reason || '无' }}</el-descriptions-item></el-descriptions></el-dialog>
     <el-dialog v-model="remindVisible" :title="`向 ${remindIds.length} 名学生发送提醒`" width="520px"><el-input v-model="remindForm.title" maxlength="255" placeholder="提醒标题" /><el-input v-model="remindForm.content" type="textarea" :rows="4" maxlength="2000" placeholder="提醒内容" class="remind-content" /><template #footer><el-button @click="remindVisible = false">取消</el-button><el-button type="primary" :loading="sending" @click="sendRemind">发送提醒</el-button></template></el-dialog>
+
+    <!-- 未选题调剂抽屉 -->
+    <el-drawer v-model="unassignedVisible" title="当前学年未选题学生调剂" size="760px" append-to-body>
+      <div style="display:flex;gap:10px;margin-bottom:14px;align-items:center">
+        <el-input v-model="unassignedKeyword" placeholder="搜索学生姓名 / 学号" clearable style="width:260px" @keyup.enter="loadUnassigned" />
+        <el-button type="primary" @click="loadUnassigned">查询</el-button>
+        <span style="margin-left:auto;font-size:12.5px;color:#71717a">共 {{ unassignedTotal }} 名未最终选题学生</span>
+      </div>
+      <el-table v-loading="unassignedLoading" :data="unassignedRows" empty-text="当前学年所有在籍学生均已完成选题">
+        <el-table-column label="学生" min-width="130">
+          <template #default="{ row }">
+            <div class="cell-stack"><strong>{{ row.student_name }}</strong><small>{{ row.student_no }}</small></div>
+          </template>
+        </el-table-column>
+        <el-table-column label="学院 / 专业" min-width="150">
+          <template #default="{ row }">
+            <div class="cell-stack"><span>{{ row.major_name || '—' }}</span><small>{{ row.college_name || '—' }}</small></div>
+          </template>
+        </el-table-column>
+        <el-table-column label="当前申请状态" min-width="180">
+          <template #default="{ row }">
+            <span v-if="row.has_pending_selection" class="status-tag s-pending" :title="row.pending_topic_title">有待审申请：{{ row.pending_topic_title }}</span>
+            <span v-else class="status-tag s-failed">尚未申请</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" align="center">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openAllocateDialog(row)">调剂选题</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-drawer>
+
+    <!-- 调剂指派题目弹窗 -->
+    <el-dialog v-model="allocateVisible" :title="`为 ${allocateStudent?.student_name || ''} 调剂选题`" width="540px" append-to-body destroy-on-close>
+      <el-form label-position="top">
+        <el-form-item label="选择有余量的已发布题目" required>
+          <el-select v-model="allocateForm.topic_id" filterable placeholder="请选择题目" style="width:100%">
+            <el-option
+              v-for="t in availableTopics"
+              :key="t.id"
+              :label="`${t.title}（${t.teacher_name || '导师'} · 余 ${t.max_students - t.approved_count}）`"
+              :value="t.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="调剂说明（选填）">
+          <el-input v-model="allocateForm.reason" type="textarea" :rows="3" maxlength="500" placeholder="如：选题截止后由教务统一协调分配" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="allocateVisible = false">取消</el-button>
+        <el-button type="primary" :loading="allocating" @click="submitAllocate">确认调剂</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 

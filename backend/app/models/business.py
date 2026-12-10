@@ -29,7 +29,10 @@ class GraduationTopic(Base, TimestampMixin):
     difficulty: Mapped[str | None] = mapped_column(String(16), comment="难度")
     major_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("major.id"), comment="面向专业")
     max_students: Mapped[int] = mapped_column(Integer, default=1, comment="最大选题人数")
-    status: Mapped[str] = mapped_column(String(16), default="DRAFT", index=True, comment="DRAFT/PUBLISHED/CLOSED")
+    status: Mapped[str] = mapped_column(String(24), default="DRAFT", index=True, comment="DRAFT/PUBLISHED/CLOSED/PROPOSED/PROPOSAL_REJECTED")
+    origin: Mapped[str] = mapped_column(String(16), default="TEACHER", nullable=False, comment="题目来源: TEACHER/STUDENT")
+    proposer_student_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True, comment="自拟题目申报学生")
+    proposal_comment: Mapped[str | None] = mapped_column(String(500), comment="自拟题目审核意见")
     publish_time: Mapped[datetime | None] = mapped_column(DateTime)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
 

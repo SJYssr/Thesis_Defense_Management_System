@@ -123,6 +123,7 @@ export const userAdminApi = {
   colleges: () => request.get('/org/colleges'),
   classes: () => request.get('/org/classes'),
   majors: (collegeId?: number) => request.get('/org/majors', { params: { college_id: collegeId } }),
+  teachers: () => request.get('/org/teachers'),
 }
 
 export const operationLogApi = {

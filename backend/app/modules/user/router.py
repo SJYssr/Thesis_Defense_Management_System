@@ -392,3 +392,24 @@ def list_classes(major_id: int | None = None, user: CurrentUser = Depends(requir
         conds.append(ClassInfo.major_id == major_id)
     rows = db.execute(select(ClassInfo).where(*conds).order_by(ClassInfo.id)).scalars().all()
     return ResponseUtil.success([{"id": c.id, "name": c.name, "grade": c.grade, "major_id": c.major_id} for c in rows])
+
+
+@org_router.get("/teachers")
+def list_org_teachers(_: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    """登录用户可读取的在职指导教师列表(用于学生自拟题目选择意向导师等场景)."""
+    rows = db.execute(
+        select(TeacherProfile, SysUser)
+        .join(SysUser, SysUser.id == TeacherProfile.user_id)
+        .where(SysUser.role == "TEACHER", SysUser.status == 1, SysUser.deleted_at.is_(None))
+        .order_by(TeacherProfile.id)
+    ).all()
+    return ResponseUtil.success([
+        {
+            "id": tp.id,
+            "real_name": u.real_name,
+            "title": tp.title,
+            "department": tp.department,
+            "research_direction": tp.research_direction,
+        }
+        for tp, u in rows
+    ])
