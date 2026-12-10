@@ -152,11 +152,11 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
     ).order_by(GraduationTopic.id.desc()).limit(10)).scalars().all()
     guidance_count = db.execute(select(func.count(GuidanceRecord.id)).where(
         GuidanceRecord.teacher_id == user.profile_id,
-        GuidanceRecord.status == "SUBMITTED",
+        GuidanceRecord.status == "PENDING_FEEDBACK",
     )).scalar_one()
     guidance_rows = db.execute(select(GuidanceRecord).where(
         GuidanceRecord.teacher_id == user.profile_id,
-        GuidanceRecord.status == "SUBMITTED",
+        GuidanceRecord.status == "PENDING_FEEDBACK",
     ).order_by(GuidanceRecord.id.desc()).limit(10)).scalars().all()
     pending_count += proposal_count + guidance_count
 
@@ -532,7 +532,7 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
             GraduationTopic.deleted_at.is_(None),
         )).scalar()
         pending_guidance = db.execute(select(func.count(GuidanceRecord.id)).where(
-            GuidanceRecord.teacher_id == user.profile_id, GuidanceRecord.status == "SUBMITTED",
+            GuidanceRecord.teacher_id == user.profile_id, GuidanceRecord.status == "PENDING_FEEDBACK",
         )).scalar()
         sel_rows = db.execute(select(TopicSelection.student_id, TopicSelection.cycle_id).where(
             TopicSelection.teacher_id == user.profile_id, TopicSelection.status == "APPROVED",
