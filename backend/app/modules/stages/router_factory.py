@@ -57,6 +57,14 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
     def versions(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
         return ResponseUtil.success(engine.student_versions(db, user.profile_id))
 
+    @router.get("/diff")
+    def diff(from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=1),
+             user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+        report = engine.get_report(db, user.profile_id)
+        if report is None:
+            return ResponseUtil.success({"fields": [], "changed_fields_count": 0})
+        return ResponseUtil.success(engine.diff_versions(db, report.id, from_v, to_v))
+
     return router
 
 
@@ -79,6 +87,17 @@ def make_teacher_router(cfg: StageConfig, path: str) -> APIRouter:
         item["is_examiner"] = view.is_examiner
         item["review_history"] = engine.review_history(db, view.report.student_id, report_id=view.report.id)
         return ResponseUtil.success(item)
+
+    @router.get("/{report_id}/versions")
+    def get_report_versions(report_id: int, user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
+        view = engine.get_for_review(db, report_id, user.profile_id)
+        return ResponseUtil.success(engine.report_versions(db, view.report.id))
+
+    @router.get("/{report_id}/diff")
+    def diff_report(report_id: int, from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=1),
+                    user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
+        view = engine.get_for_review(db, report_id, user.profile_id)
+        return ResponseUtil.success(engine.diff_versions(db, view.report.id, from_v, to_v))
 
     @router.post("/{report_id}/approve")
     def approve(report_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_teacher),
@@ -120,6 +139,17 @@ def make_admin_router(cfg: StageConfig, path: str) -> APIRouter:
         item["is_examiner"] = view.is_examiner
         item["review_history"] = engine.review_history(db, view.report.student_id, report_id=view.report.id)
         return ResponseUtil.success(item)
+
+    @router.get("/{report_id}/versions")
+    def get_report_versions(report_id: int, _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+        view = engine.get_for_review(db, report_id, None)
+        return ResponseUtil.success(engine.report_versions(db, view.report.id))
+
+    @router.get("/{report_id}/diff")
+    def diff_report(report_id: int, from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=1),
+                    _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+        view = engine.get_for_review(db, report_id, None)
+        return ResponseUtil.success(engine.diff_versions(db, view.report.id, from_v, to_v))
 
     @router.post("/{report_id}/approve")
     def approve(report_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_admin),

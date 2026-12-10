@@ -99,6 +99,89 @@ def download_file(file_id: int, user: CurrentUser = Depends(get_current_user), d
     return FileResponse(path, filename=record.original_name)
 
 
+_IMAGE_EXTS = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+_TEXT_EXTS = {
+    "md", "markdown", "txt", "csv", "json", "yaml", "yml", "xml", "sql",
+    "py", "ts", "tsx", "js", "jsx", "vue", "java", "c", "cpp", "h", "go", "rs", "html", "css", "sh",
+}
+_PREVIEW_TEXT_LIMIT = 512 * 1024  # 512 KB 文本预览截断上限
+
+
+def _extract_docx_text(path) -> tuple[str, bool]:
+    from docx import Document
+
+    doc = Document(str(path))
+    parts: list[str] = []
+    for p in doc.paragraphs:
+        if p.text.strip():
+            parts.append(p.text)
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [c.text.strip().replace("\n", " ") for c in row.cells]
+            if any(cells):
+                parts.append(" | ".join(cells))
+    text = "\n\n".join(parts)
+    truncated = len(text) > _PREVIEW_TEXT_LIMIT
+    return (text[:_PREVIEW_TEXT_LIMIT] if truncated else text), truncated
+
+
+def build_file_preview(record: SysFile, *, display_name: str | None = None,
+                       inline_path: str | None = None) -> dict:
+    """构造统一在线预览描述: PDF/图片返回 inline 路径, Markdown/代码/DOCX 返回结构化文本."""
+    path = storage.abs_path(record.storage_path)
+    if not path.exists():
+        raise ResourceNotFoundException("文件已丢失")
+    ext = (record.extension or (record.original_name.rsplit(".", 1)[-1] if "." in record.original_name else "")).lower()
+    name = display_name or record.original_name
+    base = {"file_id": record.id, "original_name": name, "extension": ext, "size": record.size}
+
+    if ext == "pdf":
+        return {**base, "mode": "pdf", "previewable": True, "inline_url": inline_path or f"/files/{record.id}/inline"}
+    if ext in _IMAGE_EXTS:
+        return {**base, "mode": "image", "previewable": True, "inline_url": inline_path or f"/files/{record.id}/inline"}
+    if ext in _TEXT_EXTS:
+        raw = path.read_bytes()
+        truncated = len(raw) > _PREVIEW_TEXT_LIMIT
+        text = raw[:_PREVIEW_TEXT_LIMIT].decode("utf-8", errors="replace")
+        mode = "markdown" if ext in ("md", "markdown") else "text"
+        return {**base, "mode": mode, "previewable": True, "content": text, "truncated": truncated}
+    if ext == "docx":
+        try:
+            text, truncated = _extract_docx_text(path)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("docx 预览解析失败 file_id=%s: %s", record.id, exc)
+            return {**base, "mode": "unsupported", "previewable": False, "message": "Word 文档解析失败，请下载原文件查看"}
+        return {**base, "mode": "docx", "previewable": True, "content": text, "truncated": truncated}
+    return {**base, "mode": "unsupported", "previewable": False, "message": "当前格式暂不支持在线预览，请下载到本地查看"}
+
+
+def build_inline_response(record: SysFile) -> FileResponse:
+    path = storage.abs_path(record.storage_path)
+    if not path.exists():
+        raise ResourceNotFoundException("文件已丢失")
+    ext = (record.extension or "").lower()
+    media_type = "application/pdf" if ext == "pdf" else _IMAGE_EXTS.get(ext, "application/octet-stream")
+    return FileResponse(path, media_type=media_type, headers={"Content-Disposition": "inline"})
+
+
+@router.get("/files/{file_id}/preview")
+def preview_file(file_id: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    record = db.get(SysFile, file_id)
+    if record is None or record.deleted_at is not None:
+        raise ResourceNotFoundException("文件不存在")
+    ensure_file_access(db, user, record)
+    return ResponseUtil.success(build_file_preview(record))
+
+
+@router.get("/files/{file_id}/inline")
+def inline_file(file_id: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    record = db.get(SysFile, file_id)
+    if record is None or record.deleted_at is not None:
+        raise ResourceNotFoundException("文件不存在")
+    ensure_file_access(db, user, record)
+    return build_inline_response(record)
+
+
 @router.post("/admin/files/gc")
 def files_gc(retention_days: int = Query(7, ge=1, le=365, description="保留期(天): 早于该期限且无引用的孤儿文件才清理"),
              dry_run: bool = Query(True, description="true 只统计不删(默认), false 才删记录与物理文件"),

@@ -131,7 +131,15 @@
               <div class="info-row"><span class="k">学号</span><span class="v">{{ current.student_no || '—' }}</span></div>
               <div class="info-row"><span class="k">题目名称</span><span class="v">{{ current.content?.title || `${current.student_name || ''}的${STAGE_CN[stage]}` }}</span></div>
               <div class="info-row"><span class="k">提交时间</span><span class="v">{{ fmt(current.submitted_at) }}</span></div>
-              <div class="info-row"><span class="k">审核状态</span><span class="status-tag" :class="current.statusClass">{{ current.statusCn }}</span></div>
+              <div class="info-row">
+                <span class="k">审核状态</span>
+                <span class="v" style="display:flex;align-items:center;gap:10px">
+                  <span class="status-tag" :class="current.statusClass">{{ current.statusCn }}</span>
+                  <el-button v-if="(current.current_version || 0) >= 2" size="small" plain type="primary" @click="diffVisible = true">
+                    查看版本变更对比（v{{ current.current_version }}）
+                  </el-button>
+                </span>
+              </div>
             </div>
 
             <div class="sec-title"><i class="sec-icon cyan" />{{ STAGE_CN[stage] }}内容</div>
@@ -170,6 +178,13 @@
           </div>
         </template>
     </el-dialog>
+
+    <VersionDiffViewer
+      v-model="diffVisible"
+      :stage="stage"
+      :role="isAdmin ? 'admin' : 'teacher'"
+      :report-id="current?.id ?? null"
+    />
   </div>
 </template>
 
@@ -182,6 +197,9 @@ import { useReviewDetail } from '@/utils/useReviewDetail'
 import { useReviewList } from '@/utils/reviewList'
 import { stageApi, type StageDecision } from '@/api/business'
 import ReviewHistory from '@/components/ReviewHistory.vue'
+import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
+
+const diffVisible = ref(false)
 
 const route = useRoute()
 const stage = computed(() => (route.meta.stage as string) || 'opening')

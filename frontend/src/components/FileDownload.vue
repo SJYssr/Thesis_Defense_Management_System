@@ -1,10 +1,24 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import request from '@/api/request'
 import { downloadBlob } from '@/utils/download'
+import FilePreviewDrawer from './FilePreviewDrawer.vue'
+
+const PREVIEW_EXTS = new Set([
+  'pdf', 'md', 'markdown', 'txt', 'docx', 'png', 'jpg', 'jpeg', 'gif', 'webp',
+  'csv', 'json', 'yaml', 'yml', 'xml', 'sql', 'py', 'ts', 'tsx', 'js', 'jsx',
+  'vue', 'java', 'c', 'cpp', 'h', 'go', 'rs', 'html', 'css', 'sh',
+])
 
 const props = defineProps<{ fileId: number; filename: string; archive?: boolean }>()
 const loading = ref(false)
+const previewOpen = ref(false)
+
+const canPreview = computed(() => {
+  const name = (props.filename || '').toLowerCase()
+  const ext = name.includes('.') ? name.split('.').pop() || '' : ''
+  return PREVIEW_EXTS.has(ext)
+})
 
 async function download() {
   if (loading.value) return
@@ -22,5 +36,19 @@ async function download() {
 </script>
 
 <template>
-  <el-button type="primary" link :loading="loading" @click="download"><slot>下载</slot></el-button>
+  <span class="file-dl-group">
+    <el-button v-if="canPreview" type="primary" link @click="previewOpen = true">预览</el-button>
+    <el-button type="primary" link :loading="loading" @click="download"><slot>下载</slot></el-button>
+    <FilePreviewDrawer
+      v-if="canPreview"
+      v-model="previewOpen"
+      :file-id="fileId"
+      :filename="filename"
+      :archive="archive"
+    />
+  </span>
 </template>
+
+<style scoped>
+.file-dl-group { display: inline-flex; align-items: center; gap: 6px; }
+</style>

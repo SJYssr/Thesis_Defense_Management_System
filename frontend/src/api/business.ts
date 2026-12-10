@@ -102,8 +102,13 @@ export const stageApi = {
   submit: (stage: string) => request.post(`${STAGE_API[stage].studentBase}/submit`),
   withdraw: (stage: string) => request.post(`${STAGE_API[stage].studentBase}/withdraw`),
   versions: (stage: string) => request.get(`${STAGE_API[stage].studentBase}/versions`),
+  studentDiff: (stage: string, from_v: number, to_v: number) =>
+    request.get(`${STAGE_API[stage].studentBase}/diff`, { params: { from_v, to_v } }),
   teacherList: (stage: string, params: Record<string, unknown>, signal?: AbortSignal) => request.get(STAGE_API[stage].teacherBase, { params, signal }),
   teacherDetail: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].teacherBase}/${id}`, { signal }),
+  teacherVersions: (stage: string, id: number) => request.get(`${STAGE_API[stage].teacherBase}/${id}/versions`),
+  teacherDiff: (stage: string, id: number, from_v: number, to_v: number) =>
+    request.get(`${STAGE_API[stage].teacherBase}/${id}/diff`, { params: { from_v, to_v } }),
   // 注意: score 参数已废弃 —— P1-A 起后端 materials/stages 审核不再写 FinalDefense.score，
   // 正式成绩唯一真源是 DefenseResult.score。这里只传 { comment, decision }。
   approve: (stage: string, id: number, comment?: string) =>
@@ -115,6 +120,9 @@ export const stageApi = {
     request.post(`${STAGE_API[stage].teacherBase}/${id}/reject`, { comment, decision }),
   adminList: (stage: string, params: Record<string, unknown>, signal?: AbortSignal) => request.get(STAGE_API[stage].adminBase, { params, signal }),
   adminDetail: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].adminBase}/${id}`, { signal }),
+  adminVersions: (stage: string, id: number) => request.get(`${STAGE_API[stage].adminBase}/${id}/versions`),
+  adminDiff: (stage: string, id: number, from_v: number, to_v: number) =>
+    request.get(`${STAGE_API[stage].adminBase}/${id}/diff`, { params: { from_v, to_v } }),
   adminApprove: (stage: string, id: number, comment?: string) =>
     request.post(`${STAGE_API[stage].adminBase}/${id}/approve`, {
       comment,

@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -108,6 +109,28 @@ class StageConfig:
 STATUS_CN = {
     "NOT_SUBMITTED": "未提交", "DRAFT": "草稿", "SUBMITTED": "已提交待审核",
     "APPROVED": "已通过", "REJECTED": "已驳回", "RESUBMIT_REQUIRED": "需重新提交",
+}
+
+FIELD_LABELS_CN: dict[str, str] = {
+    "title": "题目名称",
+    "research_background": "研究背景",
+    "research_significance": "研究意义",
+    "research_content": "研究内容",
+    "research_method": "研究方法",
+    "technical_route": "技术路线",
+    "schedule_plan": "进度计划",
+    "references": "参考文献",
+    "progress_description": "总体进展说明",
+    "completed_content": "已完成内容",
+    "remaining_content": "待完成内容",
+    "existing_problems": "存在问题与风险",
+    "next_plan": "下阶段工作计划",
+    "defense_title": "答辩题目",
+    "summary": "工作总结",
+    "innovation": "主要创新点",
+    "technical_solution": "技术方案",
+    "test_result": "测试结果",
+    "self_evaluation": "自我评价",
 }
 
 
@@ -265,15 +288,78 @@ class StageEngine:
         report = self.get_report(db, student_id)
         if report is None:
             return []
+        return self.report_versions(db, report.id)
+
+    def report_versions(self, db: Session, report_id: int) -> list[dict]:
+        """读取指定阶段报告的全部历史提交版本(按版本号倒序)."""
         rows = db.execute(
-            select(self.cfg.version_model).where(getattr(self.cfg.version_model, self.cfg.version_fk) == report.id)
+            select(self.cfg.version_model)
+            .where(getattr(self.cfg.version_model, self.cfg.version_fk) == report_id)
             .order_by(self.cfg.version_model.version_no.desc())
         ).scalars().all()
         return [
-            {"id": v.id, "version_no": v.version_no, "content": json.loads(v.content_json),
-             "submitted_at": v.submitted_at.isoformat() if v.submitted_at else None}
+            {
+                "id": v.id,
+                "version_no": v.version_no,
+                "content": json.loads(v.content_json) if v.content_json else {},
+                "submitted_at": v.submitted_at.isoformat() if v.submitted_at else None,
+            }
             for v in rows
         ]
+
+    def diff_versions(self, db: Session, report_id: int, from_v: int, to_v: int) -> dict:
+        """对同一份阶段报告的两个历史版本做字段级逐行 Diff."""
+        rows = db.execute(
+            select(self.cfg.version_model)
+            .where(
+                getattr(self.cfg.version_model, self.cfg.version_fk) == report_id,
+                self.cfg.version_model.version_no.in_((from_v, to_v)),
+            )
+        ).scalars().all()
+        by_no = {v.version_no: v for v in rows}
+        if from_v not in by_no or to_v not in by_no:
+            raise ResourceNotFoundException(f"版本 v{from_v} 或 v{to_v} 不存在")
+        old_data = json.loads(by_no[from_v].content_json or "{}")
+        new_data = json.loads(by_no[to_v].content_json or "{}")
+
+        ordered_fields = list(self.cfg.fields)
+        for k in list(old_data.keys()) + list(new_data.keys()):
+            if k not in ordered_fields:
+                ordered_fields.append(k)
+
+        diffs: list[dict] = []
+        changed_count = 0
+        for fname in ordered_fields:
+            old_text = str(old_data.get(fname) or "")
+            new_text = str(new_data.get(fname) or "")
+            changed = old_text != new_text
+            if changed:
+                changed_count += 1
+            lines: list[dict] = []
+            for raw in difflib.ndiff(old_text.splitlines(), new_text.splitlines()):
+                if raw.startswith("? "):
+                    continue
+                if raw.startswith("+ "):
+                    lines.append({"op": "add", "text": raw[2:]})
+                elif raw.startswith("- "):
+                    lines.append({"op": "remove", "text": raw[2:]})
+                else:
+                    lines.append({"op": "equal", "text": raw[2:]})
+            diffs.append({
+                "field": fname,
+                "label": FIELD_LABELS_CN.get(fname, fname),
+                "changed": changed,
+                "lines": lines,
+            })
+
+        return {
+            "from_version": from_v,
+            "to_version": to_v,
+            "from_submitted_at": by_no[from_v].submitted_at.isoformat() if by_no[from_v].submitted_at else None,
+            "to_submitted_at": by_no[to_v].submitted_at.isoformat() if by_no[to_v].submitted_at else None,
+            "changed_fields_count": changed_count,
+            "fields": diffs,
+        }
 
     def _selection(self, db: Session, student_id: int):
         from app.shared.workflow import GraduationWorkflowService
