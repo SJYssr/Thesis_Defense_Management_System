@@ -16,11 +16,13 @@ from app.models.business import (
     GraduationMaterial,
     GraduationProcess,
     GraduationTopic,
+    GuidanceRecord,
     MidtermReport,
     OpeningReport,
+    TaskBook,
     TopicSelection,
 )
-from app.models.defense import DefenseExaminer, DefenseSession
+from app.models.defense import ArchivePackage, DefenseExaminer, DefenseSession
 from app.models.system import Notification, ReviewRecord
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared.announcements import visible_announcements
@@ -135,6 +137,34 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                           .order_by(model.id.desc()).limit(10)).scalars().all()
         pending_specs.extend((label, path, model, row) for row in rows)
 
+    # R1.1: 补充新流程待办 —— 学生自拟题目待审批 & 过程指导周报待批阅
+    proposal_count = db.execute(select(func.count(GraduationTopic.id)).where(
+        GraduationTopic.teacher_id == user.profile_id,
+        GraduationTopic.origin == "STUDENT_PROPOSED",
+        GraduationTopic.status == "PENDING_REVIEW",
+        GraduationTopic.deleted_at.is_(None),
+    )).scalar_one()
+    proposal_rows = db.execute(select(GraduationTopic).where(
+        GraduationTopic.teacher_id == user.profile_id,
+        GraduationTopic.origin == "STUDENT_PROPOSED",
+        GraduationTopic.status == "PENDING_REVIEW",
+        GraduationTopic.deleted_at.is_(None),
+    ).order_by(GraduationTopic.id.desc()).limit(10)).scalars().all()
+    guidance_count = db.execute(select(func.count(GuidanceRecord.id)).where(
+        GuidanceRecord.teacher_id == user.profile_id,
+        GuidanceRecord.status == "SUBMITTED",
+    )).scalar_one()
+    guidance_rows = db.execute(select(GuidanceRecord).where(
+        GuidanceRecord.teacher_id == user.profile_id,
+        GuidanceRecord.status == "SUBMITTED",
+    ).order_by(GuidanceRecord.id.desc()).limit(10)).scalars().all()
+    pending_count += proposal_count + guidance_count
+
+    acked_tb_cycles = set(db.execute(select(TaskBook.cycle_id).where(
+        TaskBook.cycle_id.in_(cycle_ids), TaskBook.status == "ACKNOWLEDGED",
+    )).scalars().all()) if cycle_ids else set()
+    task_book_pending = sum(1 for cid in cycle_ids if cid not in acked_tb_cycles)
+
     reviewed = db.execute(select(ReviewRecord).where(ReviewRecord.reviewer_id == user.id,
                          ReviewRecord.action.in_(["APPROVE", "REJECT", "RETURN"]))
                           .order_by(ReviewRecord.id.desc()).limit(10)).scalars().all()
@@ -149,7 +179,10 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
 
     name_by_student, title_by_topic = _batch_names_and_titles(
         db,
-        {spec[3].student_id for spec in pending_specs} | {r.student_id for r in reviewed},
+        {spec[3].student_id for spec in pending_specs}
+        | {r.student_id for r in reviewed}
+        | {p.proposer_student_id for p in proposal_rows if p.proposer_student_id}
+        | {g.student_id for g in guidance_rows},
         {spec[3].topic_id for spec in pending_specs if spec[3].topic_id}
         | set(reviewed_topics.values()),
     )
@@ -161,6 +194,16 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                         "topic": title_by_topic.get(row.topic_id) or "—",
                         "time": when.isoformat() if when else None,
                         "status": "待审核", "path": path})
+    for p in proposal_rows:
+        pending.append({"type": "自拟题目审批", "student": name_by_student.get(p.proposer_student_id) or "学生",
+                        "topic": p.title or "—",
+                        "time": p.created_at.isoformat() if p.created_at else None,
+                        "status": "待审核", "path": "/teacher/topics"})
+    for g in guidance_rows:
+        pending.append({"type": f"第{g.week_no}周指导周报", "student": name_by_student.get(g.student_id) or "学生",
+                        "topic": topic_names.get(topic_ids.get(g.student_id), "—"),
+                        "time": g.created_at.isoformat() if g.created_at else None,
+                        "status": "待审核", "path": "/teacher/guidance"})
     pending.sort(key=lambda row: row["time"] or "", reverse=True)
 
     doing = []
@@ -201,6 +244,11 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
     return ResponseUtil.success({"published_topics": published_topics, "student_stages": stages,
                                  "tasks": {"pending": pending[:10], "doing": doing[:10], "done": done},
                                  "task_counts": {"pending": pending_count, "doing": len(doing), "done": done_count},
+                                 "pending_breakdown": {
+                                     "proposals": proposal_count,
+                                     "guidance": guidance_count,
+                                     "task_books": task_book_pending,
+                                 },
                                  "schedules": schedules})
 
 
@@ -345,15 +393,15 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
         raise PermissionDeniedException("仅管理员可查看全局待办")
 
     stage_models = [
-        ("选题审核", TopicSelection, "selection"),
-        ("开题审核", OpeningReport, "opening"),
-        ("中期审核", MidtermReport, "midterm"),
-        ("终期审核", FinalDefense, "final"),
-        ("毕业材料", GraduationMaterial, "material"),
+        ("选题审核", TopicSelection, "selection", "/admin/selections"),
+        ("开题审核", OpeningReport, "opening", "/admin/opening"),
+        ("中期审核", MidtermReport, "midterm", "/admin/midterm"),
+        ("终期审核", FinalDefense, "final", "/admin/final"),
+        ("毕业材料", GraduationMaterial, "material", "/admin/materials"),
     ]
     counts = []
     todo_specs = []
-    for label, model, kind in stage_models:
+    for label, model, kind, path in stage_models:
         conditions = [model.status == ("PENDING" if model is TopicSelection else "SUBMITTED")]
         if model is TopicSelection:
             conditions.append(model.active_flag == 1)
@@ -362,7 +410,24 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
         date_field = model.created_at if model is TopicSelection else model.submitted_at
         pending = db.execute(select(model.student_id, date_field).where(*conditions)
                              .order_by(date_field.desc()).limit(5)).all()
-        todo_specs.append((label, kind, pending))
+        todo_specs.append((label, kind, path, pending))
+
+    # R1.1: 补充「题目审核」与「待审归档」待办
+    pending_topics_count = db.execute(select(func.count(GraduationTopic.id)).where(
+        GraduationTopic.status == "PENDING_REVIEW", GraduationTopic.deleted_at.is_(None),
+    )).scalar_one()
+    counts.append({"label": "题目审核", "count": pending_topics_count})
+    pending_topics = db.execute(select(GraduationTopic.title, GraduationTopic.created_at).where(
+        GraduationTopic.status == "PENDING_REVIEW", GraduationTopic.deleted_at.is_(None),
+    ).order_by(GraduationTopic.created_at.desc()).limit(5)).all()
+
+    pending_archives_count = db.execute(select(func.count(ArchivePackage.id)).where(
+        ArchivePackage.status == "PENDING",
+    )).scalar_one()
+    counts.append({"label": "归档审核", "count": pending_archives_count})
+    pending_archives = db.execute(select(ArchivePackage.student_id, ArchivePackage.created_at).where(
+        ArchivePackage.status == "PENDING",
+    ).order_by(ArchivePackage.created_at.desc()).limit(5)).all()
 
     recent = db.execute(select(ReviewRecord).where(ReviewRecord.action.in_(["SUBMIT", "RESUBMIT"]))
                         .order_by(ReviewRecord.created_at.desc(), ReviewRecord.id.desc()).limit(5)).scalars().all()
@@ -370,17 +435,26 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
     # 待办与最近提交两块共用一次批量姓名查询(D76)
     name_by_student, _ = _batch_names_and_titles(
         db,
-        {student_id for _, _, pending in todo_specs for student_id, _ in pending}
+        {student_id for _, _, _, pending in todo_specs for student_id, _ in pending}
+        | {student_id for student_id, _ in pending_archives if student_id}
         | {record.student_id for record in recent},
         (),
     )
 
     todos = []
-    for label, kind, pending in todo_specs:
+    for label, kind, path, pending in todo_specs:
         for student_id, date in pending:
             todos.append({"text": f"{name_by_student.get(student_id) or '学生'}的{label}待处理", "cat": label,
-                          "date": date.isoformat()[:10] if date else "", "kind": kind,
+                          "date": date.isoformat()[:10] if date else "", "kind": kind, "path": path,
                           "sort_date": date.isoformat() if date else ""})
+    for title, date in pending_topics:
+        todos.append({"text": f"题目《{(title or '')[:22]}》待教务审批", "cat": "题目审核",
+                      "date": date.isoformat()[:10] if date else "", "kind": "topic", "path": "/admin/topics",
+                      "sort_date": date.isoformat() if date else ""})
+    for student_id, date in pending_archives:
+        todos.append({"text": f"{name_by_student.get(student_id) or '学生'}的毕业成果归档待确认", "cat": "归档审核",
+                      "date": date.isoformat()[:10] if date else "", "kind": "archive", "path": "/admin/archive",
+                      "sort_date": date.isoformat() if date else ""})
     todos.sort(key=lambda item: item["sort_date"], reverse=True)
     for todo in todos:
         todo.pop("sort_date")
@@ -388,15 +462,16 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
     business_cn = {
         "TOPIC_SELECTION": "选题申请", "OPENING_REPORT": "开题报告",
         "MIDTERM_REPORT": "中期材料", "FINAL_DEFENSE": "终期材料",
-        "GRADUATION_MATERIAL": "毕业材料",
+        "GRADUATION_MATERIAL": "毕业材料", "TASK_BOOK": "任务书",
+        "GUIDANCE": "过程指导周报", "ARCHIVE": "成果归档",
     }
     submissions = []
     for record in recent:
         submissions.append({"name": name_by_student.get(record.student_id) or "学生",
                             "content": business_cn.get(record.business_type, record.business_type),
-                            "time": record.created_at.isoformat()[:16].replace("T", " ") if record.created_at else "",
+                            "time": record.created_at.isoformat()[:19].replace("T", " ") if record.created_at else "",
                             "status": "待审核" if record.after_status in ("PENDING", "SUBMITTED") else record.after_status})
-    return ResponseUtil.success({"counts": counts, "todos": todos[:8], "submissions": submissions})
+    return ResponseUtil.success({"counts": counts, "todos": todos[:10], "submissions": submissions})
 
 
 @router.get("/home")
@@ -424,6 +499,10 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
                 "risk_count": db.execute(select(func.count(GraduationProcess.id)).where(
                     GraduationProcess.risk_level.in_(["WARNING", "HIGH"]),
                     GraduationProcess.cycle_id.in_(year_cycles))).scalar(),
+                "pending_topics": db.execute(select(func.count(GraduationTopic.id)).where(
+                    GraduationTopic.status == "PENDING_REVIEW", GraduationTopic.deleted_at.is_(None))).scalar(),
+                "pending_archives": db.execute(select(func.count(ArchivePackage.id)).where(
+                    ArchivePackage.status == "PENDING")).scalar(),
             },
             # 同一屏不允许两种口径混排而不标注: 进度类当前学年, 实体总量全量
             "scope": "current_year", "academic_year": year,
@@ -432,6 +511,7 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
                 "cards.selected_count": "current_year",
                 "cards.student_count": "all_years", "cards.teacher_count": "all_years",
                 "cards.topic_count": "all_years",
+                "cards.pending_topics": "all_years", "cards.pending_archives": "all_years",
             },
             "announcements": ann_items, "unread": unread,
         }
@@ -445,7 +525,25 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
         pending_midterm = db.execute(select(func.count(MidtermReport.id)).where(MidtermReport.teacher_id == user.profile_id, MidtermReport.status == "SUBMITTED")).scalar()
         pending_final = db.execute(select(func.count(FinalDefense.id)).where(FinalDefense.teacher_id == user.profile_id, FinalDefense.status == "SUBMITTED")).scalar()
         pending_material = db.execute(select(func.count(GraduationMaterial.id)).where(GraduationMaterial.teacher_id == user.profile_id, GraduationMaterial.status == "SUBMITTED")).scalar()
-        student_ids = [r for r in db.execute(select(TopicSelection.student_id).where(TopicSelection.teacher_id == user.profile_id, TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1, TopicSelection.cycle_id.in_(year_cycles))).scalars().all()]
+        pending_proposals = db.execute(select(func.count(GraduationTopic.id)).where(
+            GraduationTopic.teacher_id == user.profile_id,
+            GraduationTopic.origin == "STUDENT_PROPOSED",
+            GraduationTopic.status == "PENDING_REVIEW",
+            GraduationTopic.deleted_at.is_(None),
+        )).scalar()
+        pending_guidance = db.execute(select(func.count(GuidanceRecord.id)).where(
+            GuidanceRecord.teacher_id == user.profile_id, GuidanceRecord.status == "SUBMITTED",
+        )).scalar()
+        sel_rows = db.execute(select(TopicSelection.student_id, TopicSelection.cycle_id).where(
+            TopicSelection.teacher_id == user.profile_id, TopicSelection.status == "APPROVED",
+            TopicSelection.active_flag == 1, TopicSelection.cycle_id.in_(year_cycles),
+        )).all()
+        student_ids = [r[0] for r in sel_rows]
+        sel_cycle_ids = [r[1] for r in sel_rows if r[1] is not None]
+        acked_tbs = set(db.execute(select(TaskBook.cycle_id).where(
+            TaskBook.cycle_id.in_(sel_cycle_ids), TaskBook.status == "ACKNOWLEDGED",
+        )).scalars().all()) if sel_cycle_ids else set()
+        pending_task_books = sum(1 for cid in sel_cycle_ids if cid not in acked_tbs)
         risk = db.execute(select(func.count(GraduationProcess.id)).where(
             GraduationProcess.student_id.in_(student_ids),
             GraduationProcess.risk_level.in_(["WARNING", "HIGH"]),
@@ -457,38 +555,77 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
                 "student_count": len(student_ids),
                 "pending_selections": pending_selections, "pending_opening": pending_opening,
                 "pending_midterm": pending_midterm, "pending_final": pending_final,
-                "pending_material": pending_material, "risk_count": risk,
+                "pending_material": pending_material, "pending_proposals": pending_proposals,
+                "pending_guidance": pending_guidance, "pending_task_books": pending_task_books,
+                "risk_count": risk,
             },
             "scope": "current_year", "academic_year": year,
             "scope_map": {
                 "cards.risk_count": "current_year", "cards.student_count": "current_year",
+                "cards.pending_task_books": "current_year",
                 "cards.topic_count": "all_years", "cards.pending_selections": "all_years",
                 "cards.pending_opening": "all_years", "cards.pending_midterm": "all_years",
                 "cards.pending_final": "all_years", "cards.pending_material": "all_years",
+                "cards.pending_proposals": "all_years", "cards.pending_guidance": "all_years",
             },
             "announcements": ann_items, "unread": unread,
         }
         return ResponseUtil.success(data)
 
     # STUDENT
+    from app.shared import sysconfig
+    from app.shared.cycle import get_active_cycle
     from app.shared.progress import ProgressService
     from app.shared.workflow import GraduationWorkflowService
 
     process = GraduationWorkflowService.get_process(db, user.profile_id)
+    cycle = get_active_cycle(db, user.profile_id)
+    tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id)).scalar_one_or_none() if cycle else None
+    tb_status = tb.status if tb else "NOT_CREATED"
+    tb_cn = {"NOT_CREATED": "待导师下发", "DRAFT": "导师起草中", "ISSUED": "待签收", "ACKNOWLEDGED": "已签收"}.get(tb_status, tb_status)
+    guidance_confirmed = db.execute(select(func.count(GuidanceRecord.id)).where(
+        GuidanceRecord.cycle_id == cycle.id, GuidanceRecord.status == "CONFIRMED",
+    )).scalar_one() if cycle else 0
+    guidance_min = int(sysconfig.get_all(db).get("min_guidance_records") or 0)
+    mat = db.execute(select(GraduationMaterial).where(
+        GraduationMaterial.cycle_id == cycle.id
+    )).scalar_one_or_none() if cycle else None
+    max_plag = float(sysconfig.get_all(db).get("max_plagiarism_rate") or 30)
+    plag_rate = float(mat.plagiarism_rate) if (mat and mat.plagiarism_rate is not None) else None
+    plag_passed = (plag_rate <= max_plag) if plag_rate is not None else None
+
     todos = []
+    todo_items = []
     if process is None:
         todos.append("请前往题目中心选择毕业设计题目")
+        todo_items.append({"text": "请前往题目中心选择毕业设计题目（支持自拟申报）", "path": "/student/topics", "level": "info"})
     else:
+        if tb_status == "ISSUED":
+            msg = "导师已下发毕业设计任务书，请尽快查阅并签收"
+            todos.append(msg)
+            todo_items.append({"text": msg, "path": "/student/task-book", "level": "warn"})
         stage_map = {
-            "OPENING": "请填写并提交开题报告",
-            "MIDTERM": "请填写并提交中期报告",
-            "FINAL": "请填写并提交终期答辩材料",
-            "MATERIAL": "请上传毕业论文等毕业材料",
+            "OPENING": ("请填写并提交开题报告", "/student/opening"),
+            "MIDTERM": ("请填写并提交中期报告", "/student/midterm"),
+            "FINAL": ("请填写并提交终期答辩材料", "/student/final"),
+            "MATERIAL": ("请上传毕业论文等毕业材料", "/student/material"),
         }
         if process.current_stage in stage_map:
-            todos.append(stage_map[process.current_stage])
+            text, path = stage_map[process.current_stage]
+            todos.append(text)
+            todo_items.append({"text": text, "path": path, "level": "info"})
+        if guidance_min > 0 and guidance_confirmed < guidance_min:
+            msg = f"过程指导周报已确认 {guidance_confirmed}/{guidance_min} 次，请按时打卡记录"
+            todos.append(msg)
+            todo_items.append({"text": msg, "path": "/student/guidance", "level": "warn"})
+        if plag_rate is not None and plag_passed is False:
+            msg = f"毕业材料查重率 {plag_rate:.1f}% 超过上限 {max_plag:.0f}%，请修改降重后更新"
+            todos.append(msg)
+            todo_items.append({"text": msg, "path": "/student/material", "level": "warn"})
         if process.risk_level != "NORMAL":
-            todos.append(f"风险提示: {process.risk_reason or '进度存在风险, 请尽快推进'}")
+            msg = f"风险提示: {process.risk_reason or '进度存在风险, 请尽快推进'}"
+            todos.append(msg)
+            todo_items.append({"text": msg, "path": "/student/progress", "level": "warn"})
     data = {
         "role": "STUDENT",
         "cards": {
@@ -496,9 +633,15 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
             "current_stage": process.current_stage if process else "SELECTION",
             "current_stage_cn": STAGE_CN.get(process.current_stage, "选题") if process else "选题",
             "risk_level": process.risk_level if process else "NORMAL",
+            "task_book_status": tb_status,
+            "task_book_status_cn": tb_cn,
+            "guidance_confirmed": guidance_confirmed,
+            "guidance_min_required": guidance_min,
+            "plagiarism_rate": plag_rate,
+            "plagiarism_passed": plag_passed,
         },
         "deadline_info": ProgressService.stage_deadline_info(db, process.current_stage if process else "SELECTION"),
-        "todos": todos, "announcements": ann_items, "unread": unread,
+        "todos": todos, "todo_items": todo_items, "announcements": ann_items, "unread": unread,
     }
     return ResponseUtil.success(data)
 

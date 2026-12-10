@@ -12,7 +12,7 @@ const router = useRouter()
 
 /* ================= 实时业务数据 ================= */
 interface NamedValue { name: string; value: number }
-interface Todo { text: string; cat: string; date: string; kind: string; dot: string }
+interface Todo { text: string; cat: string; date: string; kind: string; path?: string; dot: string }
 interface Submission { name: string; content: string; time: string; status: string }
 const cards = reactive({ student_count: 0, teacher_count: 0, topic_count: 0,
   selected_count: 0, completed_count: 0, pending_count: 0 })
@@ -38,7 +38,7 @@ const pendingCounts = ref<{ label: string; count: number }[]>([])
 const palette = ['#a1a1aa', '#1b5e4a', '#4a6b82', '#c08a34', '#9e474e', '#71717a']
 const dotColors: Record<string, string> = {
   选题审核: '#c08a34', 开题审核: '#4a6b82', 中期审核: '#1b5e4a',
-  终期审核: '#71717a', 毕业材料: '#9e474e',
+  终期审核: '#71717a', 毕业材料: '#9e474e', 题目审核: '#1b5e4a', 归档审核: '#3b5e73',
 }
 function pct(value: number, total: number) { return total ? Math.round(value / total * 100) : 0 }
 /**
@@ -283,7 +283,13 @@ onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadA
               {{ chip.label }}({{ chip.count }})
             </span>
           </div>
-          <div v-for="(t, i) in filteredTodos" :key="i" class="todo-item">
+          <div
+            v-for="(t, i) in filteredTodos"
+            :key="i"
+            class="todo-item"
+            style="cursor: pointer"
+            @click="t.path && router.push(t.path)"
+          >
             <div class="todo-main">
               <span class="todo-dot" :style="{ background: t.dot }" />
               <span class="todo-text">{{ t.text }}</span>
