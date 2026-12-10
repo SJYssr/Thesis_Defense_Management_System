@@ -5,6 +5,7 @@ from sqlalchemy import (
     BigInteger,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -216,6 +217,9 @@ class GraduationMaterial(Base, TimestampMixin):
     teacher_id: Mapped[int] = mapped_column(BigInteger, index=True)
     status: Mapped[str] = mapped_column(String(24), default="NOT_SUBMITTED", index=True)
     review_comment: Mapped[str | None] = mapped_column(String(500))
+    plagiarism_rate: Mapped[float | None] = mapped_column(Float, comment="查重率(%)")
+    plagiarism_source: Mapped[str | None] = mapped_column(String(64), comment="查重检测平台")
+    plagiarism_report_file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), comment="查重报告附件")
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
 

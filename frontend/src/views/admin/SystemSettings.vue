@@ -49,10 +49,12 @@ const form = reactive({
   /** 流程规范开关(柔性引导/硬门槛) */
   require_task_book_ack: false,
   min_guidance_records: 0,
+  max_plagiarism_rate: 30,
+  enforce_plagiarism_gate: false,
 })
 
-const INT_KEYS = ['ai_rate_limit_per_minute', 'max_upload_size_mb', 'max_upload_daily_mb', 'min_guidance_records']
-const BOOL_KEYS = ['require_task_book_ack']
+const INT_KEYS = ['ai_rate_limit_per_minute', 'max_upload_size_mb', 'max_upload_daily_mb', 'min_guidance_records', 'max_plagiarism_rate']
+const BOOL_KEYS = ['require_task_book_ack', 'enforce_plagiarism_gate']
 
 /** 后端 PUT /admin/system-configs 的 items 上限(pydantic max_length=20), 超出要分批 */
 const MAX_ITEMS_PER_PUT = 20
@@ -665,6 +667,15 @@ onMounted(async () => {
             <el-input-number v-model="form.min_guidance_records" :min="0" :max="30" />
             <span class="unit">次（0 表示不限制）</span>
             <div class="field-hint">设为大于 0 时，学生提交终期答辩材料前需至少完成对应次数的导师已确认指导记录</div>
+          </el-form-item>
+          <el-form-item label="查重率校验门槛">
+            <el-switch v-model="form.enforce_plagiarism_gate" active-text="开启硬门槛" inactive-text="仅登记提示" />
+            <div class="field-hint">开启后，学生提交毕业材料前必须登记查重率且不得超过下方上限</div>
+          </el-form-item>
+          <el-form-item label="最高查重率上限">
+            <el-input-number v-model="form.max_plagiarism_rate" :min="0" :max="100" />
+            <span class="unit">%</span>
+            <div class="field-hint">毕业论文查重率达标判定标准（默认 30%）</div>
           </el-form-item>
         </el-form>
       </section>

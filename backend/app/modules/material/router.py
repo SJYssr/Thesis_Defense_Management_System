@@ -28,6 +28,7 @@ from app.models.enums import AIDocumentType, BusinessType, MaterialType, Process
 from app.models.system import ReviewRecord, SysFile
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import state_machine as sm
+from app.shared import sysconfig
 from app.shared.events import push_notification
 from app.shared.progress import ProgressService
 from app.shared.query import paginate, time_range_conditions
@@ -184,9 +185,23 @@ def _material_items(db: Session, materials: list[GraduationMaterial]) -> list[di
             "original_name": f.original_name, "size": f.size, "extension": f.extension,
             "url": f"/api/v1/files/{f.id}/download",
         })
+    max_plag = sysconfig.get_int(db, "max_plagiarism_rate", 30)
+    enforce_plag = sysconfig.get_bool(db, "enforce_plagiarism_gate", False)
+    plag_file_ids = [m.plagiarism_report_file_id for m in materials if getattr(m, "plagiarism_report_file_id", None)]
+    plag_files = {
+        f.id: f.original_name
+        for f in db.execute(select(SysFile).where(SysFile.id.in_(plag_file_ids))).scalars().all()
+    } if plag_file_ids else {}
     return [{
         **items[m.id], "cycle_id": m.cycle_id, "student_id": m.student_id, "teacher_id": m.teacher_id, "status": m.status,
         "status_cn": STATUS_CN.get(m.status, m.status), "review_comment": m.review_comment,
+        "plagiarism_rate": m.plagiarism_rate,
+        "plagiarism_source": m.plagiarism_source,
+        "plagiarism_report_file_id": m.plagiarism_report_file_id,
+        "plagiarism_report_name": plag_files.get(m.plagiarism_report_file_id) if m.plagiarism_report_file_id else None,
+        "max_plagiarism_rate": max_plag,
+        "enforce_plagiarism_gate": enforce_plag,
+        "plagiarism_passed": (None if m.plagiarism_rate is None else m.plagiarism_rate <= max_plag),
         "submitted_at": m.submitted_at.isoformat() if m.submitted_at else None,
         "reviewed_at": m.reviewed_at.isoformat() if m.reviewed_at else None,
         "can_edit": m.status in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"),
@@ -326,6 +341,67 @@ def delete_material_file(mf_id: int, user: CurrentUser = Depends(require_student
     return ResponseUtil.success(_material_item(db, m))
 
 
+class PlagiarismUpdateRequest(BaseModel):
+    plagiarism_rate: float = Field(ge=0, le=100, description="查重率(%)")
+    plagiarism_source: str | None = Field(default="中国知网", max_length=64)
+
+
+@router.put("/plagiarism")
+def update_plagiarism(
+    body: PlagiarismUpdateRequest,
+    user: CurrentUser = Depends(require_student),
+    db: Session = Depends(get_db),
+    expected_cycle_id: Annotated[int | None, Query(ge=1)] = None,
+):
+    """学生登记或更新论文查重率与查重检测平台."""
+    GraduationWorkflowService.require_can_submit_material(db, user.profile_id)
+    m = _get_or_create(db, user.profile_id, expected_cycle_id)
+    if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
+        raise BusinessException("当前状态不允许修改查重信息")
+    if m.status == "NOT_SUBMITTED":
+        sm.transition(db, sm.MATERIAL, m, "save", user)
+    m.plagiarism_rate = round(float(body.plagiarism_rate), 2)
+    m.plagiarism_source = (body.plagiarism_source or "").strip() or "其他平台"
+    db.commit()
+    return ResponseUtil.success(_material_item(db, m), message="查重信息已保存")
+
+
+@router.post("/plagiarism-report")
+def upload_plagiarism_report(
+    file: UploadFile,
+    user: CurrentUser = Depends(require_student),
+    db: Session = Depends(get_db),
+    expected_cycle_id: Annotated[int | None, Query(ge=1)] = None,
+):
+    """学生上传查重报告附件(统一经 upload_policy 与 storage 校验落盘)."""
+    GraduationWorkflowService.require_can_submit_material(db, user.profile_id)
+    m = _get_or_create(db, user.profile_id, expected_cycle_id)
+    if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
+        raise BusinessException("当前状态不允许上传查重报告")
+    content, original_name, mime, size, sha256 = read_upload(file, max_upload_size_mb(db))
+    ensure_daily_quota(db, user.id, size)
+    if m.status == "NOT_SUBMITTED":
+        sm.transition(db, sm.MATERIAL, m, "save", user)
+    stored_name, storage_path = storage.save(content, original_name)
+    try:
+        f = SysFile(
+            original_name=original_name, stored_name=stored_name,
+            extension=original_name.rsplit(".", 1)[-1].lower() if "." in original_name else None,
+            mime_type=mime, size=size, storage_type="LOCAL", storage_path=storage_path,
+            sha256=sha256, uploader_id=user.id,
+            business_type="MATERIAL", business_id=m.id, created_at=dt.now(),
+        )
+        db.add(f)
+        db.flush()
+        m.plagiarism_report_file_id = f.id
+        db.commit()
+    except Exception:
+        db.rollback()
+        storage.abs_path(storage_path).unlink(missing_ok=True)
+        raise
+    return ResponseUtil.success(_material_item(db, m), message="查重报告已上传")
+
+
 @router.post("/submit")
 def submit_material(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
                     expected_cycle_id: Annotated[int | None, Query(ge=1)] = None):
@@ -342,6 +418,12 @@ def submit_material(user: CurrentUser = Depends(require_student), db: Session = 
     ).scalar()
     if not has_thesis:
         raise BusinessException("请至少上传一份毕业论文(THESIS)后再提交")
+    if sysconfig.get_bool(db, "enforce_plagiarism_gate", False):
+        max_rate = sysconfig.get_int(db, "max_plagiarism_rate", 30)
+        if m.plagiarism_rate is None:
+            raise BusinessException("教务已开启查重校验门槛，请先登记论文查重率后再提交")
+        if m.plagiarism_rate > max_rate:
+            raise BusinessException(f"当前查重率 {m.plagiarism_rate}% 超过学校允许上限 {max_rate}%，请修改降重后再提交")
 
     sm.transition(db, sm.MATERIAL, m, "submit", user)
     from app.models.user import TeacherProfile

@@ -3,12 +3,28 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { stageApi } from '@/api/business'
+import { aiApi } from '@/api/common'
+import { aiEnabled } from '@/stores/app'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
 import { materialWriteScope } from '@/utils/materialWrites'
 
 const diffVisible = ref(false)
+const precheckVisible = ref(false)
+const prechecking = ref(false)
+const precheckResult = ref<any>(null)
+
+async function runPrecheck() {
+  precheckVisible.value = true
+  prechecking.value = true
+  precheckResult.value = null
+  try {
+    const res = await aiApi.precheck({ stage, content: { ...form } })
+    precheckResult.value = res.data
+  } catch { /* 已提示 */ }
+  finally { prechecking.value = false }
+}
 
 // 每个路由实例只处理一个阶段；提交的第二步可能在用户切页后才执行。
 const router = useRouter()
@@ -234,6 +250,7 @@ onBeforeUnmount(() => { mounted = false })
         </el-form>
         <div v-if="canEdit" class="form-actions">
           <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
+          <el-button v-if="aiEnabled" plain type="primary" :loading="prechecking" :disabled="!!operation" @click="runPrecheck">AI 提交前规范预审</el-button>
           <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交审核</el-button>
           <el-button v-if="(view?.current_version || 0) >= 2" plain @click="diffVisible = true">历史版本对比</el-button>
         </div>
@@ -244,6 +261,42 @@ onBeforeUnmount(() => { mounted = false })
     </section>
     <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState" :history="view?.review_history" @retry-versions="loadVersions" />
     <VersionDiffViewer v-model="diffVisible" :stage="stage" role="student" />
+    <el-drawer v-model="precheckVisible" title="AI 提交前规范预审报告" size="540px" append-to-body>
+      <div v-loading="prechecking" style="min-height: 200px">
+        <template v-if="precheckResult">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:#fafaf8;border:1px solid #e6e6e1;border-radius:9px;margin-bottom:14px">
+            <div>
+              <div style="font-size:12px;color:#71717a">规范度参考评分</div>
+              <strong style="font-size:28px;color:#1b5e4a;font-variant-numeric:tabular-nums">{{ precheckResult.score }}</strong>
+              <span style="font-size:12px;color:#71717a"> / 100</span>
+            </div>
+            <el-tag :type="precheckResult.score >= 80 ? 'success' : precheckResult.score >= 60 ? 'warning' : 'danger'">
+              {{ precheckResult.level }}
+            </el-tag>
+          </div>
+          <el-alert v-if="precheckResult.note" :type="precheckResult.degraded ? 'warning' : 'info'" :title="precheckResult.note" :closable="false" show-icon style="margin-bottom:14px" />
+          <p style="font-size:13.5px;color:#27272a;line-height:1.7;margin:0 0 14px">{{ precheckResult.summary }}</p>
+          <div v-if="precheckResult.missing_sections?.length" style="margin-bottom:14px">
+            <h4 style="margin:0 0 6px;font-size:13.5px;color:#9f2831">缺失或薄弱栏目</h4>
+            <ul style="margin:0;padding-left:18px;font-size:13px;color:#3f3f46;line-height:1.7">
+              <li v-for="(item, idx) in precheckResult.missing_sections" :key="idx">{{ item }}</li>
+            </ul>
+          </div>
+          <div v-if="precheckResult.format_issues?.length" style="margin-bottom:14px">
+            <h4 style="margin:0 0 6px;font-size:13.5px;color:#925b0a">学术规范与表述建议</h4>
+            <ul style="margin:0;padding-left:18px;font-size:13px;color:#3f3f46;line-height:1.7">
+              <li v-for="(item, idx) in precheckResult.format_issues" :key="idx">{{ item }}</li>
+            </ul>
+          </div>
+          <div v-if="precheckResult.actionable_tips?.length">
+            <h4 style="margin:0 0 6px;font-size:13.5px;color:#1b5e4a">优先修改清单</h4>
+            <ul style="margin:0;padding-left:18px;font-size:13px;color:#3f3f46;line-height:1.7">
+              <li v-for="(item, idx) in precheckResult.actionable_tips" :key="idx">{{ item }}</li>
+            </ul>
+          </div>
+        </template>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
