@@ -50,6 +50,36 @@ const configFailed = ref(false)
 const indexing = ref<number | 'all' | null>(null)
 const deletingId = ref<number | null>(null)
 const busy = computed(() => indexing.value !== null || deletingId.value !== null)
+const chunkDrawerVisible = ref(false)
+const chunkLoading = ref(false)
+const chunkDoc = ref<AiDocument | null>(null)
+const chunkItems = ref<any[]>([])
+const chunkTotal = ref(0)
+const chunkPage = ref(1)
+const chunkKeyword = ref('')
+
+async function loadChunks() {
+  if (!chunkDoc.value) return
+  chunkLoading.value = true
+  try {
+    const res: any = await aiApi.documentChunks(chunkDoc.value.id, {
+      page: chunkPage.value,
+      size: 15,
+      keyword: chunkKeyword.value.trim() || undefined,
+    })
+    chunkItems.value = res.data?.items || []
+    chunkTotal.value = res.data?.total || 0
+  } catch { /* 已提示 */ }
+  finally { chunkLoading.value = false }
+}
+
+function openChunks(row: AiDocument) {
+  chunkDoc.value = row
+  chunkPage.value = 1
+  chunkKeyword.value = ''
+  chunkDrawerVisible.value = true
+  void loadChunks()
+}
 let timer: ReturnType<typeof setTimeout> | undefined
 let documentRequest: AbortController | undefined
 let disposed = false
@@ -169,9 +199,10 @@ onBeforeUnmount(() => {
       </el-table-column>
       <el-table-column prop="chunk_count" label="片段数" width="85" />
       <el-table-column label="索引状态" width="110"><template #default="{ row }"><StatusTag :status="row.index_retry_at ? 'RETRY_WAIT' : row.index_status" /></template></el-table-column>
-      <el-table-column label="最近更新" width="165"><template #default="{ row }">{{ (row.indexed_at || row.created_at || '—').replace('T', ' ').slice(0, 16) }}</template></el-table-column>
-      <el-table-column label="操作" width="150">
+      <el-table-column label="最近更新" width="170"><template #default="{ row }">{{ (row.indexed_at || row.created_at || '—').replace('T', ' ').slice(0, 19) }}</template></el-table-column>
+      <el-table-column label="操作" width="210">
         <template #default="{ row }">
+          <el-button link type="primary" :disabled="!row.chunk_count" @click="openChunks(row)">查看切片</el-button>
           <el-button link type="primary" :loading="indexing === row.id" :disabled="busy" @click="index(row.id)">重建索引</el-button>
           <el-button
             link
@@ -211,6 +242,34 @@ onBeforeUnmount(() => {
       <el-button type="primary" @click="$router.push('/student/ai-defense')">开始模拟答辩</el-button>
     </div>
   </section>
+
+  <el-drawer v-model="chunkDrawerVisible" :title="`文档检索切片 · ${chunkDoc?.document_name || ''}`" size="min(680px, 94vw)" append-to-body>
+    <div style="display:flex;gap:8px;margin-bottom:14px">
+      <el-input v-model="chunkKeyword" clearable placeholder="搜索章节标题或切片正文关键词…" @keyup.enter="chunkPage = 1; loadChunks()" @clear="chunkPage = 1; loadChunks()" />
+      <el-button type="primary" @click="chunkPage = 1; loadChunks()">筛选</el-button>
+    </div>
+    <div v-loading="chunkLoading" style="display:flex;flex-direction:column;gap:10px">
+      <el-empty v-if="!chunkLoading && !chunkItems.length" description="暂无匹配的知识切片" :image-size="56" />
+      <article v-for="c in chunkItems" :key="c.id" style="padding:12px 14px;border:1px solid #e6e6e1;border-radius:8px;background:#fafaf8">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:12px">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <el-tag size="small" effect="plain">#{{ c.chunk_index + 1 }}</el-tag>
+            <strong style="color:#18181b">{{ c.section_title || '未分节正文' }}</strong>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span style="color:#71717a">约 {{ c.token_count }} tokens</span>
+            <el-tag size="small" :type="c.vector_indexed ? 'success' : 'warning'" effect="light">
+              {{ c.vector_indexed ? '已入向量索引' : '待补建向量' }}
+            </el-tag>
+          </div>
+        </div>
+        <div style="font-size:13px;line-height:1.68;color:#3f3f46;white-space:pre-wrap;word-break:break-word">{{ c.content }}</div>
+      </article>
+    </div>
+    <div v-if="chunkTotal > 15" style="margin-top:14px;display:flex;justify-content:flex-end">
+      <el-pagination v-model:current-page="chunkPage" :page-size="15" :total="chunkTotal" layout="prev, pager, next, total" @current-change="loadChunks" />
+    </div>
+  </el-drawer>
 </template>
 <style scoped>
 .practice-uploads { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0 18px; }
