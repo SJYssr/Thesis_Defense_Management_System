@@ -26,8 +26,8 @@ const home = usePageSection(async () => (await dashboardApi.home()).data)
 const activity = usePageSection(async () => (await dashboardApi.teacherActivity()).data)
 const statCards = computed(() => [
   { key: 'topics', label: '我的题目', value: home.data?.cards.topic_count, icon: 'doc', tileBg: '#edf5f1', iconColor: '#1b5e4a', sub: '已发布', detail: activity.data?.published_topics ?? '—' },
-  { key: 'students', label: '指导学生', value: home.data?.cards.student_count, icon: 'users', tileBg: '#f3f3ef', iconColor: '#3f3f46', sub: '进行中', detail: activity.data?.task_counts.doing ?? '—' },
-  { key: 'pending', label: '待审核任务', value: activity.data?.task_counts.pending, icon: 'clipboard', tileBg: '#fdf6e7', iconColor: '#925b0a', sub: '选题、材料待审核' },
+  { key: 'students', label: '指导学生', value: home.data?.cards.student_count, icon: 'users', tileBg: '#f3f3ef', iconColor: '#3f3f46', sub: '待签任务书', detail: home.data?.cards.pending_task_books ?? activity.data?.pending_breakdown?.task_books ?? '—' },
+  { key: 'pending', label: '待审核任务', value: activity.data?.task_counts.pending, icon: 'clipboard', tileBg: '#fdf6e7', iconColor: '#925b0a', sub: '选题、自拟、周报与材料' },
   { key: 'done', label: '已完成审核', value: activity.data?.task_counts.done, icon: 'check', tileBg: '#eef2f4', iconColor: '#3b5e73', sub: '本人审核记录' },
   { key: 'notice', label: '近期公告', value: home.data?.announcements.length, icon: 'bell', tileBg: '#fceef0', iconColor: '#9f2831', sub: '未读通知', detail: home.data?.unread ?? '—' },
 ])
@@ -132,7 +132,18 @@ watch(() => activity.status, status => {
       </div>
       <div class="head-actions">
         <el-button type="primary" @click="router.push('/teacher/ai-assistant')">智能指导助手</el-button>
-        <el-button @click="router.push('/teacher/ai-progress')">进度分析</el-button>
+        <el-button @click="router.push('/teacher/task-books')">
+          任务书下发
+          <el-tag v-if="(home.data?.cards.pending_task_books || 0) > 0" size="small" type="warning" effect="light" style="margin-left: 6px">
+            {{ home.data?.cards.pending_task_books }}
+          </el-tag>
+        </el-button>
+        <el-button @click="router.push('/teacher/guidance')">
+          指导周报
+          <el-tag v-if="(home.data?.cards.pending_guidance || 0) > 0" size="small" type="danger" effect="light" style="margin-left: 6px">
+            {{ home.data?.cards.pending_guidance }}
+          </el-tag>
+        </el-button>
         <el-button @click="router.push('/teacher/review-workbench')">评阅与答辩</el-button>
       </div>
     </header>

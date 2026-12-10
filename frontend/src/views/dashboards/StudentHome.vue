@@ -19,6 +19,22 @@ const deadline = computed(() => home.data?.deadline_info?.deadline || progress.d
 const percent = computed(() => home.data?.cards?.progress_percent ?? progress.data?.progress_percent)
 const nextAction = computed(() => progress.data?.next_action || null)
 const blockers = computed<string[]>(() => progress.data?.blockers || [])
+const todoItems = computed<{ text: string; path: string; level?: string }[]>(() => {
+  const items = home.data?.todo_items
+  if (Array.isArray(items) && items.length) return items
+  return (home.data?.todos || []).map((text: string) => ({ text, path: '/student/my-tasks', level: 'info' }))
+})
+const taskBookCn = computed(() => home.data?.cards?.task_book_status_cn || '待导师下发')
+const guidanceText = computed(() => {
+  const confirmed = home.data?.cards?.guidance_confirmed ?? 0
+  const minReq = home.data?.cards?.guidance_min_required ?? 0
+  return minReq > 0 ? `${confirmed} / ${minReq} 次` : `已确认 ${confirmed} 次`
+})
+const plagiarismText = computed(() => {
+  const rate = home.data?.cards?.plagiarism_rate
+  if (rate == null) return '未登记'
+  return `${Number(rate).toFixed(1)}%${home.data?.cards?.plagiarism_passed === false ? '（超标）' : '（达标）'}`
+})
 </script>
 
 <template>
@@ -72,6 +88,18 @@ const blockers = computed<string[]>(() => progress.data?.blockers || [])
             <span>总体完成度</span>
             <strong>{{ percent != null ? `${percent}%` : '—' }}</strong>
           </div>
+          <div class="meta-cell clickable" @click="router.push('/student/task-book')">
+            <span>任务书状态</span>
+            <strong>{{ taskBookCn }}</strong>
+          </div>
+          <div class="meta-cell clickable" @click="router.push('/student/guidance')">
+            <span>过程指导周报</span>
+            <strong>{{ guidanceText }}</strong>
+          </div>
+          <div class="meta-cell clickable" @click="router.push('/student/material')">
+            <span>查重状态</span>
+            <strong>{{ plagiarismText }}</strong>
+          </div>
         </div>
 
         <div v-if="nextAction" class="next-strip" :class="`u-${nextAction.urgency}`">
@@ -109,10 +137,16 @@ const blockers = computed<string[]>(() => progress.data?.blockers || [])
         <div v-else-if="home.status === 'error'" class="load-error" role="status">
           待办读取失败。<el-button link type="primary" @click="home.load">重试</el-button>
         </div>
-        <div v-else-if="home.data?.todos?.length" class="todo-list">
-          <div v-for="(t, i) in home.data.todos" :key="i" class="home-todo">
-            <span class="todo-dot" />
-            <span>{{ t }}</span>
+        <div v-else-if="todoItems.length" class="todo-list">
+          <div
+            v-for="(t, i) in todoItems"
+            :key="i"
+            class="home-todo clickable"
+            @click="router.push(t.path)"
+          >
+            <span class="todo-dot" :class="{ warn: t.level === 'warn' }" />
+            <span style="flex: 1">{{ t.text }}</span>
+            <span class="tool-go">前往 →</span>
           </div>
         </div>
         <el-empty v-else description="当前暂无待办事项" :image-size="52" />
@@ -259,11 +293,35 @@ const blockers = computed<string[]>(() => progress.data?.blockers || [])
 
 .meta-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
   border-top: 1px solid #ededeb;
   border-bottom: 1px solid #ededeb;
   padding: 14px 0;
-  gap: 16px;
+  gap: 14px;
+}
+
+.meta-cell.clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  transition: background-color 0.15s ease;
+}
+
+.meta-cell.clickable:hover {
+  background: #f5f5f1;
+}
+
+.home-todo.clickable {
+  cursor: pointer;
+}
+
+.home-todo.clickable:hover {
+  background: #f5f5f1;
+}
+
+.todo-dot.warn {
+  background: #c08a34;
 }
 
 .meta-cell span {
