@@ -62,6 +62,20 @@ def ensure_file_access(db: Session, user, file: SysFile) -> None:
             if user.role == "TEACHER" and user.profile_id == material.teacher_id:
                 return  # 指导教师
 
+    from app.models.business import GraduationMaterial as _GM
+
+    plag_mat = db.execute(
+        select(_GM).where(_GM.plagiarism_report_file_id == file.id)
+    ).scalars().first()
+    if plag_mat is not None:
+        owner_student_id = owner_student_id or plag_mat.student_id
+        if plag_mat.cycle_id is not None:
+            owner_cycle_ids.add(plag_mat.cycle_id)
+        if user.role == "STUDENT" and user.profile_id == plag_mat.student_id:
+            return
+        if user.role == "TEACHER" and user.profile_id == plag_mat.teacher_id:
+            return
+
     doc = db.execute(
         select(AIDocument).where(AIDocument.file_id == file.id)
     ).scalars().first()

@@ -21,6 +21,7 @@ AI_SCENE_LABELS = {
     "DEFENSE_REPORT": "练习报告",
     "FOLLOW_UP": "动态追问",
     "PROGRESS_ANALYSIS": "进度分析",
+    "STAGE_PRECHECK": "提交前规范预审",
     "PPT_OUTLINE": "PPT大纲",
     "QA": "知识问答",
     "QUERY_REWRITE": "问题改写",

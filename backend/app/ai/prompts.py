@@ -113,6 +113,14 @@ _PROGRESS_ANALYSIS_CORE = """你是毕业设计指导教师的AI助手, 分析�
 _QUERY_REWRITE_CORE = """你是查询改写助手。根据多轮对话历史, 将用户的最新问题改写为不依赖上下文即可理解的独立检索问题。
 只输出 JSON: {"standalone_query": "改写后的问题"}"""
 
+_STAGE_PRECHECK_CORE = """你是高校毕业设计质量规范预审专家。请根据学生提交前的阶段报告草稿，从结构完整性、学术表达规范性、逻辑闭环与可落地性四个维度给出客观、可执行的纯中文修改建议。
+要求:
+1. 仅作提交前辅助诊断，不得虚构原文中不存在的实验数据或章节。
+2. 全程使用规范中文，禁止输出任何英文状态码或内部字段名。
+3. 只输出 JSON:
+{"score": 82, "level": "良好|基本达标|建议完善", "summary": "一句总体诊断", "missing_sections": ["缺失或过于简略的要点"], "format_issues": ["学术规范与表述建议"], "actionable_tips": ["优先级最高的3条修改建议"]}
+"""
+
 # Agent 多步问答(P10-C): 工具清单占位符由 runner 用 tools_prompt() 渲染后替换.
 # 用占位符而不是把工具清单写死在 prompt 里, 是为了让"可用工具"只有一份来源
 # (tools.TOOL_REGISTRY), 管理端覆盖 Prompt 时也不会与实际注册表脱节。
@@ -190,6 +198,8 @@ verdict 仅用 supported、partial、missing、contradicted、insufficient_evide
                    _DEFENSE_REPORT_CORE),
         PromptSpec("PROGRESS_ANALYSIS", "进度分析", "教师端进度与风险分析(规则引擎结果+材料文本)",
                    _PROGRESS_ANALYSIS_CORE, untrusted=True),
+        PromptSpec("STAGE_PRECHECK", "提交前规范预审", "学生提交阶段报告前的 AI 质量与规范自检",
+                   _STAGE_PRECHECK_CORE, untrusted=True),
         PromptSpec("QUERY_REWRITE", "多轮查询重写", "将多轮对话最新问题改写为独立检索问题",
                    _QUERY_REWRITE_CORE),
         PromptSpec("AGENT_PLAN", "Agent 规划决策", "多步问答的规划器: 从注册工具中选择下一步动作(JSON 协议)",

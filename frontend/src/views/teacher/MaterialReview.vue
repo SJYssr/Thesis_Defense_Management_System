@@ -126,6 +126,22 @@
               <div class="info-row"><span class="k">题目名称</span><span class="v">{{ current.topic_title || '—' }}</span></div>
               <div class="info-row"><span class="k">提交时间</span><span class="v">{{ fmt(current.submitted_at) }}</span></div>
               <div class="info-row"><span class="k">审核状态</span><span class="status-tag" :class="current.statusClass">{{ current.statusCn }}</span></div>
+              <div class="info-row">
+                <span class="k">查重结果</span>
+                <span class="v" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <template v-if="current.plagiarism_rate != null">
+                    <el-tag size="small" :type="current.plagiarism_passed ? 'success' : 'danger'">
+                      {{ current.plagiarism_rate }}%（{{ current.plagiarism_source || '未注明平台' }}）
+                    </el-tag>
+                    <FileDownload
+                      v-if="current.plagiarism_report_file_id"
+                      :file-id="current.plagiarism_report_file_id"
+                      :filename="current.plagiarism_report_name || '查重报告.pdf'"
+                    >查重报告</FileDownload>
+                  </template>
+                  <span v-else style="color:#8a97ad">学生暂未登记</span>
+                </span>
+              </div>
             </div>
 
             <div class="sec-title"><i class="sec-icon cyan" />提交材料</div>

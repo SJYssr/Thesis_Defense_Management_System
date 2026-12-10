@@ -27,6 +27,8 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     # P0/P1 柔性流程规范开关(默认关闭, 教务按需启用)
     "require_task_book_ack": ("false", "开题提交前是否强制要求任务书已签收", "bool"),
     "min_guidance_records": ("0", "终期提交前最低已确认指导记录次数(0表示不限制)", "nonneg_int"),
+    "max_plagiarism_rate": ("30", "允许的最高查重率上限(%)", "nonneg_int"),
+    "enforce_plagiarism_gate": ("false", "提交毕业材料前是否强制校验查重率达标", "bool"),
     # P11: AI 配置只有两个自由度 —— 选哪个供应商(ai_provider 表) + 用哪个模型名。
     # Base URL 与 API Key 属于供应商行, 不再按能力各填一遍, 运行期也不读任何 AI 环境变量。
     "ai_chat_provider_id": ("", "会话模型来源供应商 id(ai_provider.id)", "str"),

@@ -19,6 +19,10 @@ const uploading = ref<string | null>(null)
 const deletingId = ref<number | null>(null)
 const submitting = ref(false)
 const withdrawing = ref(false)
+const savingPlagiarism = ref(false)
+const uploadingPlagReport = ref(false)
+const plagRate = ref<number | undefined>(undefined)
+const plagSource = ref('中国知网')
 
 const policy = ref<UploadPolicy | null>(null)
 const policyFailed = ref(false)
@@ -92,9 +96,46 @@ async function load() {
   try {
     const res = await materialApi.mine()
     view.value = res.data
+    plagRate.value = res.data?.plagiarism_rate ?? undefined
+    plagSource.value = res.data?.plagiarism_source || '中国知网'
   } catch {
     readFailed.value = true
   }
+}
+
+async function savePlagiarismInfo() {
+  if (plagRate.value == null || plagRate.value < 0 || plagRate.value > 100) {
+    ElMessage.warning('请输入 0 ~ 100 之间的有效查重率')
+    return
+  }
+  savingPlagiarism.value = true
+  try {
+    const res = await materialApi.savePlagiarism(
+      { plagiarism_rate: plagRate.value, plagiarism_source: plagSource.value },
+      view.value?.cycle_id,
+    )
+    if (mounted) {
+      view.value = { ...view.value, ...res.data }
+      ElMessage.success('查重信息已保存')
+    }
+  } catch { /* 已提示 */ }
+  finally { savingPlagiarism.value = false }
+}
+
+async function handlePlagReportUpload(file: File) {
+  if (!canEdit.value || !policy.value || busy.value) return false
+  const blocked = precheck(file)
+  if (blocked) { ElMessage.error(blocked); return false }
+  uploadingPlagReport.value = true
+  try {
+    const res = await materialApi.uploadPlagiarismReport(file, view.value?.cycle_id)
+    if (mounted) {
+      view.value = { ...view.value, ...res.data }
+      ElMessage.success('查重报告已上传')
+    }
+  } catch { /* 已提示 */ }
+  finally { uploadingPlagReport.value = false }
+  return false
 }
 
 async function handleUpload(file: File, materialType: string) {
@@ -239,6 +280,37 @@ onBeforeUnmount(() => { mounted = false })
             <el-button v-if="view?.can_edit" link type="danger" :disabled="busy" :loading="deletingId === f.id" @click="runWrite(() => removeFile(f))">删除</el-button>
           </div>
         </div>
+        <div class="plag-card">
+          <div class="plag-head">
+            <strong>论文查重信息登记</strong>
+            <el-tag v-if="view.plagiarism_rate != null" size="small" :type="view.plagiarism_passed ? 'success' : 'danger'">
+              {{ view.plagiarism_rate }}% · {{ view.plagiarism_passed ? '符合要求' : `超过上限 ${view.max_plagiarism_rate ?? 30}%` }}
+            </el-tag>
+            <el-tag v-else size="small" type="info">
+              {{ view.enforce_plagiarism_gate ? `必填（上限 ${view.max_plagiarism_rate ?? 30}%）` : `选填（参考上限 ${view.max_plagiarism_rate ?? 30}%）` }}
+            </el-tag>
+          </div>
+          <div class="plag-row">
+            <el-input-number v-model="plagRate" :min="0" :max="100" :precision="2" :step="0.5" :disabled="!canEdit" placeholder="查重率(%)" />
+            <el-select v-model="plagSource" :disabled="!canEdit" style="width: 150px">
+              <el-option label="中国知网" value="中国知网" />
+              <el-option label="维普论文检测" value="维普论文检测" />
+              <el-option label="万方检测" value="万方检测" />
+              <el-option label="PaperPass" value="PaperPass" />
+              <el-option label="其他平台" value="其他平台" />
+            </el-select>
+            <el-button v-if="canEdit" size="small" type="primary" plain :loading="savingPlagiarism" @click="savePlagiarismInfo">保存查重率</el-button>
+            <el-upload v-if="canEdit" :show-file-list="false" :accept="acceptOf({ kinds: ['DOCUMENT', 'IMAGE'] })" :disabled="!policy || busy || uploadingPlagReport" :before-upload="handlePlagReportUpload">
+              <el-button size="small" :loading="uploadingPlagReport">{{ view.plagiarism_report_file_id ? '重传查重报告' : '上传查重报告' }}</el-button>
+            </el-upload>
+          </div>
+          <div v-if="view.plagiarism_report_file_id" class="file-row" style="margin-top:6px">
+            <el-icon><Document /></el-icon>
+            <FileDownload :file-id="view.plagiarism_report_file_id" :filename="view.plagiarism_report_name || '查重报告.pdf'" class="file-name">
+              {{ view.plagiarism_report_name || '查重报告' }}
+            </FileDownload>
+          </div>
+        </div>
         <div class="form-actions">
           <el-button v-if="aiEnabled" @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button>
           <el-button v-if="canEdit" type="primary" :disabled="!canEdit || busy" :loading="submitting" @click="runWrite(submit)">提交审核</el-button>
@@ -278,4 +350,7 @@ onBeforeUnmount(() => { mounted = false })
 .file-name { color: #1b5e4a; flex: 1; justify-content: flex-start; min-width: 0; height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .file-name :deep(span) { display: block; min-width: 0; }
 .file-row small { color: #71717a; font-variant-numeric: tabular-nums; }
+.plag-card { margin: 16px 0 20px; padding: 14px 16px; background: #fafaf8; border: 1px solid #e6e6e1; border-radius: 9px; }
+.plag-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; font-size: 13.5px; color: #18181b; }
+.plag-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 </style>

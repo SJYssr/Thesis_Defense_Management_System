@@ -137,6 +137,173 @@ def rag_config(_: CurrentUser = Depends(require_student)):
     })
 
 
+class StagePrecheckRequest(BaseModel):
+    stage: str = Field(pattern="^(opening|midterm|final)$")
+    content: dict[str, str] | None = None
+
+
+_PRECHECK_STAGE_META = {
+    "opening": (
+        "开题报告",
+        [
+            ("title", "报告题目", True),
+            ("research_background", "研究背景", True),
+            ("research_significance", "研究意义", False),
+            ("research_content", "研究内容", True),
+            ("research_method", "研究方法", True),
+            ("technical_route", "技术路线", False),
+            ("schedule_plan", "进度安排", True),
+            ("references", "参考文献", False),
+        ],
+    ),
+    "midterm": (
+        "中期答辩材料",
+        [
+            ("progress_description", "总体进度说明", True),
+            ("completed_content", "已完成内容", True),
+            ("remaining_content", "剩余工作", False),
+            ("existing_problems", "存在问题", False),
+            ("next_plan", "下一步计划", True),
+        ],
+    ),
+    "final": (
+        "终期答辩材料",
+        [
+            ("summary", "工作总结", True),
+            ("innovation", "创新点", False),
+            ("technical_solution", "技术方案", True),
+            ("test_result", "测试结果", True),
+        ],
+    ),
+}
+
+
+def _local_precheck(stage: str, content: dict[str, str]) -> dict:
+    stage_cn, fields = _PRECHECK_STAGE_META[stage]
+    missing: list[str] = []
+    format_issues: list[str] = []
+    tips: list[str] = []
+    filled_required = 0
+    total_required = sum(1 for _, _, req in fields if req)
+    total_chars = 0
+
+    for key, label, req in fields:
+        val = str(content.get(key) or "").strip()
+        total_chars += len(val)
+        if req and not val:
+            missing.append(f"必填项「{label}」尚未填写")
+        elif req and len(val) < 20 and key != "title":
+            format_issues.append(f"「{label}」内容偏简略（当前仅 {len(val)} 字），建议补充具体论据或细节")
+        elif not req and not val:
+            tips.append(f"建议补充选填项「{label}」，有助于评审全面理解工作量")
+        if req and val:
+            filled_required += 1
+
+    base_score = int(round((filled_required / max(1, total_required)) * 70)) + min(25, total_chars // 40)
+    score = max(15, min(95, base_score)) if total_chars > 0 else 0
+    level = "良好" if score >= 80 else "基本达标" if score >= 60 else "建议完善"
+    if not tips:
+        tips.append("各主要栏目已填写完整，提交前建议再通读核对专业术语与逻辑衔接")
+    summary = (
+        f"{stage_cn}基础结构检测完成（共 {total_chars} 字）："
+        + ("存在未填写的必填栏目，请先补齐。" if missing else "必填栏目已覆盖，可结合下方建议进一步润色。")
+    )
+    return {
+        "stage": stage,
+        "stage_cn": stage_cn,
+        "score": score,
+        "level": level,
+        "summary": summary,
+        "missing_sections": missing,
+        "format_issues": format_issues,
+        "actionable_tips": tips[:5],
+        "degraded": True,
+        "note": "仅作提交前辅助参考，不会阻断正式提交。",
+    }
+
+
+@router.post("/precheck")
+def precheck_stage_report(
+    body: StagePrecheckRequest,
+    user: CurrentUser = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """学生提交阶段报告前的 AI 规范预审(纯辅助建议, AI 未配置时自动降级为本地完整性预检)."""
+    import time
+
+    from app.ai.llm.factory import AIServiceUnavailable, LLMFactory, extract_json
+    from app.ai.prompts import resolve_system_prompt
+    from app.models.ai import AIUsageLog
+    from app.models.business import FinalDefense, MidtermReport, OpeningReport
+    from app.shared.cycle import get_active_cycle
+
+    _check_ai_rate(user, db, bucket="precheck")
+    stage_cn, fields = _PRECHECK_STAGE_META[body.stage]
+    content = dict(body.content or {})
+    if not any(str(v or "").strip() for v in content.values()):
+        cycle = get_active_cycle(db, user.profile_id)
+        model = {"opening": OpeningReport, "midterm": MidtermReport, "final": FinalDefense}[body.stage]
+        rep = db.execute(select(model).where(model.cycle_id == cycle.id)).scalar_one_or_none() if cycle else None
+        if rep is not None:
+            content = {k: str(getattr(rep, k, "") or "") for k, _, _ in fields}
+
+    local_result = _local_precheck(body.stage, content)
+    if not any(str(v or "").strip() for v in content.values()):
+        local_result["note"] = "当前草稿内容为空，请先填写内容后再运行 AI 预审。"
+        return ResponseUtil.success(local_result)
+
+    rendered = "\n\n".join(
+        f"【{label}】\n{str(content.get(key) or '（未填写）').strip()[:1500]}"
+        for key, label, _ in fields
+    )
+    started = time.monotonic()
+    try:
+        llm = LLMFactory.get(db)
+        sys_prompt = resolve_system_prompt(db, "STAGE_PRECHECK")
+        raw = llm.complete(
+            system=sys_prompt,
+            user=f"请对以下学生的「{stage_cn}」草稿执行提交前规范预审：\n\n{rendered}",
+            temperature=0.2,
+        )
+        latency_ms = int((time.monotonic() - started) * 1000)
+        try:
+            db.add(AIUsageLog(
+                user_id=user.id, scene="STAGE_PRECHECK", model=getattr(llm, "name", getattr(llm, "model", "unknown")),
+                prompt_tokens=max(1, len(rendered) // 2), completion_tokens=max(1, len(str(raw)) // 2),
+                total_tokens=max(2, (len(rendered) + len(str(raw))) // 2),
+                latency_ms=latency_ms, status="SUCCESS",
+            ))
+            db.commit()
+        except Exception:  # noqa: BLE001 — 用量日志失败不阻断预审
+            db.rollback()
+        parsed = extract_json(str(raw or ""))
+        if isinstance(parsed, dict) and isinstance(parsed.get("summary"), str):
+            score_val = parsed.get("score")
+            score = int(score_val) if isinstance(score_val, (int, float)) else local_result["score"]
+            return ResponseUtil.success({
+                "stage": body.stage,
+                "stage_cn": stage_cn,
+                "score": max(0, min(100, score)),
+                "level": str(parsed.get("level") or local_result["level"]),
+                "summary": str(parsed.get("summary")),
+                "missing_sections": list(dict.fromkeys(local_result["missing_sections"] + [str(x) for x in (parsed.get("missing_sections") or [])]))[:8],
+                "format_issues": [str(x) for x in (parsed.get("format_issues") or local_result["format_issues"])][:8],
+                "actionable_tips": [str(x) for x in (parsed.get("actionable_tips") or local_result["actionable_tips"])][:6],
+                "degraded": False,
+                "note": "AI 预审建议仅作提交前参考，不会阻断正常提交。",
+            })
+    except AIServiceUnavailable:
+        local_result["note"] = "当前未配置会话模型，已自动降级为本地完整性与字数规范预检（不阻断提交）。"
+        return ResponseUtil.success(local_result)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("提交前 AI 规范预审降级: %s", exc)
+        local_result["note"] = "AI 模型响应异常，已自动回退为本地完整性与字数规范预检（不阻断提交）。"
+        return ResponseUtil.success(local_result)
+
+    local_result["note"] = "已基于当前草稿生成本地完整性与字数规范预检（不阻断提交）。"
+    return ResponseUtil.success(local_result)
+
+
 @router.post("/documents/{document_id}/index")
 def index_document(document_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     _check_ai_rate(user, db)

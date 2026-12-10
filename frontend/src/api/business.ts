@@ -146,6 +146,16 @@ export const materialApi = {
     })
   },
   removeFile: (id: number) => request.delete(`/student/material/files/${id}`),
+  savePlagiarism: (data: { plagiarism_rate: number; plagiarism_source?: string }, cycleId?: number) =>
+    request.put('/student/material/plagiarism', data, { params: { expected_cycle_id: cycleId } }),
+  uploadPlagiarismReport: (file: File, cycleId?: number) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request.post('/student/material/plagiarism-report', form, {
+      params: { expected_cycle_id: cycleId },
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
   submit: (cycleId?: number) => request.post('/student/material/submit', undefined, { params: { expected_cycle_id: cycleId } }),
   withdraw: () => request.post('/student/material/withdraw'),
   teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/materials', { params, signal }),

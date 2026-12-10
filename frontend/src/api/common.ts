@@ -59,6 +59,7 @@ export const aiApi = {
   retryReport: (id: number, signal: AbortSignal) =>
     request.post(`/ai/defense/sessions/${id}/report/retry`, undefined, oralRequest(signal)),
   analyseProgress: (studentId: number) => request.post(`/ai/progress/student/${studentId}/analyse`),
+  precheck: (data: { stage: string; content?: Record<string, string> }) => request.post('/ai/precheck', data),
 }
 
 /** 知识准备和练习选材都需要遍历本人的全部分页。 */
