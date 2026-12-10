@@ -649,6 +649,42 @@ def download_archive_file(archive_file_id: int, user: CurrentUser = Depends(get_
     return FileResponse(path, filename=sf.original_name)
 
 
+@router.get("/archive-files/{archive_file_id}/preview")
+def preview_archive_file(archive_file_id: int, user: CurrentUser = Depends(get_current_user),
+                         db: Session = Depends(get_db)):
+    from app.modules.file.router import build_file_preview
+
+    af = db.get(ArchiveFile, archive_file_id)
+    if af is None:
+        raise ResourceNotFoundException("归档文件不存在")
+    pkg = db.get(ArchivePackage, af.package_id)
+    sf = db.get(SysFile, af.file_id)
+    cycle = db.get(GraduationCycle, pkg.cycle_id)
+    allowed = (sf is not None and sf.deleted_at is None
+               and _archive_view(db, pkg, cycle, user).can_download(pkg.status))
+    if not allowed:
+        raise PermissionDeniedException("无权预览该归档文件(需作者或全文明授权)")
+    return ResponseUtil.success(build_file_preview(sf, inline_path=f"/archive-files/{af.id}/inline"))
+
+
+@router.get("/archive-files/{archive_file_id}/inline")
+def inline_archive_file(archive_file_id: int, user: CurrentUser = Depends(get_current_user),
+                        db: Session = Depends(get_db)):
+    from app.modules.file.router import build_inline_response
+
+    af = db.get(ArchiveFile, archive_file_id)
+    if af is None:
+        raise ResourceNotFoundException("归档文件不存在")
+    pkg = db.get(ArchivePackage, af.package_id)
+    sf = db.get(SysFile, af.file_id)
+    cycle = db.get(GraduationCycle, pkg.cycle_id)
+    allowed = (sf is not None and sf.deleted_at is None
+               and _archive_view(db, pkg, cycle, user).can_download(pkg.status))
+    if not allowed:
+        raise PermissionDeniedException("无权预览该归档文件(需作者或全文明授权)")
+    return build_inline_response(sf)
+
+
 logger = logging.getLogger(__name__)
 
 

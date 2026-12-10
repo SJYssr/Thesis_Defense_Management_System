@@ -5,7 +5,10 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { stageApi } from '@/api/business'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
+import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
 import { materialWriteScope } from '@/utils/materialWrites'
+
+const diffVisible = ref(false)
 
 // 每个路由实例只处理一个阶段；提交的第二步可能在用户切页后才执行。
 const router = useRouter()
@@ -232,10 +235,15 @@ onBeforeUnmount(() => { mounted = false })
         <div v-if="canEdit" class="form-actions">
           <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
           <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交审核</el-button>
+          <el-button v-if="(view?.current_version || 0) >= 2" plain @click="diffVisible = true">历史版本对比</el-button>
+        </div>
+        <div v-else-if="(view?.current_version || 0) >= 2" class="form-actions">
+          <el-button plain @click="diffVisible = true">查看历史版本变更对比（共 {{ view.current_version }} 版）</el-button>
         </div>
       </template>
     </section>
     <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState" :history="view?.review_history" @retry-versions="loadVersions" />
+    <VersionDiffViewer v-model="diffVisible" :stage="stage" role="student" />
   </div>
 </template>
 
