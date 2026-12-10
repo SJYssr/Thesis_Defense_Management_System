@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -212,6 +213,26 @@ class DefenseResult(Base, TimestampMixin):
     withdraw_reason: Mapped[str | None] = mapped_column(String(500))
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime)
     withdrawn_by: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class ThesisEvaluation(Base, TimestampMixin):
+    """三方加权总评中的指导教师评阅分(SUPERVISOR)与交叉盲审评阅人评分(PEER_REVIEWER)(G3)."""
+
+    __tablename__ = "thesis_evaluation"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    cycle_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    evaluator_role: Mapped[str] = mapped_column(String(24), comment="SUPERVISOR/PEER_REVIEWER")
+    evaluator_teacher_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("teacher_profile.id"), index=True)
+    score: Mapped[float | None] = mapped_column(Numeric(5, 1))
+    sub_scores_json: Mapped[str | None] = mapped_column(Text)
+    comment: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="ASSIGNED", index=True, comment="ASSIGNED/SUBMITTED")
+    is_blind: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    __table_args__ = (UniqueConstraint("cycle_id", "evaluator_role", name="uq_eval_cycle_role"),)
 
 
 # ============ P3 毕业成果归档 ============

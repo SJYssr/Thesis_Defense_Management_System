@@ -1,9 +1,50 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { defenseApi, reviewApi, rubricApi } from '@/api/defense'
+import { defenseApi, evaluationApi, reviewApi, rubricApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
 import { downloadBlob } from '@/utils/download'
+
+const evalDrawerVisible = ref(false)
+const evalLoading = ref(false)
+const evalAssigning = ref(false)
+const evalBlind = ref(true)
+const evalRows = ref<any[]>([])
+
+const BLOCKER_CN: Record<string, string> = {
+  SEAT_NOT_PRESENT: '学生未标记到场/已完成答辩',
+  NO_RUBRIC: '未配置启用的评分表',
+  EXAMINER_NOT_ENOUGH: '有效评委评分份数不足',
+  MISSING_SUPERVISOR_SCORE: '缺少指导教师评阅分',
+  MISSING_PEER_SCORE: '缺少交叉评阅人评分',
+}
+
+async function openEvalDrawer() {
+  evalDrawerVisible.value = true
+  await loadEvalRows()
+}
+
+async function loadEvalRows() {
+  evalLoading.value = true
+  try {
+    const res = await evaluationApi.adminList(activeYear.value || undefined)
+    evalRows.value = res.data?.items || []
+  } catch { /* 已提示 */ }
+  finally { evalLoading.value = false }
+}
+
+async function autoAssignPeers() {
+  evalAssigning.value = true
+  try {
+    const res: any = await evaluationApi.assignPeer({
+      academic_year: activeYear.value || undefined,
+      is_blind: evalBlind.value,
+    })
+    ElMessage.success(res.message || `已分配 ${res.data?.assigned ?? 0} 名学生`)
+    await loadEvalRows()
+  } catch { /* 已提示 */ }
+  finally { evalAssigning.value = false }
+}
 
 const exportingXlsx = ref(false)
 
@@ -190,6 +231,7 @@ onMounted(async () => {
             <el-option v-for="year in years" :key="year" :label="year" :value="year" />
           </el-select>
           <el-button :loading="exportingXlsx" @click="exportResultsXlsx">导出成绩总表（Excel）</el-button>
+          <el-button @click="openEvalDrawer">交叉评阅管理</el-button>
           <el-button @click="rubricListVisible = true">评分表版本</el-button>
           <el-button type="primary" @click="rubricDialog = true">新建评分表</el-button>
         </div>
@@ -247,13 +289,22 @@ onMounted(async () => {
             </div>
             <div class="preview-body">
               <div v-for="(v, k) in preview.item_avg" :key="k" class="avg-row">{{ k }} 均分：<b>{{ v ?? '缺项' }}</b></div>
+              <div v-if="preview.trimmed" class="muted" style="margin: 4px 0">已启用答辩组去极值（自动去掉 1 个最高分与 1 个最低分）</div>
+              <div v-if="preview.composite?.enabled" class="composite-box">
+                <div class="composite-title">三方加权总评构成</div>
+                <div class="composite-grid">
+                  <span>导师评阅（{{ preview.composite.weights.supervisor }}%）：<b>{{ preview.composite.supervisor_score ?? '缺分' }}</b></span>
+                  <span>交叉评阅（{{ preview.composite.weights.peer }}%）：<b>{{ preview.composite.peer_score ?? '缺分' }}</b></span>
+                  <span>答辩小组（{{ preview.composite.weights.defense }}%）：<b>{{ preview.composite.defense_score ?? '缺分' }}</b></span>
+                </div>
+              </div>
               <div class="avg-total">加权总分：<b>{{ preview.score ?? '—' }}</b>
                 <el-tag v-if="preview.decision" size="small" :type="preview.decision === 'PASS' ? 'success' : 'danger'">
                   {{ preview.decision === 'PASS' ? '通过' : '不通过' }}
                 </el-tag>
               </div>
               <div class="detail-note" v-if="!preview.publishable && preview.status !== 'PUBLISHED'">
-                未达发布条件：评委人数/评分完整性/到场状态需全部满足。
+                未达发布条件：{{ (preview.blockers || []).map((b: string) => BLOCKER_CN[b] || b).join('；') || '评委人数/评分完整性/到场状态需全部满足。' }}
               </div>
             </div>
           </div>
@@ -313,6 +364,51 @@ onMounted(async () => {
         </el-table-column>
       </el-table>
     </el-dialog>
+
+    <el-drawer v-model="evalDrawerVisible" size="min(860px, 100vw)" :title="`交叉评阅管理（${activeYear || '当前学年'}）`">
+      <div class="eval-toolbar">
+        <el-checkbox v-model="evalBlind">匿名盲审（交叉评阅人端脱敏学生姓名与学号）</el-checkbox>
+        <div style="display:flex;gap:8px">
+          <el-button @click="loadEvalRows">刷新</el-button>
+          <el-button type="primary" :loading="evalAssigning" @click="autoAssignPeers">一键自动分配交叉评阅人</el-button>
+        </div>
+      </div>
+      <p class="muted" style="margin: 0 0 12px">系统自动回避直属指导教师，为当前学年尚未指派交叉评阅人的已选题学生均衡分配评阅教师。</p>
+      <div v-loading="evalLoading">
+        <el-empty v-if="!evalRows.length" description="当前学年暂无已选题学生" />
+        <el-table v-else :data="evalRows" size="small">
+          <el-table-column label="学生" width="120">
+            <template #default="{ row }">
+              <strong>{{ row.student_name }}</strong>
+              <div class="muted">{{ row.student_no }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="topic_title" label="课题" min-width="180" />
+          <el-table-column prop="teacher_name" label="指导教师" width="90" />
+          <el-table-column label="导师评阅分" width="95" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.supervisor_eval?.status === 'SUBMITTED'" size="small" type="success">{{ row.supervisor_eval.score }}</el-tag>
+              <span v-else class="muted">待评</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="交叉评阅人" width="120">
+            <template #default="{ row }">
+              <span v-if="row.peer_eval">
+                {{ row.peer_eval.teacher_name }}
+                <el-tag v-if="row.peer_eval.is_blind" size="small" type="warning" effect="plain">盲</el-tag>
+              </span>
+              <span v-else class="muted">未分配</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="交叉评阅分" width="95" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.peer_eval?.status === 'SUBMITTED'" size="small" type="success">{{ row.peer_eval.score }}</el-tag>
+              <span v-else class="muted">{{ row.peer_eval ? '待评' : '—' }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -331,6 +427,10 @@ onMounted(async () => {
 .avg-total { margin-top: 6px; font-size: 14px; }
 .avg-total b { color: #1878fd; font-size: 18px; margin: 0 6px; }
 .detail-note { color: #e6a23c; font-size: 12px; margin-top: 8px; }
+.composite-box { margin: 10px 0; padding: 10px 12px; background: #fff; border: 1px solid #e4e7ed; border-radius: 8px; }
+.composite-title { font-size: 12px; font-weight: 600; color: #303133; margin-bottom: 6px; }
+.composite-grid { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: #606266; }
+.eval-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
 .weights-editor { width: 100%; }
 .weight-row { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
 .weight-total { font-size: 12px; color: #909399; }

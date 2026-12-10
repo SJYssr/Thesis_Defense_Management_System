@@ -321,26 +321,35 @@ def compute_result(db: Session, assignment: DefenseAssignment, rubric: ReviewRub
         else:
             samples.append(entry)
 
+    from app.models.defense import ThesisEvaluation
+    from app.shared import sysconfig
+
+    cfg = sysconfig.get_all(db, use_cache=False)
+    drop_extremes = cfg.get("score_drop_extremes") == "true"
+    composite_enabled = cfg.get("score_composite_enabled") == "true"
+
     item_avg: dict[str, float | None] = {}
     item_avg_precise: dict[str, Decimal] = {}
+    trimmed_applied = False
     for it in items:
         values = [_to_dec(smp["scores"][it["name"]]) for smp in samples]
         if values:
-            avg = round_half_up(sum(values, Decimal("0")) / Decimal(len(values)), ITEM_EXP)
+            used = sorted(values)[1:-1] if (drop_extremes and len(values) >= 3) else values
+            if drop_extremes and len(values) >= 3:
+                trimmed_applied = True
+            avg = round_half_up(sum(used, Decimal("0")) / Decimal(len(used)), ITEM_EXP)
             item_avg_precise[it["name"]] = avg
             item_avg[it["name"]] = float(avg)
         else:
             item_avg[it["name"]] = None
 
-    raw_total = None
+    defense_raw = None
     if items and len(item_avg_precise) == len(items) and weight_total > 0:
-        raw_total = sum(
+        defense_raw = sum(
             (item_avg_precise[it["name"]] * weights[it["name"]] for it in items), Decimal("0")
         ) / weight_total
-    precise = precise_score(raw_total)
-    score = finalize_score(raw_total)
-    decision = decide(score, precise, rubric.pass_line)
 
+    raw_total = defense_raw
     blockers: list[str] = []
     if not seat_attended:
         blockers.append("SEAT_NOT_ATTENDED")
@@ -348,6 +357,55 @@ def compute_result(db: Session, assignment: DefenseAssignment, rubric: ReviewRub
         blockers.append("INSUFFICIENT_EXAMINERS")
     if excluded:
         blockers.append("EXCLUDED_SAMPLES")
+
+    session_obj = db.get(DefenseSession, assignment.session_id)
+    composite_info: dict = {
+        "enabled": False,
+        "trimmed": trimmed_applied,
+        "defense_score": float(precise_score(defense_raw)) if defense_raw is not None else None,
+        "supervisor_score": None,
+        "peer_score": None,
+        "weights": None,
+    }
+    if composite_enabled and session_obj is not None and session_obj.stage == "FINAL":
+        w_sup = Decimal(str(int(cfg.get("score_weight_supervisor") or 30)))
+        w_peer = Decimal(str(int(cfg.get("score_weight_peer") or 20)))
+        w_def = Decimal(str(int(cfg.get("score_weight_defense") or 50)))
+        eval_rows = db.execute(
+            select(ThesisEvaluation).where(
+                ThesisEvaluation.cycle_id == assignment.cycle_id,
+                ThesisEvaluation.status == "SUBMITTED",
+                ThesisEvaluation.score.is_not(None),
+            )
+        ).scalars().all()
+        eval_map = {e.evaluator_role: _to_dec(e.score) for e in eval_rows}
+        sup_sc = eval_map.get("SUPERVISOR")
+        peer_sc = eval_map.get("PEER_REVIEWER")
+        composite_info.update({
+            "enabled": True,
+            "supervisor_score": float(sup_sc) if sup_sc is not None else None,
+            "peer_score": float(peer_sc) if peer_sc is not None else None,
+            "weights": {"supervisor": int(w_sup), "peer": int(w_peer), "defense": int(w_def)},
+        })
+        missing_comp = False
+        if w_sup > 0 and sup_sc is None:
+            blockers.append("MISSING_SUPERVISOR_SCORE")
+            missing_comp = True
+        if w_peer > 0 and peer_sc is None:
+            blockers.append("MISSING_PEER_SCORE")
+            missing_comp = True
+        if defense_raw is not None and not missing_comp and (w_sup + w_peer + w_def) == Decimal("100"):
+            raw_total = (
+                (sup_sc or Decimal("0")) * w_sup
+                + (peer_sc or Decimal("0")) * w_peer
+                + defense_raw * w_def
+            ) / Decimal("100")
+        else:
+            raw_total = None
+
+    precise = precise_score(raw_total)
+    score = finalize_score(raw_total)
+    decision = decide(score, precise, rubric.pass_line)
     if score is None:
         blockers.append("NO_SAMPLE")
 
@@ -363,6 +421,7 @@ def compute_result(db: Session, assignment: DefenseAssignment, rubric: ReviewRub
         "decision": decision,
         "decision_basis": "PRECISE" if DECIDE_ON_PRECISE else "PUBLISHED_SCORE",
         "rounding": ROUNDING_NOTE,
+        "composite": composite_info,
         "seat_attended": seat_attended,
         "excluded": excluded,
         "blockers": blockers,

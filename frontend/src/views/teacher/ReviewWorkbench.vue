@@ -3,11 +3,19 @@ import FileDownload from '@/components/FileDownload.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useReviewDetail } from '@/utils/useReviewDetail'
-import { reviewApi } from '@/api/defense'
+import { evaluationApi, reviewApi } from '@/api/defense'
 
 const queue = ref<any[]>([])
 const queueState = ref<'loading' | 'ready' | 'error'>('loading')
 const activeTab = ref('todo')
+const evalList = ref<any[]>([])
+const evalLoading = ref(false)
+const evalDialogVisible = ref(false)
+const evalCurrent = ref<any | null>(null)
+const evalScore = ref<number>(85)
+const evalComment = ref('')
+const evalSaving = ref(false)
+const evalPendingCount = computed(() => evalList.value.filter((e) => e.status !== 'SUBMITTED').length)
 const { visible: detailVisible, detail, open, failed: detailFailed, retry } =
   useReviewDetail(async (id, signal) => (await reviewApi.getReview(id, signal)).data)
 const scores = reactive<Record<string, number>>({})
@@ -112,7 +120,46 @@ async function submit() {
   }
 }
 
-onMounted(load)
+async function loadEvaluations() {
+  evalLoading.value = true
+  try {
+    const res = await evaluationApi.teacherList()
+    evalList.value = res.data || []
+  } catch { /* 已提示 */ }
+  finally { evalLoading.value = false }
+}
+
+function openEvalDialog(row: any) {
+  evalCurrent.value = row
+  evalScore.value = row.score != null ? Number(row.score) : 85
+  evalComment.value = row.comment || ''
+  evalDialogVisible.value = true
+}
+
+async function submitEval(isFinal: boolean) {
+  if (!evalCurrent.value || evalSaving.value) return
+  if (evalScore.value == null || evalScore.value < 0 || evalScore.value > 100) {
+    ElMessage.warning('评分须在 0~100 之间')
+    return
+  }
+  evalSaving.value = true
+  try {
+    await evaluationApi.teacherSubmit(evalCurrent.value.id, {
+      score: evalScore.value,
+      comment: evalComment.value.trim() || undefined,
+      submit: isFinal,
+    })
+    ElMessage.success(isFinal ? '评阅评分已正式提交' : '评阅草稿已暂存')
+    evalDialogVisible.value = false
+    await loadEvaluations()
+  } catch { /* 已提示 */ }
+  finally { evalSaving.value = false }
+}
+
+onMounted(() => {
+  load()
+  loadEvaluations()
+})
 </script>
 
 <template>
@@ -122,13 +169,48 @@ onMounted(load)
         <div class="tabs">
           <div class="tab" :class="{ active: activeTab === 'todo' }" @click="activeTab = 'todo'">我的待评（{{ queueState === 'ready' ? todo.length : '—' }}）</div>
           <div class="tab" :class="{ active: activeTab === 'done' }" @click="activeTab = 'done'">已提交（{{ queueState === 'ready' ? mySubmitted.length : '—' }}）</div>
+          <div class="tab" :class="{ active: activeTab === 'eval' }" @click="activeTab = 'eval'">导师 / 交叉评阅（{{ evalPendingCount }} 待评）</div>
         </div>
       </div>
 
-      <el-skeleton v-if="queueState === 'loading'" :rows="3" aria-label="正在加载评审任务" aria-busy="true" />
-      <div v-else-if="queueState === 'error'" role="status">评审任务加载失败。<el-button link type="primary" @click="load">重试</el-button></div>
-      <el-empty v-else-if="!queue.length" description="暂无被指派的评审任务" />
-      <el-table v-else :data="activeTab === 'todo' ? todo : mySubmitted" class="mat-table">
+      <template v-if="activeTab === 'eval'">
+        <div v-loading="evalLoading">
+          <el-empty v-if="!evalList.length" description="当前学年暂无导师评阅或交叉评阅任务" />
+          <el-table v-else :data="evalList" class="mat-table">
+            <el-table-column label="评阅角色" width="150">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.evaluator_role === 'SUPERVISOR' ? 'primary' : row.is_blind ? 'warning' : 'success'" effect="plain">
+                  {{ row.role_cn }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="student_name" label="学生 / 盲审编号" min-width="140" />
+            <el-table-column prop="student_no" label="学号 / 编号" width="130" />
+            <el-table-column prop="topic_title" label="课题名称" min-width="220" />
+            <el-table-column label="评阅分" width="90" align="center">
+              <template #default="{ row }">
+                <strong>{{ row.score != null ? row.score : '—' }}</strong>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="96" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'SUBMITTED' ? 'success' : 'info'">{{ row.status_cn }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="96">
+              <template #default="{ row }">
+                <el-button size="small" type="primary" text @click="openEvalDialog(row)">{{ row.status === 'SUBMITTED' ? '修改' : '打分' }}</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </template>
+
+      <template v-else>
+        <el-skeleton v-if="queueState === 'loading'" :rows="3" aria-label="正在加载评审任务" aria-busy="true" />
+        <div v-else-if="queueState === 'error'" role="status">评审任务加载失败。<el-button link type="primary" @click="load">重试</el-button></div>
+        <el-empty v-else-if="!queue.length" description="暂无被指派的评审任务" />
+        <el-table v-else :data="activeTab === 'todo' ? todo : mySubmitted" class="mat-table">
         <el-table-column label="学生 / 盲审编号" min-width="150">
           <template #default="{ row }">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -161,7 +243,36 @@ onMounted(load)
           </template>
         </el-table-column>
       </el-table>
+      </template>
     </div>
+
+    <el-dialog v-model="evalDialogVisible" :title="evalCurrent ? `${evalCurrent.role_cn} - ${evalCurrent.student_name}` : '论文评阅打分'" width="500px">
+      <template v-if="evalCurrent">
+        <el-alert
+          v-if="evalCurrent.is_blind"
+          type="warning"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 12px"
+          title="匿名交叉盲审：学生身份已脱敏，请客观评阅打分。"
+        />
+        <el-form label-width="90px">
+          <el-form-item label="课题名称">{{ evalCurrent.topic_title }}</el-form-item>
+          <el-form-item label="评阅分数">
+            <el-input-number v-model="evalScore" :min="0" :max="100" :step="0.5" :precision="1" />
+            <span style="margin-left: 8px; color: #909399; font-size: 12px">百分制（0~100）</span>
+          </el-form-item>
+          <el-form-item label="评阅意见">
+            <el-input v-model="evalComment" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="填写论文学术水平、工作量、规范性评价与修改建议" />
+          </el-form-item>
+        </el-form>
+      </template>
+      <template #footer>
+        <el-button @click="evalDialogVisible = false">取消</el-button>
+        <el-button :loading="evalSaving" @click="submitEval(false)">暂存草稿</el-button>
+        <el-button type="primary" :loading="evalSaving" @click="submitEval(true)">正式提交</el-button>
+      </template>
+    </el-dialog>
 
     <el-drawer v-model="detailVisible" size="min(720px, 100vw)" :title="`评阅工作台${detail?.assignment?.student_name ? ` - ${detail.assignment.student_name}` : ''}`">
       <div v-if="detailFailed" role="status">评阅详情加载失败。<el-button link type="primary" @click="retry">重试</el-button></div>

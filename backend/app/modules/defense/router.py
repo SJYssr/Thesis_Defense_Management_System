@@ -26,6 +26,7 @@ from app.models.defense import (
     DefenseSession,
     ExaminerScore,
     ReviewRubric,
+    ThesisEvaluation,
 )
 from app.models.enums import ResultStatus, ScoreStatus, SeatStatus, SessionStatus
 from app.models.system import OperationLog
@@ -1375,3 +1376,277 @@ def _check_weights(weights: list[dict]) -> None:
         total += w
     if total != 100:
         raise BusinessException(f"评分项权重合计必须为 100%, 当前 {total}%")
+
+
+# ---------- 三方加权评阅(导师评阅 + 交叉盲审评阅人) (G3) ----------
+
+class PeerAssignRequest(BaseModel):
+    cycle_ids: list[int] | None = Field(default=None, description="指定学生流程ID; 为空时为当前学年未分配评阅人的已选题学生自动交叉分配")
+    teacher_id: int | None = Field(default=None, description="指定评阅教师 profile_id; 为空时自动轮询分配(强制回避直属导师)")
+    is_blind: bool = Field(default=True, description="是否开启盲审脱敏")
+    academic_year: str | None = None
+
+
+class EvaluationSubmitRequest(BaseModel):
+    score: float = Field(ge=0, le=100)
+    comment: str | None = Field(default=None, max_length=2000)
+    submit: bool = Field(default=True, description="True=正式提交, False=暂存草稿")
+
+
+@router.get("/admin/evaluations")
+def admin_list_evaluations(
+    academic_year: str | None = None,
+    _: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """教务查看当前学年所有已选题学生的导师评阅分与交叉评阅人分配/打分情况."""
+    from app.shared.cycle import academic_year_for
+
+    year = academic_year or academic_year_for(db)
+    cycles = db.execute(
+        select(GraduationCycle).where(
+            GraduationCycle.academic_year == year,
+            GraduationCycle.status == "ACTIVE",
+            GraduationCycle.topic_id.is_not(None),
+        ).order_by(GraduationCycle.id.asc())
+    ).scalars().all()
+    cycle_ids = [c.id for c in cycles]
+    evals = db.execute(
+        select(ThesisEvaluation).where(ThesisEvaluation.cycle_id.in_(cycle_ids))
+    ).scalars().all() if cycle_ids else []
+    eval_by_key = {(e.cycle_id, e.evaluator_role): e for e in evals}
+
+    stu_ids = {c.student_id for c in cycles}
+    tea_ids = {c.teacher_id for c in cycles if c.teacher_id} | {e.evaluator_teacher_id for e in evals}
+    topic_ids = {c.topic_id for c in cycles if c.topic_id}
+
+    stu_map = {
+        sp.id: (u.real_name, sp.student_no)
+        for sp, u in (db.execute(
+            select(StudentProfile, SysUser).join(SysUser, SysUser.id == StudentProfile.user_id)
+            .where(StudentProfile.id.in_(stu_ids))
+        ).all() if stu_ids else [])
+    }
+    tea_map = dict(db.execute(
+        select(TeacherProfile.id, SysUser.real_name)
+        .join(SysUser, SysUser.id == TeacherProfile.user_id)
+        .where(TeacherProfile.id.in_(tea_ids))
+    ).all()) if tea_ids else {}
+    topic_map = dict(db.execute(
+        select(GraduationTopic.id, GraduationTopic.title).where(GraduationTopic.id.in_(topic_ids))
+    ).all()) if topic_ids else {}
+
+    items = []
+    for c in cycles:
+        sname, sno = stu_map.get(c.student_id, ("—", "—"))
+        sup = eval_by_key.get((c.id, "SUPERVISOR"))
+        peer = eval_by_key.get((c.id, "PEER_REVIEWER"))
+        items.append({
+            "cycle_id": c.id,
+            "student_id": c.student_id,
+            "student_name": sname,
+            "student_no": sno,
+            "topic_title": topic_map.get(c.topic_id, "—"),
+            "teacher_id": c.teacher_id,
+            "teacher_name": tea_map.get(c.teacher_id, "—"),
+            "supervisor_eval": {
+                "id": sup.id, "score": float(sup.score) if sup.score is not None else None,
+                "status": sup.status, "comment": sup.comment,
+                "submitted_at": sup.submitted_at.isoformat() if sup.submitted_at else None,
+            } if sup else None,
+            "peer_eval": {
+                "id": peer.id, "teacher_id": peer.evaluator_teacher_id,
+                "teacher_name": tea_map.get(peer.evaluator_teacher_id, "—"),
+                "score": float(peer.score) if peer.score is not None else None,
+                "status": peer.status, "is_blind": bool(peer.is_blind), "comment": peer.comment,
+                "submitted_at": peer.submitted_at.isoformat() if peer.submitted_at else None,
+            } if peer else None,
+        })
+    return ResponseUtil.success({"academic_year": year, "items": items})
+
+
+@router.post("/admin/evaluations/assign-peer")
+def admin_assign_peer_reviewers(
+    body: PeerAssignRequest,
+    user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """教务手动指定或一键交叉随机分配评阅教师(强制回避直属导师)."""
+    from app.shared.cycle import academic_year_for
+
+    year = body.academic_year or academic_year_for(db)
+    if body.cycle_ids:
+        cycles = db.execute(
+            select(GraduationCycle).where(GraduationCycle.id.in_(body.cycle_ids), GraduationCycle.topic_id.is_not(None))
+        ).scalars().all()
+    else:
+        existing_peer_cycles = select(ThesisEvaluation.cycle_id).where(ThesisEvaluation.evaluator_role == "PEER_REVIEWER")
+        cycles = db.execute(
+            select(GraduationCycle).where(
+                GraduationCycle.academic_year == year,
+                GraduationCycle.status == "ACTIVE",
+                GraduationCycle.topic_id.is_not(None),
+                ~GraduationCycle.id.in_(existing_peer_cycles),
+            ).order_by(GraduationCycle.id.asc())
+        ).scalars().all()
+
+    if not cycles:
+        return ResponseUtil.success({"assigned": 0, "skipped": 0}, message="当前没有待分配交叉评阅人的学生")
+
+    active_teachers = list(db.execute(
+        select(TeacherProfile.id)
+        .join(SysUser, SysUser.id == TeacherProfile.user_id)
+        .where(SysUser.role == "TEACHER", SysUser.status == 1, SysUser.deleted_at.is_(None))
+        .order_by(TeacherProfile.id.asc())
+    ).scalars().all())
+    if body.teacher_id is not None and body.teacher_id not in active_teachers:
+        raise ResourceNotFoundException("指定的评阅教师不存在或已停用")
+
+    assigned = 0
+    skipped = 0
+    rr_idx = 0
+    for c in cycles:
+        if body.teacher_id is not None:
+            if c.teacher_id == body.teacher_id:
+                if len(cycles) == 1:
+                    raise ConflictException("交叉评阅回避：不能将学生的直属指导教师指派为该生评阅人")
+                skipped += 1
+                continue
+            chosen_tid = body.teacher_id
+        else:
+            pool = [tid for tid in active_teachers if tid != c.teacher_id]
+            if not pool:
+                skipped += 1
+                continue
+            chosen_tid = pool[rr_idx % len(pool)]
+            rr_idx += 1
+
+        existing = db.execute(
+            select(ThesisEvaluation).where(
+                ThesisEvaluation.cycle_id == c.id,
+                ThesisEvaluation.evaluator_role == "PEER_REVIEWER",
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            db.add(ThesisEvaluation(
+                cycle_id=c.id,
+                student_id=c.student_id,
+                evaluator_role="PEER_REVIEWER",
+                evaluator_teacher_id=chosen_tid,
+                status="ASSIGNED",
+                is_blind=body.is_blind,
+            ))
+        else:
+            existing.evaluator_teacher_id = chosen_tid
+            existing.is_blind = body.is_blind
+        assigned += 1
+
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="ASSIGN_PEER_REVIEWER",
+        detail=f"分配交叉评阅人 {assigned} 人(跳过 {skipped}, blind={body.is_blind})",
+    ))
+    db.commit()
+    return ResponseUtil.success({"assigned": assigned, "skipped": skipped}, message=f"已成功分配 {assigned} 名学生的交叉评阅人")
+
+
+@router.get("/teacher/evaluations")
+def teacher_list_evaluations(
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """教师查看待完成的「指导教师评阅」与「交叉评阅人评阅」任务(盲审自动脱敏)."""
+    from app.shared.cycle import academic_year_for
+
+    if user.role != "TEACHER":
+        raise PermissionDeniedException("仅教师可查看评阅评分任务")
+    year = academic_year_for(db)
+    guided_cycles = db.execute(
+        select(GraduationCycle).where(
+            GraduationCycle.academic_year == year,
+            GraduationCycle.status == "ACTIVE",
+            GraduationCycle.teacher_id == user.profile_id,
+            GraduationCycle.topic_id.is_not(None),
+        )
+    ).scalars().all()
+    if guided_cycles:
+        g_ids = [c.id for c in guided_cycles]
+        has_sup = set(db.scalars(
+            select(ThesisEvaluation.cycle_id).where(
+                ThesisEvaluation.cycle_id.in_(g_ids),
+                ThesisEvaluation.evaluator_role == "SUPERVISOR",
+            )
+        ).all())
+        created_any = False
+        for c in guided_cycles:
+            if c.id not in has_sup:
+                db.add(ThesisEvaluation(
+                    cycle_id=c.id, student_id=c.student_id,
+                    evaluator_role="SUPERVISOR", evaluator_teacher_id=user.profile_id,
+                    status="ASSIGNED", is_blind=False,
+                ))
+                created_any = True
+        if created_any:
+            db.commit()
+
+    rows = db.execute(
+        select(ThesisEvaluation, GraduationCycle)
+        .join(GraduationCycle, GraduationCycle.id == ThesisEvaluation.cycle_id)
+        .where(
+            ThesisEvaluation.evaluator_teacher_id == user.profile_id,
+            GraduationCycle.academic_year == year,
+        )
+        .order_by(ThesisEvaluation.evaluator_role.asc(), ThesisEvaluation.id.desc())
+    ).all()
+    items = []
+    for ev, c in rows:
+        blind = bool(ev.is_blind and ev.evaluator_role == "PEER_REVIEWER")
+        sp = db.get(StudentProfile, ev.student_id)
+        stu_u = db.get(SysUser, sp.user_id) if (sp and not blind) else None
+        topic = db.get(GraduationTopic, c.topic_id) if c.topic_id else None
+        items.append({
+            "id": ev.id,
+            "cycle_id": ev.cycle_id,
+            "evaluator_role": ev.evaluator_role,
+            "role_cn": "指导教师评阅" if ev.evaluator_role == "SUPERVISOR" else "交叉评阅（盲审）" if blind else "交叉评阅",
+            "is_blind": blind,
+            "student_name": f"盲审论文 #{ev.cycle_id}" if blind else (stu_u.real_name if stu_u else "—"),
+            "student_no": f"BLIND-{ev.cycle_id}" if blind else (sp.student_no if sp else "—"),
+            "topic_title": topic.title if topic else "—",
+            "score": float(ev.score) if ev.score is not None else None,
+            "comment": ev.comment,
+            "status": ev.status,
+            "status_cn": "已提交" if ev.status == "SUBMITTED" else "待评分",
+            "submitted_at": ev.submitted_at.isoformat() if ev.submitted_at else None,
+        })
+    return ResponseUtil.success(items)
+
+
+@router.put("/teacher/evaluations/{eval_id}")
+def teacher_submit_evaluation(
+    eval_id: int,
+    body: EvaluationSubmitRequest,
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """教师提交或暂存指导教师评阅分 / 交叉评阅人评分."""
+    if user.role != "TEACHER":
+        raise PermissionDeniedException("仅教师可提交评阅评分")
+    ev = db.get(ThesisEvaluation, eval_id, with_for_update=True)
+    if ev is None or ev.evaluator_teacher_id != user.profile_id:
+        raise ResourceNotFoundException("评阅任务不存在或无权操作")
+    ev.score = round(body.score, 1)
+    ev.comment = (body.comment or "").strip() or None
+    if body.submit:
+        ev.status = "SUBMITTED"
+        ev.submitted_at = datetime.now()
+    else:
+        ev.status = "ASSIGNED"
+    db.add(OperationLog(
+        user_id=user.id, username=user.username, module="DEFENSE", action="SUBMIT_EVALUATION",
+        detail=f"{ev.evaluator_role} 评阅#{ev.id} cycle#{ev.cycle_id}: {ev.score}分 ({ev.status})",
+    ))
+    db.commit()
+    return ResponseUtil.success({
+        "id": ev.id, "score": float(ev.score), "status": ev.status,
+        "submitted_at": ev.submitted_at.isoformat() if ev.submitted_at else None,
+    }, message="评阅评分已提交" if body.submit else "评阅草稿已暂存")
