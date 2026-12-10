@@ -303,6 +303,7 @@ export interface AiChatStep {
   kind: 'route' | 'plan' | 'tool' | 'observe' | 'answer' | 'forced' | string
   thought: string
   tool: string | null
+  tool_label?: string | null
   args: Record<string, unknown> | null
   observation: string | null
   elapsed_ms: number
@@ -325,7 +326,7 @@ export interface SuperAgentCapabilities {
     retrieval: string
   }
   specialists: SuperAgentSpecialist[]
-  tools: { name: string; description: string }[]
+  tools: { name: string; label?: string; description: string }[]
   vector_engine: {
     mode: string
     index_name?: string

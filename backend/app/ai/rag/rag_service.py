@@ -419,6 +419,7 @@ class RAGService:
         """
         import time as _time
 
+        from app.ai.agent.localization import sanitize_answer_text
         from app.ai.agent.loop import AgentRunner
         from app.ai.agent.super_agent import route_query
         from app.ai.agent.tools import AgentContext, AgentToolbox
@@ -477,7 +478,8 @@ class RAGService:
 
             runner = AgentRunner(self.db, ctx, toolbox=toolbox, llm=llm,
                                  stream_deltas=not citation_check,
-                                 specialist_note=route.specialist_note)
+                                 specialist_note=route.specialist_note,
+                                 answer_note=route.answer_note)
             for event in runner.run(query, history):
                 name = event["event"]
                 if name == "answer_text":
@@ -509,6 +511,7 @@ class RAGService:
                         degraded = True
 
             if not emitted_delta:
+                text = sanitize_answer_text(text)
                 # 先核验后下发(或执行期出错情况): 这里才把最终文本按块推给前端
                 for piece in self._chunks(text):
                     emitted_delta = True

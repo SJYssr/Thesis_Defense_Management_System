@@ -19,6 +19,12 @@ import time
 from collections.abc import Generator
 from typing import Any
 
+from app.ai.agent.localization import (
+    localize_observation,
+    render_observation_cn,
+    sanitize_answer_text,
+    tool_label_cn,
+)
 from app.ai.agent.tools import RETRIEVAL_TOOLS, AgentContext, AgentToolbox, tools_prompt
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import AGENT_TOOLS_PLACEHOLDER, DOC_TYPE_CN, resolve_system_prompt, untrusted_note
@@ -48,13 +54,15 @@ class AgentRunner:
     """一次 agent 问答的执行器. 逐事件 yield, 事件格式与 SSE 契约同名. """
 
     def __init__(self, db, ctx: AgentContext, *, toolbox: AgentToolbox | None = None,
-                 llm=None, stream_deltas: bool = True, specialist_note: str = "") -> None:
+                 llm=None, stream_deltas: bool = True, specialist_note: str = "",
+                 answer_note: str = "") -> None:
         self.db = db
         self.ctx = ctx
         self.toolbox = toolbox if toolbox is not None else AgentToolbox()
         self._llm = llm
         self.stream_deltas = stream_deltas
         self.specialist_note = (specialist_note or "").strip()
+        self.answer_note = (answer_note or "").strip()
         # 供上层(rag_service/trace)读取的执行结果
         self.sources: list[dict] = []
         self.tool_calls: list[str] = []
@@ -92,6 +100,7 @@ class AgentRunner:
             "kind": kind,
             "thought": thought,
             "tool": tool,
+            "tool_label": tool_label_cn(tool) if tool else None,
             "args": args if args is not None else {},
             "observation": observation,
             "elapsed_ms": self._elapsed_ms(),
@@ -119,7 +128,8 @@ class AgentRunner:
         max_steps = max(1, int(getattr(settings, "agent_max_steps", 4) or 1))
         timeout = float(getattr(settings, "agent_timeout_seconds", 120.0) or 0.0)
 
-        yield self._step("plan", f"收到问题, 可用只读工具: {', '.join(self.toolbox.names())}")
+        tool_labels = "、".join(tool_label_cn(n) for n in self.toolbox.names())
+        yield self._step("plan", f"收到问题，已就绪只读查询能力：{tool_labels}")
 
         while True:
             if self._index >= max_steps:
@@ -147,7 +157,7 @@ class AgentRunner:
                 observation = self._execute_tool(name, args)
                 self._observations.append({"tool": name, "args": args, "observation": observation})
                 yield self._step("observe", "", tool=name,
-                                 observation=_clip(_dumps(observation), EVENT_OBSERVATION_CHARS))
+                                 observation=_clip(_dumps(_display_observation(observation)), EVENT_OBSERVATION_CHARS))
                 continue
 
             if action == "answer":
@@ -174,7 +184,7 @@ class AgentRunner:
                         self._observations.append({"tool": name, "args": args,
                                                    "observation": observation})
                         yield self._step("observe", "", tool=name,
-                                         observation=_clip(_dumps(observation), EVENT_OBSERVATION_CHARS))
+                                         observation=_clip(_dumps(_display_observation(observation)), EVENT_OBSERVATION_CHARS))
                         continue
                 yield self._step("answer", str(decision.get("thought") or ""))
                 break
@@ -315,13 +325,20 @@ class AgentRunner:
         content = (source.get("content") or "")[:SOURCE_CONTENT_KEEP]
         return f"[{source['index']}] {label}·{section}\n{content}"
 
-    def _context_text(self) -> str:
+    def _context_text(self, *, for_answer: bool = False) -> str:
         source_blocks = [self._render_source(s) for s in self.sources]
-        obs_blocks = [
-            f"[工具 {item['tool']} 的返回]\n{_clip(_dumps(item['observation']), OBSERVATION_KEEP_CHARS)}"
-            for item in self._observations
-            if item["tool"] not in RETRIEVAL_TOOLS
-        ]
+        if for_answer:
+            obs_blocks = [
+                _clip(render_observation_cn(item["tool"], item["observation"]), OBSERVATION_KEEP_CHARS)
+                for item in self._observations
+                if item["tool"] not in RETRIEVAL_TOOLS
+            ]
+        else:
+            obs_blocks = [
+                f"[工具 {item['tool']} 的返回]\n{_clip(_dumps(item['observation']), OBSERVATION_KEEP_CHARS)}"
+                for item in self._observations
+                if item["tool"] not in RETRIEVAL_TOOLS
+            ]
         total = sum(len(b) for b in source_blocks) + sum(len(b) for b in obs_blocks)
         dropped = 0
         # 预算: 来源是事实依据必须保留; 非检索观察按"最新优先", 最老的先丢
@@ -342,16 +359,19 @@ class AgentRunner:
     # ---------- 最终生成 ----------
 
     def _answer_user(self) -> str:
-        hint = self._answer_hint.strip()
+        hint = sanitize_answer_text(self._answer_hint.strip())
         parts = [
-            f"{untrusted_note()}\n【检索上下文与工具结果】\n{self._context_text()}",
-            f"【学生问题】{self._query}",
+            f"{untrusted_note()}\n【检索上下文与系统实时查询结果】\n{self._context_text(for_answer=True)}",
+            f"【用户问题】{self._query}",
         ]
         if hint:
-            parts.append(f"【规划器给的作答要点(仅作提示, 不是事实依据)】{_clip(hint, 400)}")
+            parts.append(f"【作答要点提示(仅作参考, 不是事实依据)】{_clip(hint, 400)}")
         parts.append(
-            "请依据上面的材料与工具结果回答; 材料无法支持时明确说明无法确认。\n"
-            f"引用材料时使用方括号编号, 编号必须落在 1..{max(1, len(self.sources))} 之间。"
+            "请依据上面的材料与实时查询结果用规范、自然的中文回答；材料无法支持时明确说明无法确认。\n"
+            "【格式与语言硬性要求】可使用 Markdown **加粗**、列表或表格突出重点，但严禁在回复中输出任何英文函数名、"
+            "下划线内部工具标识或英文大写的内部阶段/状态/风险等级代码，必须全部以自然规范的中文表述（如**已完成**、"
+            "**中期阶段**、**开题阶段**、**严重滞后**、**进度滞后**、**正常**）。\n"
+            f"引用知识库材料时使用方括号编号, 编号必须落在 1..{max(1, len(self.sources))} 之间。"
         )
         return "\n\n".join(parts)
 
@@ -361,8 +381,9 @@ class AgentRunner:
 
     def _answer_stream(self) -> Generator[dict, None, None]:
         system = resolve_system_prompt(self.db, "RAG_ANSWER")
-        if self.specialist_note:
-            system = f"{system}\n\n【当前角色与专家定位】\n{self.specialist_note}"
+        note = self.answer_note or self.specialist_note
+        if note:
+            system = f"{system}\n\n【当前角色与专家定位】\n{note}"
         user = self._answer_user()
         pieces: list[str] = []
         for piece in self.llm.stream(system, user, self._history):
@@ -370,10 +391,17 @@ class AgentRunner:
                 continue
             pieces.append(piece)
             if self.stream_deltas:
-                yield {"event": "delta", "data": piece}
-        self.answer_text = "".join(pieces)
+                yield {"event": "delta", "data": sanitize_answer_text(piece)}
+        self.answer_text = sanitize_answer_text("".join(pieces))
         # 内部事件(不直接下发): 上层据此做引用核验与 trace
         yield {"event": "answer_text", "data": {"text": self.answer_text, "hint": self._answer_hint}}
+
+
+def _display_observation(observation: Any) -> Any:
+    """SSE 观察事件展示: 错误对象保留 error 键兼容排查与单测, 业务数据统一汉化."""
+    if isinstance(observation, dict) and "error" in observation:
+        return observation
+    return localize_observation(observation)
 
 
 def _dumps(value: Any) -> str:
