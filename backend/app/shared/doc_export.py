@@ -70,14 +70,14 @@ def _add_kv_table(doc: Document, pairs: list[tuple[str, str]]) -> None:
 
 STAGE_FIELD_LABELS: dict[str, list[tuple[str, str]]] = {
     "OPENING": [
-        ("title", "一、开题报告题目"),
-        ("research_background", "二、研究背景"),
-        ("research_significance", "三、研究意义"),
-        ("research_content", "四、主要研究内容"),
+        ("research_significance", "一、研究意义"),
+        ("research_background", "二、研究（设计）的目的"),
+        ("literature_review", "三、文献综述（或设计资料的准备情况）"),
+        ("technical_route", "四、研究思路"),
         ("research_method", "五、研究方法"),
-        ("technical_route", "六、技术路线"),
-        ("schedule_plan", "七、进度安排"),
-        ("references", "八、主要参考文献"),
+        ("research_content", "六、研究内容与预期成果"),
+        ("schedule_plan", "七、时间安排"),
+        ("references", "八、参考文献"),
     ],
     "MIDTERM": [
         ("progress_description", "一、总体进度说明"),
@@ -95,6 +95,109 @@ STAGE_FIELD_LABELS: dict[str, list[tuple[str, str]]] = {
 }
 
 
+def _check_options_text(options: tuple[str, ...], selected: str | None) -> str:
+    chosen = (selected or "").strip()
+    return "\n".join(f"{'☑' if opt == chosen else '☐'} {opt}" for opt in options)
+
+
+def _build_official_opening_docx(
+    ctx: dict,
+    content_map: dict[str, str | None],
+    *,
+    submitted_at=None,
+    reviewed_at=None,
+    review_comment: str | None = None,
+) -> bytes:
+    """按学校正式《毕业论文（设计）开题报告》模板生成高保真 Word(.docx)."""
+    from app.shared.terminology import OPENING_TOPIC_CATEGORIES, OPENING_TOPIC_SOURCES
+
+    doc = Document()
+    school = (ctx.get("school_name") or "").strip()
+    title_text = f"{school}毕业论文（设计）开题报告" if school else "毕业论文（设计）开题报告"
+    h = doc.add_heading(title_text, level=0)
+    h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    # 8 列主网格表，严格复刻：第0行课题名称，第1行来源/类型/指导教师/职称，第2行姓名/学号/专业/班级，第3行正文大框
+    table = doc.add_table(rows=4, cols=8)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.style = "Table Grid"
+
+    # 第0行: 课题名称
+    _set_cell(table.cell(0, 0), "课题名称", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    title_cell = table.cell(0, 1).merge(table.cell(0, 7))
+    _set_cell(title_cell, str(content_map.get("title") or ctx.get("topic_title") or "—"))
+
+    # 第1行: 课题来源 | 4选项 | 课题类型 | 4选项 | 指导教师 | 姓名 | 职称/学位 | 值
+    _set_cell(table.cell(1, 0), "课题来源", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(1, 1), _check_options_text(OPENING_TOPIC_SOURCES, content_map.get("topic_source")))
+    _set_cell(table.cell(1, 2), "课题类型", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(1, 3), _check_options_text(OPENING_TOPIC_CATEGORIES, content_map.get("topic_category")))
+    _set_cell(table.cell(1, 4), "指导\n教师", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(1, 5), str(ctx.get("teacher_name") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(1, 6), "职称/学位", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(1, 7), str(ctx.get("teacher_title") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
+
+    # 第2行: 学生姓名 | 值 | 学号 | 值 | 专业 | 值 | 班级 | 值
+    _set_cell(table.cell(2, 0), "学生姓名", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(2, 1), str(ctx.get("student_name") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(2, 2), "学号", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(2, 3), str(ctx.get("student_no") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(2, 4), "专业", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(2, 5), str(ctx.get("major_name") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(2, 6), "班级", bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    _set_cell(table.cell(2, 7), str(ctx.get("class_name") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
+
+    # 第3行: 正文大框(合并8列)
+    body_cell = table.cell(3, 0).merge(table.cell(3, 7))
+    body_cell.text = ""
+    intro = body_cell.paragraphs[0]
+    intro_run = intro.add_run("开题报告内容：研究意义；研究（设计）的目的；文献综述（或设计资料的准备情况）；研究思路；研究方法；研究内容与预期成果；时间安排；参考文献。")
+    intro_run.font.size = Pt(10)
+
+    for key, heading in STAGE_FIELD_LABELS["OPENING"]:
+        hp = body_cell.add_paragraph()
+        hp.paragraph_format.space_before = Pt(8)
+        hp.paragraph_format.space_after = Pt(3)
+        hrun = hp.add_run(heading)
+        hrun.bold = True
+        hrun.font.size = Pt(11)
+
+        text = str(content_map.get(key) or "").strip()
+        if key == "research_content" and (content_map.get("expected_results") or "").strip():
+            exp_text = str(content_map.get("expected_results") or "").strip()
+            text = f"{text}\n\n【预期成果】\n{exp_text}" if text else f"【预期成果】\n{exp_text}"
+        if not text:
+            text = "（未填写）"
+        for line in text.splitlines():
+            lp = body_cell.add_paragraph(line)
+            lp.paragraph_format.space_after = Pt(2)
+            for run in lp.runs:
+                run.font.size = Pt(10.5)
+
+    if (review_comment or "").strip():
+        rp = body_cell.add_paragraph()
+        rp.paragraph_format.space_before = Pt(10)
+        rrun = rp.add_run(f"指导教师审核意见：{(review_comment or '').strip()}")
+        rrun.font.size = Pt(10.5)
+
+    sig_p = body_cell.add_paragraph()
+    sig_p.paragraph_format.space_before = Pt(16)
+    sig_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    sig_run = sig_p.add_run("指导教师签名：____________________")
+    sig_run.font.size = Pt(10.5)
+
+    date_dt = reviewed_at or submitted_at or datetime.now()
+    date_str = date_dt.strftime("%Y 年 %m 月 %d 日") if isinstance(date_dt, datetime) else "______ 年 ____ 月 ____ 日"
+    dp = body_cell.add_paragraph()
+    dp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    drun = dp.add_run(date_str)
+    drun.font.size = Pt(10.5)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
 def build_stage_report_docx(
     stage: str,
     stage_label: str,
@@ -107,10 +210,19 @@ def build_stage_report_docx(
     review_comment: str | None = None,
 ) -> bytes:
     """生成开题报告表 / 中期检查表 / 终期答辩总结表 Word(.docx)."""
+    if stage.upper() == "OPENING":
+        return _build_official_opening_docx(
+            ctx,
+            content_map,
+            submitted_at=submitted_at,
+            reviewed_at=reviewed_at,
+            review_comment=review_comment,
+        )
     doc = Document()
+    school = (ctx.get("school_name") or "").strip()
     _add_doc_header(
         doc,
-        f"本科毕业设计（论文）{stage_label}",
+        f"{school + ' ' if school else ''}本科毕业设计（论文）{stage_label}",
         f"学年：{ctx.get('academic_year') or '—'}    当前状态：{status_cn}",
     )
     _add_kv_table(doc, [

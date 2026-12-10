@@ -11,8 +11,12 @@ OPENING_CONFIG = StageConfig(
     version_model=OpeningReportVersion,
     version_fk="opening_report_id",
     label="开题报告",
-    fields=["title", "research_background", "research_significance", "research_content",
-            "research_method", "technical_route", "schedule_plan", "references"],
+    fields=[
+        "title", "topic_source", "topic_category",
+        "research_significance", "research_background", "literature_review",
+        "technical_route", "research_method", "research_content", "expected_results",
+        "schedule_plan", "references",
+    ],
     required_fields=["title", "research_background", "research_content", "research_method", "schedule_plan"],
 )
 

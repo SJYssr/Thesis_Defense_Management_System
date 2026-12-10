@@ -32,7 +32,8 @@ STAGE_STATUS_CN = {
 def _stage_docx_response(db: Session, cfg: StageConfig, report) -> StreamingResponse:
     from app.models.business import GraduationCycle, GraduationTopic
     from app.models.system import ReviewRecord
-    from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+    from app.models.user import ClassInfo, College, Major, StudentProfile, SysUser, TeacherProfile
+    from app.shared import sysconfig
 
     sp = db.get(StudentProfile, report.student_id)
     stu_u = db.get(SysUser, sp.user_id) if sp else None
@@ -42,6 +43,8 @@ def _stage_docx_response(db: Session, cfg: StageConfig, report) -> StreamingResp
     cycle = db.get(GraduationCycle, report.cycle_id) if report.cycle_id else None
     college_name = db.scalar(select(College.name).where(College.id == sp.college_id)) if sp and sp.college_id else None
     major_name = db.scalar(select(Major.name).where(Major.id == sp.major_id)) if sp and sp.major_id else None
+    class_name = db.scalar(select(ClassInfo.name).where(ClassInfo.id == sp.class_id)) if sp and sp.class_id else None
+    school_name = (sysconfig.get_all(db).get("school_name") or "").strip()
     last_review = db.execute(
         select(ReviewRecord.comment)
         .where(
@@ -53,12 +56,15 @@ def _stage_docx_response(db: Session, cfg: StageConfig, report) -> StreamingResp
         .limit(1)
     ).scalar_one_or_none()
     ctx = {
+        "school_name": school_name,
         "academic_year": cycle.academic_year if cycle else "",
         "student_name": stu_u.real_name if stu_u else "",
         "student_no": sp.student_no if sp else "",
         "college_name": college_name,
         "major_name": major_name,
+        "class_name": class_name,
         "teacher_name": tea_u.real_name if tea_u else "",
+        "teacher_title": tp.title if tp else "",
         "topic_title": topic.title if topic else "",
     }
     content_map = {f: getattr(report, f, "") for f in cfg.fields}

@@ -7,6 +7,7 @@ import { aiApi } from '@/api/common'
 import { aiEnabled } from '@/stores/app'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
+import TerminologyChecker from '@/components/TerminologyChecker.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
 import { materialWriteScope } from '@/utils/materialWrites'
 import { downloadBlob } from '@/utils/download'
@@ -54,11 +55,39 @@ const STAGE_META: Record<string, {
 }
 const stageMeta = STAGE_META[stage] || STAGE_META.opening
 
+const OPENING_SOURCES = ['科研项目', '自选课题', '企业课题', '其他']
+const OPENING_CATEGORIES = ['学术研究', '社会调查', '工程实践', '其他']
+const DEFAULT_OPENING_SCHEDULE = [
+  '第 1 阶段（开题准备）：查阅文献资料，撰写开题报告，参加开题答辩并完成开题定稿；',
+  '第 2 阶段（调研与设计）：在导师指导下进行学习、需求调研、系统架构与数据库设计；',
+  '第 3 阶段（中期检查）：完成核心功能原型开发，参加毕业设计中期检查；',
+  '第 4 阶段（初稿完成）：完善毕业设计系统及测试优化，完成毕业设计说明书（论文）初稿呈导师检查；',
+  '第 5 阶段（预答辩检测）：完善系统与论文终稿，提交学院检测并参加毕业设计预答辩；',
+  '第 6 阶段（定稿评阅）：完成系统及毕业设计说明书（论文）定稿，呈导师和评阅教师评阅；',
+  '第 7 阶段（正式答辩）：准备答辩汇报材料，参加毕业设计正式答辩并完成成果归档。',
+].join('\n')
+
+function applyDefaultSchedule() {
+  form.schedule_plan = DEFAULT_OPENING_SCHEDULE
+  ElMessage.success('已套用校标 7 阶段时间安排模板，可按实际起止日期微调')
+}
+
+function applyTerminologyFix(fixed: Record<string, string>) {
+  for (const [k, v] of Object.entries(fixed)) {
+    if (k in form) form[k] = v
+  }
+}
+
+const fieldLabelMap = computed(() =>
+  Object.fromEntries(conf.fields.map(f => [f.key, f.label])),
+)
+
 interface FieldConf {
   key: string
   label: string
   required: boolean
   textarea: boolean
+  rows?: number
   placeholder?: string
 }
 
@@ -66,14 +95,18 @@ const STAGE_FIELDS: Record<string, { title: string; fields: FieldConf[] }> = {
   opening: {
     title: '开题报告提交',
     fields: [
-      { key: 'title', label: '报告题目', required: true, textarea: false },
-      { key: 'research_background', label: '研究背景', required: true, textarea: true },
-      { key: 'research_significance', label: '研究意义', required: false, textarea: true },
-      { key: 'research_content', label: '研究内容', required: true, textarea: true },
-      { key: 'research_method', label: '研究方法', required: true, textarea: true },
-      { key: 'technical_route', label: '技术路线', required: false, textarea: true },
-      { key: 'schedule_plan', label: '进度安排', required: true, textarea: true },
-      { key: 'references', label: '参考文献', required: false, textarea: true },
+      { key: 'title', label: '课题名称', required: true, textarea: false, placeholder: '请输入完整毕业论文（设计）课题名称' },
+      { key: 'topic_source', label: '课题来源', required: false, textarea: false },
+      { key: 'topic_category', label: '课题类型', required: false, textarea: false },
+      { key: 'research_significance', label: '一、研究意义', required: false, textarea: true, rows: 4, placeholder: '从理论意义与实践价值两个层面阐述课题的研究与工程落地价值' },
+      { key: 'research_background', label: '二、研究（设计）的目的', required: true, textarea: true, rows: 4, placeholder: '结合行业背景与痛点，分条阐述本课题拟解决的核心目标与量化指标' },
+      { key: 'literature_review', label: '三、文献综述（或设计资料的准备情况）', required: false, textarea: true, rows: 5, placeholder: '建议按「（1）国外研究现状 → （2）国内研究现状 → （3）研究展望与总结」结构撰写' },
+      { key: 'technical_route', label: '四、研究思路', required: false, textarea: true, rows: 4, placeholder: '建议按「需求分析 → 系统设计 → 功能实现 → 测试优化」梳理整体技术路线' },
+      { key: 'research_method', label: '五、研究方法', required: true, textarea: true, rows: 3, placeholder: '说明拟采用的案例分析法、比较研究法、实验法、文献研究法等及具体应用方式' },
+      { key: 'research_content', label: '六、研究内容', required: true, textarea: true, rows: 5, placeholder: '分模块阐述系统需求分析、架构设计、数据库设计、核心功能模块与界面设计' },
+      { key: 'expected_results', label: '预期成果', required: false, textarea: true, rows: 3, placeholder: '如：（1）完成可运行的原型系统；（2）完成毕业设计说明书（论文）撰写' },
+      { key: 'schedule_plan', label: '七、时间安排', required: true, textarea: true, rows: 4, placeholder: '按开题、调研设计、中期检查、初稿、预答辩、定稿评阅、正式答辩分阶段列出时间安排' },
+      { key: 'references', label: '八、参考文献', required: false, textarea: true, rows: 4, placeholder: '按 GB/T 7714 格式列出主要参考文献，如：[1] 作者. 题名[J]. 期刊, 年份(期).' },
     ],
   },
   midterm: {
@@ -99,8 +132,10 @@ const STAGE_FIELDS: Record<string, { title: string; fields: FieldConf[] }> = {
 
 const { runWrite, previousWrite } = materialWriteScope(stage)
 const conf = STAGE_FIELDS[stage]
-const primaryFields = stage === 'opening' ? conf.fields.filter(f => f.required) : conf.fields
-const extraFields = stage === 'opening' ? conf.fields.filter(f => !f.required) : []
+const primaryFields = stage === 'opening'
+  ? conf.fields.filter(f => !['topic_source', 'topic_category'].includes(f.key))
+  : conf.fields
+const extraFields: FieldConf[] = []
 const view = ref<any>(null)
 const failed = ref(false)
 const versions = ref<any[]>([])
@@ -254,13 +289,32 @@ onBeforeUnmount(() => { mounted = false })
         </div>
 
         <el-form label-position="top" :disabled="!canEdit || !!operation">
+          <div v-if="stage === 'opening'" class="opening-meta-row">
+            <el-form-item label="课题来源（校标四选一）">
+              <el-radio-group v-model="form.topic_source">
+                <el-radio v-for="opt in OPENING_SOURCES" :key="opt" :value="opt">{{ opt }}</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item label="课题类型（校标四选一）">
+              <el-radio-group v-model="form.topic_category">
+                <el-radio v-for="opt in OPENING_CATEGORIES" :key="opt" :value="opt">{{ opt }}</el-radio>
+              </el-radio-group>
+            </el-form-item>
+          </div>
           <el-form-item v-for="f in primaryFields" :key="f.key" :label="f.label" :required="f.required">
-            <el-input v-model="form[f.key]" :type="f.textarea ? 'textarea' : 'text'" :rows="2" :placeholder="`请输入${f.label}`" />
+            <template v-if="f.key === 'schedule_plan' && stage === 'opening' && canEdit" #label>
+              <div class="label-with-btn">
+                <span>{{ f.label }}</span>
+                <el-button link type="primary" size="small" @click="applyDefaultSchedule">套用校标 7 阶段时间模板</el-button>
+              </div>
+            </template>
+            <el-input v-model="form[f.key]" :type="f.textarea ? 'textarea' : 'text'" :rows="f.rows || 3" :placeholder="f.placeholder || `请输入${f.label}`" />
           </el-form-item>
-          <el-collapse v-if="extraFields.length" class="extra-fields"><el-collapse-item title="补充材料（研究意义、技术路线与参考文献）"><el-form-item v-for="f in extraFields" :key="f.key" :label="f.label"><el-input v-model="form[f.key]" type="textarea" :rows="2" :placeholder="`请输入${f.label}`" /></el-form-item></el-collapse-item></el-collapse>
+          <el-collapse v-if="extraFields.length" class="extra-fields"><el-collapse-item title="补充材料"><el-form-item v-for="f in extraFields" :key="f.key" :label="f.label"><el-input v-model="form[f.key]" type="textarea" :rows="3" :placeholder="f.placeholder || `请输入${f.label}`" /></el-form-item></el-collapse-item></el-collapse>
         </el-form>
         <div v-if="canEdit" class="form-actions">
           <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
+          <TerminologyChecker :fields="form" :field-labels="fieldLabelMap" :disabled="!!operation" @apply-fix="applyTerminologyFix" />
           <el-button v-if="aiEnabled" plain type="primary" :loading="prechecking" :disabled="!!operation" @click="runPrecheck">AI 提交前规范预审</el-button>
           <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交审核</el-button>
           <el-button v-if="view?.id" plain :loading="exporting" @click="exportDocx">导出 Word</el-button>
@@ -362,5 +416,20 @@ onBeforeUnmount(() => { mounted = false })
 .guide-copy span {
   font-size: 12.5px;
   color: #52525b;
+}
+.opening-meta-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px 20px;
+  padding: 12px 14px 2px;
+  margin-bottom: 14px;
+  background: #fafaf8;
+  border: 1px solid #ecece6;
+  border-radius: 9px;
+}
+.label-with-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
 }
 </style>
