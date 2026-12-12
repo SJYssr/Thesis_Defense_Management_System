@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Loading, Promotion } from '@element-plus/icons-vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
 import { authorizedFetch } from '@/api/sse'
+import { useAiSuggestionsStore } from '@/stores/aiSuggestions'
 import { useUserStore } from '@/stores/user'
 import { useAiTasksStore, type ChatMessage } from '@/stores/aiTasks'
 import { promptsForRoute } from '@/utils/aiWorkflow'
@@ -17,6 +18,7 @@ const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const suggestions = useAiSuggestionsStore()
 const aiTasks = useAiTasksStore()
 
 const open = computed({
@@ -148,6 +150,10 @@ function openFullPage() {
         </div>
       </header>
 
+      <div class="form-preference">
+        <el-switch v-model="suggestions.automatic" active-text="表单自动提示" />
+        <div>开启后，停笔或打开待审材料时，系统会将相关内容交给已配置的模型分析。建议需自行采用。</div>
+      </div>
       <div ref="listRef" class="copilot-body">
         <div v-if="!messages.length" class="welcome-box">
           <p class="welcome-tip">已自动感知您当前所在页面，可直接点选下方场景提问，或输入任意毕设与规范问题（切换页面不中断生成）。</p>
@@ -216,6 +222,7 @@ function openFullPage() {
 .head-left strong { font-size: 14.5px; color: #18181b; display: block; }
 .ctx-pill { font-size: 11.5px; color: #71717a; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
 .head-right { display: flex; align-items: center; gap: 2px; flex: none; }
+.form-preference { padding: 8px 16px 12px; background: #fff; font-size: 12px; color: #52525b; line-height: 1.6; border-bottom: 1px solid #e6e6e1; }
 .copilot-body { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
 .welcome-box { background: #fff; border: 1px solid #e6e6e1; border-radius: 10px; padding: 14px; }
 .welcome-tip { margin: 0 0 12px; font-size: 12.5px; color: #52525b; line-height: 1.6; }

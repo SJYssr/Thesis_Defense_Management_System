@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { stageApi } from '@/api/business'
-import { aiApi } from '@/api/common'
 import { aiEnabled } from '@/stores/app'
+import AiSuggestion from '@/components/AiSuggestion.vue'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import TerminologyChecker from '@/components/TerminologyChecker.vue'
@@ -22,20 +22,6 @@ async function exportDocx() {
     downloadBlob(res instanceof Blob ? res : new Blob([res]), `${conf.title}.docx`)
   } catch { /* 已提示 */ }
   finally { exporting.value = false }
-}
-const precheckVisible = ref(false)
-const prechecking = ref(false)
-const precheckResult = ref<any>(null)
-
-async function runPrecheck() {
-  precheckVisible.value = true
-  prechecking.value = true
-  precheckResult.value = null
-  try {
-    const res = await aiApi.precheck({ stage, content: { ...form } })
-    precheckResult.value = res.data
-  } catch { /* 已提示 */ }
-  finally { prechecking.value = false }
 }
 
 // 每个路由实例只处理一个阶段；提交的第二步可能在用户切页后才执行。
@@ -144,6 +130,31 @@ const operation = ref<'save' | 'submit' | 'withdraw' | null>(null)
 const form = reactive<Record<string, string>>({})
 const canEdit = computed(() => !!view.value?.can_edit && !failed.value)
 const canWithdraw = computed(() => !!view.value?.can_withdraw && !failed.value)
+const precheckVisible = ref(false)
+const precheckResult = ref<any>(null)
+// 标题、单选项和原样套用的进度模板不能代表学生已撰写正文。
+const writtenLength = computed(() => primaryFields.reduce((length, field) => {
+  if (!field.textarea) return length
+  const text = form[field.key]?.trim() || ''
+  if (field.key === 'schedule_plan' && text === DEFAULT_OPENING_SCHEDULE) return length
+  return length + text.replace(/\s/g, '').length
+}, 0))
+const precheckPayload = computed(() =>
+  canEdit.value && operation.value !== 'submit' && writtenLength.value > 0
+    ? { stage, content: { ...form } }
+    : null,
+)
+const missingRequired = computed(() => primaryFields.filter(f => f.required && !form[f.key]?.trim()))
+
+function focusField(key: string) {
+  document.getElementById(`stage-field-${key}`)?.focus()
+}
+
+watch([precheckPayload, aiEnabled], () => {
+  precheckVisible.value = false
+  precheckResult.value = null
+})
+
 const deadlineText = computed(() => {
   const info = view.value?.deadline_info
   if (!info?.deadline) return ''
@@ -185,8 +196,8 @@ async function loadVersions() {
 async function persist(action: 'save' | 'submit') {
   if (!canEdit.value || operation.value) return
   if (action === 'submit') {
-    const missing = conf.fields.find(f => f.required && !form[f.key]?.trim())
-    if (missing) { ElMessage.warning(`请填写${missing.label}`); return }
+    const missing = missingRequired.value[0]
+    if (missing) { focusField(missing.key); ElMessage.warning(`请填写${missing.label}`); return }
   }
   operation.value = action
   try {
@@ -308,14 +319,13 @@ onBeforeUnmount(() => { mounted = false })
                 <el-button link type="primary" size="small" @click="applyDefaultSchedule">套用校标 7 阶段时间模板</el-button>
               </div>
             </template>
-            <el-input v-model="form[f.key]" :type="f.textarea ? 'textarea' : 'text'" :rows="f.rows || 3" :placeholder="f.placeholder || `请输入${f.label}`" />
+            <el-input :id="`stage-field-${f.key}`" v-model="form[f.key]" :type="f.textarea ? 'textarea' : 'text'" :rows="f.rows || 3" :placeholder="f.placeholder || `请输入${f.label}`" />
           </el-form-item>
           <el-collapse v-if="extraFields.length" class="extra-fields"><el-collapse-item title="补充材料"><el-form-item v-for="f in extraFields" :key="f.key" :label="f.label"><el-input v-model="form[f.key]" type="textarea" :rows="3" :placeholder="f.placeholder || `请输入${f.label}`" /></el-form-item></el-collapse-item></el-collapse>
         </el-form>
         <div v-if="canEdit" class="form-actions">
           <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
           <TerminologyChecker :fields="form" :field-labels="fieldLabelMap" :disabled="!!operation" @apply-fix="applyTerminologyFix" />
-          <el-button v-if="aiEnabled" plain type="primary" :loading="prechecking" :disabled="!!operation" @click="runPrecheck">AI 提交前规范预审</el-button>
           <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交审核</el-button>
           <el-button v-if="view?.id" plain :loading="exporting" @click="exportDocx">导出 Word</el-button>
           <el-button v-if="(view?.current_version || 0) >= 2" plain @click="diffVisible = true">历史版本对比</el-button>
@@ -326,11 +336,36 @@ onBeforeUnmount(() => { mounted = false })
         </div>
       </template>
     </section>
-    <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState" :history="view?.review_history" @retry-versions="loadVersions" />
+    <div class="stage-insights">
+      <AiSuggestion
+        v-if="canEdit"
+        v-slot="{ result }"
+        scene="stage_precheck"
+        title="阶段材料预审"
+        :payload="precheckPayload"
+        :auto="writtenLength >= 32"
+        :delay="2600"
+        hint="正文写满 32 字后，停笔片刻即可查看缺项和修改建议。"
+      >
+        <p class="precheck-summary">{{ result.summary }}</p>
+        <div v-if="missingRequired.length" class="precheck-missing">
+          <span>待补必填项</span>
+          <el-button
+            v-for="field in missingRequired" :key="field.key"
+            link type="primary" size="small" @click="focusField(field.key)"
+          >{{ field.label }}</el-button>
+        </div>
+        <p v-else-if="result.missing_sections?.length" class="precheck-advice">{{ result.missing_sections[0] }}</p>
+        <p v-if="result.format_issues?.length || result.actionable_tips?.length" class="precheck-advice">
+          {{ result.format_issues?.[0] || result.actionable_tips[0] }}
+        </p>
+        <el-button link type="primary" size="small" @click="precheckResult = result; precheckVisible = true">查看完整预审报告</el-button>
+      </AiSuggestion>
+      <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState" :history="view?.review_history" @retry-versions="loadVersions" />
+    </div>
     <VersionDiffViewer v-model="diffVisible" :stage="stage" role="student" />
-    <el-drawer v-model="precheckVisible" title="AI 提交前规范预审报告" size="540px" append-to-body>
-      <div v-loading="prechecking" style="min-height: 200px">
-        <template v-if="precheckResult">
+    <el-drawer v-model="precheckVisible" title="提交前规范预审报告" size="min(540px, 100vw)" append-to-body>
+      <div v-if="precheckResult" class="precheck-report">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:#fafaf8;border:1px solid #e6e6e1;border-radius:9px;margin-bottom:14px">
             <div>
               <div style="font-size:12px;color:#71717a">规范度参考评分</div>
@@ -361,13 +396,43 @@ onBeforeUnmount(() => { mounted = false })
               <li v-for="(item, idx) in precheckResult.actionable_tips" :key="idx">{{ item }}</li>
             </ul>
           </div>
-        </template>
       </div>
     </el-drawer>
   </div>
 </template>
 
 <style scoped>
+.stage-insights {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-self: start;
+  min-width: 0;
+  gap: 14px;
+}
+.stage-insights :deep(.ai-suggestion) { margin: 0; }
+@media (min-width: 801px) {
+  .stage-insights { position: sticky; top: 0; }
+}
+.precheck-summary, .precheck-advice {
+  margin: 0 0 8px;
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.precheck-report { overflow-wrap: anywhere; }
+.precheck-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 8px;
+  color: #925b0a;
+}
+.precheck-missing .el-button { margin: 0; }
+.student-form .form-actions { flex-wrap: wrap; }
 .stage-head-row {
   display: flex;
   align-items: flex-end;

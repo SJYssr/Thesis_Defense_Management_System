@@ -97,6 +97,7 @@ jobs:
 
       - name: 验证提醒与练习录音
         run: |
+          node scripts/verify-auto-suggestion.mjs
           node scripts/verify-teacher-progress-reminder.mjs
           node scripts/verify-practice-recorder.mjs
           node scripts/verify-practice-reminders.mjs

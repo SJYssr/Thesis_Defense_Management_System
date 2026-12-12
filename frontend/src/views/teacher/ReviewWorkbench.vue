@@ -4,8 +4,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useReviewDetail } from '@/utils/useReviewDetail'
 import { deferralApi, evaluationApi, reviewApi } from '@/api/defense'
-import { aiEnabled } from '@/stores/app'
-import { streamWorkflowAssist } from '@/utils/aiWorkflow'
+import AiDraftSuggestion from '@/components/AiDraftSuggestion.vue'
+import AiSuggestion from '@/components/AiSuggestion.vue'
 
 const queue = ref<any[]>([])
 const queueState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -31,47 +31,6 @@ const comment = ref('')
 const qaMinutes = ref('')
 const savingMinutes = ref(false)
 const submitting = ref(false)
-const aiQuestionsLoading = ref(false)
-const aiQuestions = ref<any[]>([])
-const aiMinutesPolishing = ref(false)
-
-async function generateDefenseQuestions() {
-  if (!detail.value?.assignment?.id || aiQuestionsLoading.value) return
-  aiQuestionsLoading.value = true
-  aiQuestions.value = []
-  try {
-    const res = await streamWorkflowAssist('defense_questions', {
-      assignment_id: detail.value.assignment.id,
-    }, { onError: (m) => ElMessage.warning(m) })
-    if (Array.isArray(res?.questions)) aiQuestions.value = res.questions
-  } catch (e: any) {
-    ElMessage.warning(e?.message || 'AI 追问建议暂不可用')
-  } finally {
-    aiQuestionsLoading.value = false
-  }
-}
-
-async function polishQaMinutes() {
-  if (qaMinutes.value.trim().length < 4) {
-    ElMessage.warning('请先在纪要框中输入现场速记要点')
-    return
-  }
-  aiMinutesPolishing.value = true
-  try {
-    const res = await streamWorkflowAssist('defense_minutes_polish', {
-      qa_minutes: qaMinutes.value,
-    }, { onError: (m) => ElMessage.warning(m) })
-    if (res?.polished_minutes) {
-      qaMinutes.value = res.polished_minutes
-      ElMessage.success('已整理为规范答辩问答纪要，请核对后点击保存')
-    }
-  } catch (e: any) {
-    ElMessage.warning(e?.message || 'AI 整理纪要暂不可用')
-  } finally {
-    aiMinutesPolishing.value = false
-  }
-}
-
 const mySubmitted = computed(() => queue.value.filter((q) => ['SUBMITTED'].includes(q.my_score?.status)))
 const todo = computed(() => queue.value.filter((q) => !q.my_score || !['SUBMITTED'].includes(q.my_score.status)))
 
@@ -92,15 +51,16 @@ watch(detail, record => {
   Object.assign(scores, record.my_score?.scores || {})
   comment.value = record.my_score?.comment || ''
   qaMinutes.value = record.assignment?.qa_minutes || ''
-  aiQuestions.value = []
 }, { flush: 'sync' })
 
 async function saveMinutes() {
   if (savingMinutes.value || !detail.value?.assignment?.id) return
   savingMinutes.value = true
   try {
-    await reviewApi.saveMinutes(detail.value.assignment.id, qaMinutes.value)
-    detail.value.assignment.qa_minutes = qaMinutes.value
+    const record = detail.value
+    const notes = qaMinutes.value
+    await reviewApi.saveMinutes(record.assignment.id, notes)
+    record.assignment.qa_minutes = notes
     ElMessage.success('答辩问答纪要已保存')
   } catch { /* 已提示 */ }
   finally { savingMinutes.value = false }
@@ -423,23 +383,24 @@ onMounted(() => {
           </div>
         </div>
 
-        <div v-if="aiEnabled" class="ai-q-panel">
-          <div class="ai-q-head">
-            <span>AI 现场答辩追问建议{{ detail.session.is_blind ? '（盲审脱敏模式）' : '' }}</span>
-            <el-button size="small" type="primary" plain :loading="aiQuestionsLoading" @click="generateDefenseQuestions">
-              {{ aiQuestions.length ? '重新生成追问' : '生成 4 道高区分度提问' }}
-            </el-button>
-          </div>
-          <div v-if="aiQuestions.length" class="ai-q-list">
-            <div v-for="(q, i) in aiQuestions" :key="i" class="ai-q-item">
+        <AiSuggestion
+          v-if="detailVisible" scene="defense_questions" title="现场追问建议"
+          :payload="{ assignment_id: detail.assignment.id }"
+          :auto="detail.my_score?.status !== 'SUBMITTED' && ['PUBLISHED', 'IN_PROGRESS'].includes(detail.session.status)
+            && ['SCHEDULED', 'ATTENDED', 'RETAKE'].includes(detail.assignment.seat_status)"
+          hint="需要时可根据评审材料生成追问。"
+          v-slot="{ result }"
+        >
+          <div class="ai-q-list">
+            <div v-for="(q, i) in result.questions" :key="i" class="ai-q-item">
               <div class="ai-q-top">
-                <b>Q{{ i + 1 }}：{{ q.question }}</b>
+                <b>Q{{ Number(i) + 1 }}：{{ q.question }}</b>
                 <el-tag v-if="q.focus" size="small" effect="plain">{{ q.focus }}</el-tag>
               </div>
               <div v-if="q.expected_points" class="ai-q-pt">考察要点：{{ q.expected_points }}</div>
             </div>
           </div>
-        </div>
+        </AiSuggestion>
 
         <div class="block-title">评分表（{{ detail.rubric ? `v${detail.rubric.version} · 最低评委 ${detail.rubric.min_examiners} 人` : '未配置' }}）</div>
         <template v-if="detail.rubric">
@@ -459,12 +420,7 @@ onMounted(() => {
         </template>
         <el-alert v-else type="warning" title="本学年未配置启用的评分表，无法评分" />
 
-        <div class="block-title" style="display:flex;align-items:center;justify-content:space-between">
-          <span>答辩现场提问与回答纪要</span>
-          <el-button v-if="aiEnabled" link type="primary" size="small" :loading="aiMinutesPolishing" @click="polishQaMinutes">
-            AI 一键整理速记为规范纪要
-          </el-button>
-        </div>
+        <div class="block-title">答辩现场提问与回答纪要</div>
         <el-input
           v-model="qaMinutes"
           type="textarea"
@@ -472,6 +428,13 @@ onMounted(() => {
           maxlength="8000"
           show-word-limit
           placeholder="记录答辩现场评委核心提问及学生作答要点（将同步写入答辩评审签字表，成绩正式发布后学生可见）"
+        />
+        <AiDraftSuggestion
+          v-if="detailVisible && !savingMinutes" :key="detail.assignment.id" v-model="qaMinutes"
+          scene="defense_minutes_polish" title="问答纪要整理" :limit="8000"
+          :payload="qaMinutes.trim().length >= 4 ? { assignment_id: detail.assignment.id, qa_minutes: qaMinutes.trim() } : null"
+          :auto="qaMinutes.replace(/\s/g, '').length >= 16 && qaMinutes !== (detail.assignment.qa_minutes || '')"
+          hint="新增或修改速记满 16 字后，停笔时自动整理问答。"
         />
         <div class="foot-actions">
           <el-button plain type="primary" :loading="savingMinutes" @click="saveMinutes">保存问答纪要</el-button>
@@ -495,8 +458,6 @@ onMounted(() => {
 .score-total b { color: #1878fd; font-size: 16px; }
 .foot-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px; }
 .locked-tip { text-align: right; color: #909399; font-size: 12px; padding-top: 10px; }
-.ai-q-panel { margin-top: 14px; padding: 12px 14px; background: #f4faf7; border: 1px solid #d7e5de; border-radius: 8px; }
-.ai-q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: #1b5e4a; }
 .ai-q-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .ai-q-item { background: #fff; border: 1px solid #e6e6e1; border-radius: 7px; padding: 8px 10px; font-size: 12.5px; }
 .ai-q-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; line-height: 1.5; color: #18181b; }
