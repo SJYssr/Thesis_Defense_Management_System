@@ -154,6 +154,8 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
 
     has_coach = _contains_any(lower, _DEFENSE_COACH_KEYWORDS)
     has_workflow = _contains_any(lower, _WORKFLOW_KEYWORDS)
+    has_changes = clean_role in ("TEACHER", "ADMIN") and _contains_any(lower, ("换题", "改题申请", "缓答辩", "推优", "优秀论文评选"))
+    has_workflow = has_workflow or has_changes
     has_vector = _contains_any(lower, _VECTOR_OPS_KEYWORDS)
     has_knowledge = _contains_any(lower, _KNOWLEDGE_KEYWORDS)
 
@@ -237,6 +239,9 @@ def route_query(query: str, role: str = "STUDENT") -> RouteDecision:
             reason = "识别到论文/报告/源码/答辩规范知识检索诉求，由 Agent-RAG 专家通过 RediSearch 混合检索并核验引用。"
         role_scope = "当前服务对象为学生本人，涉及论文/报告/规范内容时必须标注 [n] 来源编号，不得编造不存在的出处。"
 
+    if has_changes and "get_excellence_and_changes_overview" in tools:
+        tools.remove("get_excellence_and_changes_overview")
+        tools.insert(0, "get_excellence_and_changes_overview")
     spec = SPECIALISTS[primary]
     collab_labels = "、".join(SPECIALISTS[c]["label"] for c in collaborators) or "无"
     specialist_note = (

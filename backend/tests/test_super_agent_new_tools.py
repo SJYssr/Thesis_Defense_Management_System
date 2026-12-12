@@ -16,9 +16,17 @@ from app.models.business import (
     GraduationSchedule,
     GraduationTopic,
     TaskBook,
+    TopicChangeRequest,
     TopicSelection,
 )
-from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSession
+from app.models.defense import (
+    DefenseAssignment,
+    DefenseDeferralRequest,
+    DefenseExaminer,
+    DefenseResult,
+    DefenseSession,
+    ExcellenceNomination,
+)
 from app.models.system import SystemConfig
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 
@@ -82,6 +90,45 @@ class SuperAgentNewToolsTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
+
+    def test_changes_overview_uses_current_year_owner_and_published_result(self):
+        self.db.add_all([
+            GraduationCycle(id=41, student_id=21, academic_year="2026", teacher_id=11, status="ACTIVE"),
+            GraduationCycle(id=42, student_id=20, academic_year="2025", teacher_id=10, status="COMPLETED"),
+            DefenseResult(id=90, cycle_id=40, assignment_id=82, stage="FINAL", score=93, status="PUBLISHED", decision="PASS"),
+            ExcellenceNomination(
+                id=91, cycle_id=40, student_id=20, teacher_id=10, academic_year="2026",
+                final_score=98, nomination_reason="申请详情", nominated_by=2, award_level="COLLEGE", status="APPROVED",
+            ),
+            TopicChangeRequest(
+                id=92, cycle_id=41, student_id=21, teacher_id=11, change_type="TITLE_ADJUST",
+                old_topic_id=32, reason="保密申请", status="PENDING_ADMIN",
+            ),
+            DefenseDeferralRequest(
+                id=93, cycle_id=40, student_id=20, teacher_id=10, stage="FINAL", reason="保密申请", status="PENDING_TEACHER",
+            ),
+            DefenseDeferralRequest(
+                id=94, cycle_id=42, student_id=20, teacher_id=10, stage="FINAL", reason="历史申请", status="APPROVED",
+            ),
+        ])
+        self.db.commit()
+        name = "get_excellence_and_changes_overview"
+        teacher = AgentContext(role="TEACHER", teacher_id=10, user_id=2)
+        admin = AgentContext(role="ADMIN", user_id=1)
+        for ctx in (teacher, admin):
+            decision = route_query("优秀论文评选和缓答辩申请进展", ctx.role)
+            self.assertEqual(decision.recommended_tools[0], name)
+            toolbox = toolbox_for_role(ctx.role)
+            data = toolbox.execute(name, self.db, ctx, {"limit": 1})
+            self.assertEqual(data["topic_changes"]["pending_admin"], int(ctx.role == "ADMIN"))
+            self.assertEqual(data["defense_deferrals"]["total"], 1)
+            self.assertEqual(data["defense_deferrals"]["pending_teacher"], 1)
+            self.assertEqual(data["excellence_nominations"]["approved_college"], 1)
+            self.assertEqual(data["excellence_nominations"]["top_items"][0]["final_score"], 93)
+            self.assertNotIn("申请", str(data))
+            self.assertIn("error", toolbox.execute(name, self.db, ctx, {"limit": 99}))
+        student = AgentContext(role="STUDENT", user_id=4, student_id=20)
+        self.assertIn("error", toolbox_for_role("STUDENT").execute(name, self.db, student, {}))
 
     def test_role_isolation_and_outputs(self):
         # 1. 学生视角: 只能查自己任务书与查重, 无权调用 proposal/blind 工具
