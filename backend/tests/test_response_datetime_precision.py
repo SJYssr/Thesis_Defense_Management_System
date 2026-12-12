@@ -1,7 +1,7 @@
 """全局响应时间精度单测: 确保所有 API 返回的时间最小精度为秒，绝不透出微秒."""
-from datetime import datetime
 import json
 import unittest
+from datetime import datetime
 
 from app.core.response import ResponseUtil, strip_datetime_microseconds
 

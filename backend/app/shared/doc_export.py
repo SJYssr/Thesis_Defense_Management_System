@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Iterable
 
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT

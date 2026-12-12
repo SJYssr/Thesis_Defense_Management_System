@@ -106,6 +106,7 @@ from app.modules.file.router import router as file_router  # noqa: E402
 from app.modules.final_defense.router import admin_router as final_admin  # noqa: E402
 from app.modules.final_defense.router import student_router as final_student  # noqa: E402
 from app.modules.final_defense.router import teacher_router as final_teacher  # noqa: E402
+from app.modules.guidance.router import router as guidance_router  # noqa: E402
 from app.modules.material.router import admin_router as material_admin  # noqa: E402
 from app.modules.material.router import router as material_router  # noqa: E402
 from app.modules.material.router import teacher_router as material_teacher  # noqa: E402
@@ -126,7 +127,6 @@ from app.modules.selection.router import teacher_router as sel_teacher_router  #
 from app.modules.sysconfig.router import router as sysconfig_router  # noqa: E402
 from app.modules.task.router import router as task_router  # noqa: E402
 from app.modules.taskbook.router import router as taskbook_router  # noqa: E402
-from app.modules.guidance.router import router as guidance_router  # noqa: E402
 from app.modules.topic.router import admin_router as topic_admin_router  # noqa: E402
 from app.modules.topic.router import router as topic_router  # noqa: E402
 from app.modules.topic.router import student_router as topic_student_router  # noqa: E402
