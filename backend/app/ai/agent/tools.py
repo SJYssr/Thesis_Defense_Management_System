@@ -1098,63 +1098,71 @@ def _get_proposal_and_blind_overview(db: Session, ctx: AgentContext, limit: Any 
 
 def _get_excellence_and_changes_overview(db: Session, ctx: AgentContext, limit: int = 10) -> dict:
     """教务/教师查询当前学年换题申请、缓答辩申请与优秀毕业论文推优评选概况."""
-    from app.models.business import TopicChangeRequest
-    from app.models.defense import DefenseDeferralRequest, ExcellenceNomination
+    from sqlalchemy import func
+
+    from app.models.business import GraduationCycle, TopicChangeRequest
+    from app.models.defense import DefenseDeferralRequest, DefenseResult, ExcellenceNomination
+    from app.models.enums import ResultStatus
     from app.shared.cycle import academic_year_for
 
     role = (ctx.role or "STUDENT").upper()
     if role not in ("ADMIN", "TEACHER"):
         raise AgentToolError("该工具仅面向教务管理员或指导教师")
     year = academic_year_for(db)
-    cap = _clamp_top_k(limit, 10)
+    cap = _clean_top_k(limit, default=10)
 
-    tc_stmt = (
-        select(TopicChangeRequest)
-        .join(GraduationCycle, GraduationCycle.id == TopicChangeRequest.cycle_id)
-        .where(GraduationCycle.academic_year == year)
-    )
-    def_stmt = (
-        select(DefenseDeferralRequest)
-        .join(GraduationCycle, GraduationCycle.id == DefenseDeferralRequest.cycle_id)
-        .where(GraduationCycle.academic_year == year)
-    )
-    exc_stmt = select(ExcellenceNomination).where(ExcellenceNomination.academic_year == year)
+    # 仅按状态取聚合数，不把整届申请理由、附件和评语加载到助手进程。
+    def counts(model):
+        stmt = (
+            select(model.status, func.count(model.id))
+            .join(GraduationCycle, GraduationCycle.id == model.cycle_id)
+            .where(GraduationCycle.academic_year == year)
+            .group_by(model.status)
+        )
+        if role == "TEACHER":
+            stmt = stmt.where(model.teacher_id == ctx.teacher_id)
+        totals = dict(db.execute(stmt).all())
+        return {
+            "total": sum(totals.values()),
+            "pending_teacher": totals.get("PENDING_TEACHER", 0),
+            "pending_admin": totals.get("PENDING_ADMIN", 0),
+            "approved": totals.get("APPROVED", 0),
+        }
+
+    nomination = ExcellenceNomination
+    scope = [nomination.academic_year == year]
     if role == "TEACHER":
-        tc_stmt = tc_stmt.where(TopicChangeRequest.teacher_id == ctx.teacher_id)
-        def_stmt = def_stmt.where(DefenseDeferralRequest.teacher_id == ctx.teacher_id)
-        exc_stmt = exc_stmt.where(ExcellenceNomination.teacher_id == ctx.teacher_id)
+        scope.append(nomination.teacher_id == ctx.teacher_id)
+    awards = db.execute(
+        select(nomination.status, nomination.award_level, func.count(nomination.id))
+        .where(*scope).group_by(nomination.status, nomination.award_level)
+    ).all()
 
-    tc_rows = db.scalars(tc_stmt.order_by(TopicChangeRequest.id.desc())).all()
-    def_rows = db.scalars(def_stmt.order_by(DefenseDeferralRequest.id.desc())).all()
-    exc_rows = db.scalars(exc_stmt.order_by(ExcellenceNomination.final_score.desc(), ExcellenceNomination.id.desc())).all()
-
+    # 最多返回十条，成绩跟随当前已发布的终期结论，不能沿用推优时的快照。
+    latest_id = (
+        select(func.max(DefenseResult.id))
+        .where(
+            DefenseResult.cycle_id == nomination.cycle_id, DefenseResult.stage == "FINAL",
+            DefenseResult.status == ResultStatus.PUBLISHED.value,
+        )
+        .correlate(nomination).scalar_subquery()
+    )
+    top = db.execute(
+        select(nomination.award_level, DefenseResult.score.label("final_score"), nomination.status)
+        .join(DefenseResult, DefenseResult.id == latest_id)
+        .where(*scope, DefenseResult.decision == "PASS", DefenseResult.score.is_not(None))
+        .order_by(DefenseResult.score.desc(), nomination.id.desc()).limit(cap)
+    ).mappings().all()
     return {
         "academic_year": year,
-        "topic_changes": {
-            "total": len(tc_rows),
-            "pending_teacher": sum(1 for r in tc_rows if r.status == "PENDING_TEACHER"),
-            "pending_admin": sum(1 for r in tc_rows if r.status == "PENDING_ADMIN"),
-            "approved": sum(1 for r in tc_rows if r.status == "APPROVED"),
-        },
-        "defense_deferrals": {
-            "total": len(def_rows),
-            "pending_teacher": sum(1 for r in def_rows if r.status == "PENDING_TEACHER"),
-            "pending_admin": sum(1 for r in def_rows if r.status == "PENDING_ADMIN"),
-            "approved": sum(1 for r in def_rows if r.status == "APPROVED"),
-        },
+        "topic_changes": counts(TopicChangeRequest),
+        "defense_deferrals": counts(DefenseDeferralRequest),
         "excellence_nominations": {
-            "total": len(exc_rows),
-            "nominated": sum(1 for r in exc_rows if r.status == "NOMINATED"),
-            "approved_college": sum(1 for r in exc_rows if r.status == "APPROVED" and r.award_level == "COLLEGE"),
-            "approved_university": sum(1 for r in exc_rows if r.status == "APPROVED" and r.award_level == "UNIVERSITY"),
-            "top_items": [
-                {
-                    "award_level": r.award_level,
-                    "final_score": r.final_score,
-                    "status": r.status,
-                }
-                for r in exc_rows[:cap]
-            ],
+            "total": sum(n for _, _, n in awards),
+            "nominated": sum(n for status, _, n in awards if status == "NOMINATED"),
+            "approved_college": sum(n for status, level, n in awards if status == "APPROVED" and level == "COLLEGE"),
+            "approved_university": sum(n for status, level, n in awards if status == "APPROVED" and level == "UNIVERSITY"),
+            "top_items": [dict(row) for row in top],
         },
     }
 
