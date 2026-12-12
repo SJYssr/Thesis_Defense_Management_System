@@ -98,10 +98,16 @@
             </ol>
             <p class="suggestion-text">{{ result.reference_materials }}</p>
           </details>
-          <el-button v-if="hasEmptyFields" size="small" type="primary" plain
-                     @click="apply(() => fillEmptyFields(result))">仅填入空白栏目</el-button>
-          <span>已有内容将保留，请核实日期和文献来源。</span>
+          <el-button v-if="mergeDraft(result)" size="small" type="primary" plain
+                     @click="apply(() => adoptDraft(result))">
+            {{ current.status === 'NOT_CREATED' ? '采用草稿，保留手写内容' : '仅填入空白栏目' }}
+          </el-button>
+          <span>请核实周次和参考资料，再保存或下发。</span>
         </AiSuggestion>
+        <div v-if="undoDraft" class="draft-undo">
+          已填入建议，继续编辑后将无法撤销。
+          <el-button link type="primary" size="small" @click="restoreDraft">撤销填入</el-button>
+        </div>
 
         <el-form label-position="top" class="tb-form">
           <el-form-item label="一、研究（设计）目的与任务（必填）">
@@ -167,11 +173,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { taskBookApi } from '@/api/business'
 import { aiApi } from '@/api/common'
 import AiSuggestion from '@/components/AiSuggestion.vue'
+import { mergeTaskBook, type TaskBookDraft, type ScheduleItem } from '@/utils/taskBookDraft'
 import TerminologyChecker from '@/components/TerminologyChecker.vue'
 
 import { usePagedList } from '@/utils/usePagedList'
@@ -204,17 +211,34 @@ const editForm = reactive({
   schedule_arrangement: '',
   reference_materials: '',
 })
-interface ScheduleItem { seq: number; date_range: string; tasks: string }
 const scheduleItems = ref<ScheduleItem[]>([])
-const emptySchedule = computed(() => scheduleItems.value.every(item => !item.date_range.trim() && !item.tasks.trim()))
-const hasEmptyFields = computed(() => emptySchedule.value || !editForm.main_tasks.trim()
-  || !editForm.basic_requirements.trim() || !editForm.reference_materials.trim())
-
-function fillEmptyFields(draft: { main_tasks: string; basic_requirements: string; reference_materials: string; schedule_items: ScheduleItem[] }) {
-  for (const key of ['main_tasks', 'basic_requirements', 'reference_materials'] as const) {
-    if (!editForm[key].trim()) editForm[key] = draft[key]
-  }
-  if (emptySchedule.value) scheduleItems.value = draft.schedule_items.map(row => ({ ...row }))
+const initialDraft = ref<TaskBookDraft | null>(null)
+const undoDraft = ref<TaskBookDraft | null>(null)
+const editedDraft = computed(() => ({
+  main_tasks: editForm.main_tasks,
+  basic_requirements: editForm.basic_requirements,
+  reference_materials: editForm.reference_materials,
+  schedule_items: scheduleItems.value.map(item => ({ ...item })),
+}))
+watch([editedDraft, drawerVisible], () => { undoDraft.value = null }, { flush: 'sync' })
+function mergeDraft(draft: TaskBookDraft) {
+  return initialDraft.value && mergeTaskBook(
+    initialDraft.value, editedDraft.value, draft, current.value.status === 'NOT_CREATED',
+  )
+}
+function setDraft({ schedule_items, ...fields }: TaskBookDraft) {
+  Object.assign(editForm, fields)
+  scheduleItems.value = schedule_items.map(item => ({ ...item }))
+}
+function adoptDraft(draft: TaskBookDraft) {
+  const merged = mergeDraft(draft)
+  if (!merged) return
+  const before = editedDraft.value
+  setDraft(merged)
+  undoDraft.value = before
+}
+function restoreDraft() {
+  if (undoDraft.value) setDraft(undoDraft.value)
 }
 
 const isEditable = computed(() => current.value && ['NOT_CREATED', 'DRAFT'].includes(current.value.status))
@@ -271,6 +295,7 @@ async function openEditor(row: any) {
       date_range: String(it.date_range || ''),
       tasks: String(it.tasks || ''),
     }))
+    initialDraft.value = editedDraft.value
     drawerVisible.value = true
   } catch { /* 已提示 */ }
 }
@@ -325,6 +350,7 @@ onMounted(load)
 </script>
 
 <style scoped>
+.draft-undo { font-size: 13px; margin: 0 0 12px; color: #526660; }
 .tb-page { min-width: 0; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
 .page-head h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; color: #18181b; }
