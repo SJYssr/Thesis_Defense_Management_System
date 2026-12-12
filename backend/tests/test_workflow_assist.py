@@ -38,6 +38,7 @@ from app.models.defense import (
 from app.models.system import SystemConfig
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.ai.router import router as ai_router
+from app.shared.terminology import DEFAULT_TASK_BOOK_SCHEDULE_ITEMS
 
 
 def _parse_sse(raw: str) -> list[tuple[str, dict | str]]:
@@ -178,14 +179,36 @@ class WorkflowAssistTests(unittest.TestCase):
             prepared = service.preflight(**args)
             self.assertNotIn("未发布", prepared[1])
             self.assertEqual(len(prepared[2]["similar_topics"]), 1)
-            with patch("app.ai.workflow_assist.LLMFactory.get", side_effect=RuntimeError("敏感信息")):
-                events = {e["event"]: e["data"] for e in service.stream(**args, prepared=prepared)}
+            with patch("app.ai.workflow_assist.LLMFactory.get", side_effect=RuntimeError("敏感信息")) as get_llm:
+                stream = service.stream(**args, prepared=prepared)
+                self.assertEqual(next(stream)["event"], "stage")
+                meta = next(stream)
+                self.assertEqual(meta["event"], "meta")
+                self.assertEqual(meta["data"]["compared_count"], 1)
+                self.assertEqual(meta["data"]["similar_topics"][0]["title"], title)
+                get_llm.assert_not_called()
+                events = {e["event"]: e["data"] for e in stream}
             self.assertNotIn("敏感信息", str(events))
             self.assertNotIn("未发布", str(events))
             self.assertTrue(events["result"]["degraded"])
             self.assertEqual(events["result"]["similar_topics"][0]["similarity"], 100)
             self.assertNotIn("score", events["result"])
             self.assertEqual(events["done"]["status"], "FAILED")
+
+    def test_task_book_keeps_school_calendar_and_requires_nine_concrete_tasks(self):
+        with self.SessionLocal() as db:
+            *_, parse = WorkflowAssistService(db).preflight(
+                scene="task_book_draft", payload={"cycle_id": self.cycle_id}, user=self.t1,
+            )
+            tasks = [f"交付成果 {i}" for i in range(1, 10)]
+            data = {"main_tasks": "目标", "basic_requirements": "要求", "schedule_items": tasks}
+            result = parse(json.dumps(data), {})
+            self.assertEqual(result["schedule_items"], [
+                {**row, "tasks": f"交付成果 {row['seq']}"} for row in DEFAULT_TASK_BOOK_SCHEDULE_ITEMS
+            ])
+            for broken in (tasks[:-1], [*tasks[:-1], "  "], [*tasks[:-1], {"date_range": "自定周次"}]):
+                with self.assertRaises(ValueError):
+                    parse(json.dumps({**data, "schedule_items": broken}), {})
 
     def test_only_pending_owned_records_and_previous_confirmed_weeks(self):
         with self.SessionLocal() as db:

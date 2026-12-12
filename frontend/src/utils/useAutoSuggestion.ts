@@ -1,15 +1,16 @@
 import { nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 
 /** 一次只展示当前材料的建议。输入与生成结果仅保留在组件内，不写浏览器存储。 */
-export function useAutoSuggestion<T>(options: {
+export function useAutoSuggestion<T, M = Record<string, any>>(options: {
   context: () => string | null
   automatic: () => boolean
   visible: () => boolean
   delay: number
   cooldown: number
-  request: (signal: AbortSignal) => Promise<T | null>
+  request: (signal: AbortSignal, onMeta: (meta: M) => void) => Promise<T | null>
 }) {
   const result = shallowRef<T | null>(null)
+  const meta = shallowRef<M | null>(null)
   const state = ref<'idle' | 'waiting' | 'loading' | 'ready' | 'failed' | 'applied'>('idle')
   let pending: ReturnType<typeof setTimeout> | undefined
   let current: AbortController | undefined
@@ -21,6 +22,7 @@ export function useAutoSuggestion<T>(options: {
     current?.abort()
     current = undefined
     result.value = null
+    meta.value = null
     state.value = 'idle'
   }
 
@@ -33,7 +35,9 @@ export function useAutoSuggestion<T>(options: {
     state.value = 'loading'
     nextAllowed = Date.now() + options.cooldown
     try {
-      const data = await options.request(controller.signal)
+      const data = await options.request(controller.signal, value => {
+        if (controller === current && key === options.context()) meta.value = value
+      })
       if (controller !== current || key !== options.context()) return
       result.value = data
       state.value = data ? 'ready' : 'failed'
@@ -73,6 +77,7 @@ export function useAutoSuggestion<T>(options: {
     try {
       mutate()
       result.value = null
+      meta.value = null
       state.value = 'applied'
     } finally {
       void nextTick(() => { applying = false })
@@ -80,5 +85,5 @@ export function useAutoSuggestion<T>(options: {
   }
 
   onScopeDispose(cancel)
-  return { result, state, run, apply }
+  return { result, meta, state, run, apply }
 }

@@ -54,30 +54,37 @@ watch([description, requirements], ([desc, req]) => {
     scene="topic_audit" title="选题体检"
     :payload="payload" :auto="titleLength >= 8" :delay="1800"
     hint="题目满 8 字后，停笔时自动检查相似题目和研究范围。"
-    v-slot="{ result, apply }"
   >
-    <div class="audit-result">
-      <div>
-        <el-tag v-if="result.score != null" size="small" :type="result.score >= 80 ? 'success' : 'warning'">
-          {{ result.score }} 分
-        </el-tag>
-        {{ result.verdict }}
+    <template #context="{ meta }">
+      <div class="local-check" role="status">
+        <span v-if="!meta.compared_count">暂无可比对的已发布题目。</span>
+        <span v-else>已比对 {{ meta.compared_count }} 个已发布题目{{ meta.similar_topics.length ? '，以下仅按题名匹配。' : '，暂无相近题名。' }}</span>
+        <div v-for="item in meta.similar_topics" :key="item.topic_id" class="similar">
+          <strong>题名相似度 {{ item.similarity }}%</strong>
+          <span>{{ item.title }}</span>
+        </div>
       </div>
-      <div v-for="item in result.similar_topics" :key="item.topic_id" class="similar">
-        <strong>题名相似度 {{ item.similarity }}%</strong>
-        <span>{{ item.title }}</span>
+    </template>
+    <template #default="{ result, apply }">
+      <div class="audit-result">
+        <div>
+          <el-tag v-if="result.score != null" size="small" :type="result.score >= 80 ? 'success' : 'warning'">
+            {{ result.score }} 分
+          </el-tag>
+          {{ result.verdict }}
+        </div>
+        <ul v-if="result.risks?.length">
+          <li v-for="(risk, i) in result.risks" :key="i">{{ risk }}</li>
+        </ul>
+        <details v-if="changed(result.polished_description, description) || changed(result.polished_requirements, requirements)">
+          <summary>预览润色建议</summary>
+          <p v-if="changed(result.polished_description, description)"><strong>研究内容</strong>{{ result.polished_description }}</p>
+          <p v-if="changed(result.polished_requirements, requirements)"><strong>研究要求与技术路线</strong>{{ result.polished_requirements }}</p>
+          <span v-if="tooLong(result)">建议超出每栏 {{ limit }} 字的限制，请按需摘取。</span>
+          <el-button v-else size="small" type="primary" plain @click="apply(() => applyPolish(result))">采用以上润色</el-button>
+        </details>
       </div>
-      <ul v-if="result.risks?.length">
-        <li v-for="(risk, i) in result.risks" :key="i">{{ risk }}</li>
-      </ul>
-      <details v-if="changed(result.polished_description, description) || changed(result.polished_requirements, requirements)">
-        <summary>预览润色建议</summary>
-        <p v-if="changed(result.polished_description, description)"><strong>研究内容</strong>{{ result.polished_description }}</p>
-        <p v-if="changed(result.polished_requirements, requirements)"><strong>研究要求与技术路线</strong>{{ result.polished_requirements }}</p>
-        <span v-if="tooLong(result)">建议超出每栏 {{ limit }} 字的限制，请按需摘取。</span>
-        <el-button v-else size="small" type="primary" plain @click="apply(() => applyPolish(result))">采用以上润色</el-button>
-      </details>
-    </div>
+    </template>
   </AiSuggestion>
   <div v-if="undo" class="audit-undo">
     已填入润色内容
@@ -88,6 +95,7 @@ watch([description, requirements], ([desc, req]) => {
 <style scoped>
 .audit-result { display: grid; gap: 6px; line-height: 1.6; overflow-wrap: anywhere; }
 .audit-result ul { margin: 0; padding-left: 18px; }
+.local-check { color: #526660; font-size: 12px; margin-top: 4px; }
 .similar { display: flex; gap: 8px; color: #925b0a; }
 .similar strong { flex: none; font-variant-numeric: tabular-nums; }
 .audit-result summary { color: #1b5e4a; cursor: pointer; font-weight: 600; }

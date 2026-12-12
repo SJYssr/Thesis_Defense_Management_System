@@ -278,9 +278,11 @@ class WorkflowAssistService:
             .limit(300)
         ).all()
         sims = []
+        compared = 0
         for tid, ttitle, tst in existing:
-            if exclude_id and tid == int(exclude_id):
+            if exclude_id and str(tid) == str(exclude_id):
                 continue
+            compared += 1
             score = _title_similarity(title, ttitle)
             if score >= 35.0:
                 sims.append({"topic_id": tid, "title": ttitle, "similarity": score, "status": tst})
@@ -291,8 +293,10 @@ class WorkflowAssistService:
         system = (
             "你是高校本科毕业设计选题评审专家。请用中文评估课题工作量、难度、边界清晰度与工程可行性，"
             "只依据已填写的内容提出修改建议，不能假定具体框架、数据规模或实验结果。"
-            "并输出一个 JSON 对象，包含字段：verdict(一句话结论)、score(0-100整数)、strengths(字符串数组)、"
-            f"risks(字符串数组)、polished_description(润色后的课题简介)、polished_requirements(润色后的技术与成果要求)。\n{term_clause}"
+            "仅输出紧凑 JSON 对象，包含字段：verdict(60字内的结论)、score(0-100整数)、strengths(字符串数组)、"
+            "risks(字符串数组)、polished_description(课题简介)、polished_requirements(技术与成果要求)。"
+            "优点和风险各至多2项，每项40字以内。润色时保留原文关键约束，空白栏目仅按题意建议，每栏建议不超过150字。"
+            f"不要复述相似题目。\n{term_clause}"
         )
         user_p = json.dumps({
             "title": title, "description": desc, "requirements": req,
@@ -325,7 +329,8 @@ class WorkflowAssistService:
                 "terminology": lint,
             }
 
-        return system, user_p, {"similar_topics": top_sims, "terminology_issue_count": lint["issue_count"]}, mock, parser
+        meta = {"similar_topics": top_sims, "compared_count": compared, "terminology_issue_count": lint["issue_count"]}
+        return system, user_p, meta, mock, parser
 
     # ---------- 2. 校标任务书一键起草 ----------
     def _prep_task_book_draft(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -345,10 +350,12 @@ class WorkflowAssistService:
         system = (
             "你是高校毕业设计指导教师助手。请严格按照学校正式《毕业论文（设计）任务书》格式起草完整任务书，"
             "输出严格 JSON，包含 4 个键：\n"
-            "- main_tasks: 字符串，分「一、研究目的」与「二、研究任务（系统需求分析、系统设计、功能开发与实现、系统测试与优化）」\n"
-            "- basic_requirements: 字符串，分「调查研究」「技术与方法」「设计技术要求」「原始资料（数据）」「注意事项」\n"
-            "- schedule_items: 长度为 9 的数组，每项为 {\"seq\": 1..9, \"date_range\": \"第X-Y周\", \"tasks\": \"1...\\n2...\"}\n"
-            "- reference_materials: 字符串，优先列出可核验的官方文档，无法确认的文献留空，不得编造作者、刊名、年份或页码\n"
+            "- main_tasks: 250字内，分「一、研究目的」与「二、研究任务（系统需求分析、系统设计、功能开发与实现、系统测试与优化）」\n"
+            "- basic_requirements: 250字内，分「调查研究」「技术与方法」「设计技术要求」「原始资料（数据）」「注意事项」\n"
+            "- schedule_items: 9个字符串，按给定的校标阶段顺序，每项只写一条与本课题相关、可核验的任务，"
+            "每项35字内，不输出序号或日期。\n"
+            "- reference_materials: 字符串，最多3条与课题相关的真实官方文档名，无法确认则留空，不得编造引文。\n"
+            "只输出紧凑 JSON，禁止补造技术栈、数据规模和验收数值。\n"
             f"{term_clause}"
         )
         user_p = json.dumps({
@@ -356,6 +363,7 @@ class WorkflowAssistService:
             "topic_title": title,
             "topic_description": topic.description if topic else "",
             "topic_requirements": topic.requirements if topic else "",
+            "schedule_template": [item["tasks"] for item in DEFAULT_TASK_BOOK_SCHEDULE_ITEMS],
         }, ensure_ascii=False)
         mock = {
             "main_tasks": (
@@ -384,14 +392,17 @@ class WorkflowAssistService:
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
             items = obj.get("schedule_items")
-            if not isinstance(items, list) or len(items) != 9 or not all(isinstance(it, dict) for it in items):
+            if not isinstance(items, list) or len(items) != len(DEFAULT_TASK_BOOK_SCHEDULE_ITEMS):
                 raise ValueError("任务书进度表缺少校标要求的九个阶段")
+            # 校标序号和周次由系统提供。模型只需按顺序给出各阶段的课题任务。
+            if not all(isinstance(item, str) and item.strip() for item in items):
+                raise ValueError("任务书进度表存在无效任务")
             out = {
                 "main_tasks": _text(obj, "main_tasks"),
                 "basic_requirements": _text(obj, "basic_requirements"),
                 "schedule_items": [
-                    {"seq": idx, "date_range": _text(it, "date_range"), "tasks": _text(it, "tasks")}
-                    for idx, it in enumerate(items, 1)
+                    {**template, "tasks": task.strip()}
+                    for template, task in zip(DEFAULT_TASK_BOOK_SCHEDULE_ITEMS, items, strict=True)
                 ],
                 "reference_materials": _text(obj, "reference_materials", required=False),
             }
@@ -666,7 +677,8 @@ class WorkflowAssistService:
         system = (
             "你是高校本科毕业答辩评委助手。请依据提供的答辩材料（不涉及任何个人身份信息），"
             "每道题应围绕材料中一项具体主张，开题侧重方案，中期侧重进度，终期侧重验证。材料未提及的工作不可视作已完成。"
-            "设计 4 道具有区分度、直击工程与学术深度的现场答辩提问，输出 JSON: "
+            "设计 4 道便于现场口述的追问。每题只问一件事，问题55字以内，考察维度8字以内，"
+            "参考要点仅列出评分时应核实的证据，最多60字，不写示范答案。只输出紧凑 JSON: "
             "{\"questions\": [{\"question\": \"具体问题\", \"focus\": \"考察维度\", \"expected_points\": \"参考作答要点\"}]}。\n"
             f"{term_clause}"
         )

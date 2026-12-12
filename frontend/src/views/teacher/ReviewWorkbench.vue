@@ -395,7 +395,7 @@ onMounted(() => {
             <div v-for="(q, i) in result.questions" :key="i" class="ai-q-item">
               <div class="ai-q-top">
                 <b>Q{{ Number(i) + 1 }}：{{ q.question }}</b>
-                <el-tag v-if="q.focus" size="small" effect="plain">{{ q.focus }}</el-tag>
+                <span v-if="q.focus" class="ai-q-focus">{{ q.focus }}</span>
               </div>
               <div v-if="q.expected_points" class="ai-q-pt">考察要点：{{ q.expected_points }}</div>
             </div>
@@ -461,5 +461,6 @@ onMounted(() => {
 .ai-q-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .ai-q-item { background: #fff; border: 1px solid #e6e6e1; border-radius: 7px; padding: 8px 10px; font-size: 12.5px; }
 .ai-q-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; line-height: 1.5; color: #18181b; }
+.ai-q-focus { flex: none; max-width: 30%; background: #edf5f1; color: #1b5e4a; border-radius: 4px; padding: 1px 6px; font-size: 12px; }
 .ai-q-pt { margin-top: 4px; color: #52525b; font-size: 12px; line-height: 1.5; }
 </style>

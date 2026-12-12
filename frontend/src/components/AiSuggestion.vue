@@ -32,17 +32,20 @@ const key = computed(() => enabled.value && props.payload
   ? JSON.stringify([user.user?.id, user.role, props.scene, props.payload])
   : null)
 
-const { state, result, run, apply } = useAutoSuggestion({
+const { state, result, meta, run, apply } = useAutoSuggestion({
   context: () => key.value,
   automatic: () => preferences.automatic && props.auto && publicConfigLoaded.value,
   visible: () => visible.value,
   delay: props.delay,
   cooldown: props.scene === 'stage_precheck' ? 20000 : 10000,
-  async request(signal) {
+  async request(signal, onMeta) {
     if (!props.payload || !isCurrentSession(generation)) return null
     const data = props.scene === 'stage_precheck'
       ? (await aiApi.precheck(props.payload as Parameters<typeof aiApi.precheck>[0], signal)).data
-      : await streamWorkflowAssist(props.scene, props.payload, { signal })
+      : await streamWorkflowAssist(props.scene, props.payload, {
+          signal,
+          onMeta(value) { if (isCurrentSession(generation)) onMeta(value) },
+        })
     return isCurrentSession(generation) ? data : null
   },
 })
@@ -69,6 +72,7 @@ const { state, result, run, apply } = useAutoSuggestion({
       <span v-else-if="state === 'waiting'">即将分析当前内容</span>
       <span v-else>{{ hint || '内容足够后将自动分析' }}</span>
     </div>
+    <slot v-if="meta" name="context" :meta="meta" />
     <div v-if="result" class="ai-preview">
       <slot :result="result" :apply="apply" />
     </div>
@@ -77,6 +81,9 @@ const { state, result, run, apply } = useAutoSuggestion({
 
 <style scoped>
 .ai-suggestion {
+  --el-color-primary: #1b5e4a;
+  --el-color-primary-light-9: #edf5f1;
+  --el-color-primary-light-5: #97bead;
   margin: 12px 0;
   padding: 12px 14px;
   background: #f5faf8;
