@@ -222,30 +222,20 @@
           </el-form-item>
         </div>
         <el-form-item label="题目背景与研究内容（至少 10 字）" required>
-          <el-input v-model="proposeForm.description" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="请描述自拟题目的来源背景、拟解决的问题与核心功能" />
+          <el-input v-model="proposeForm.description" type="textarea" :rows="4" :maxlength="proposalLimit" show-word-limit placeholder="请描述自拟题目的来源背景、拟解决的问题与核心功能" />
         </el-form-item>
         <el-form-item label="预期成果与技术路线（选填）">
-          <el-input v-model="proposeForm.requirements" type="textarea" :rows="3" maxlength="2000" show-word-limit placeholder="如技术栈、预期交付物、实验指标等" />
+          <el-input v-model="proposeForm.requirements" type="textarea" :rows="3" :maxlength="proposalLimit" show-word-limit placeholder="如技术栈、预期交付物、实验指标等" />
         </el-form-item>
       </el-form>
-      <div v-if="proposeAuditResult || proposeAuditing" style="margin-top:10px;padding:12px;background:#fafaf8;border:1px solid #e6e6e1;border-radius:8px;font-size:12.5px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-          <strong>AI 选题体检与撞题预警</strong>
-          <el-tag v-if="proposeAuditResult" size="small" :type="proposeAuditResult.score >= 80 ? 'success' : 'warning'">{{ proposeAuditResult.score }} 分</el-tag>
-        </div>
-        <div v-if="proposeAuditing && !proposeAuditResult" style="color:#52525b">{{ proposeAuditStream || '正在检索引擎分析相似课题...' }}</div>
-        <template v-else-if="proposeAuditResult">
-          <p style="margin:0 0 8px;color:#27272a;line-height:1.6">{{ proposeAuditResult.verdict }}</p>
-          <div v-if="proposeAuditResult.similar_topics?.length" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-            <el-tag v-for="s in proposeAuditResult.similar_topics" :key="s.topic_id" size="small" :type="s.similarity >= 60 ? 'danger' : 'warning'" effect="plain">
-              相似题：{{ s.title }}（{{ s.similarity }}%）
-            </el-tag>
-          </div>
-          <el-button size="small" type="primary" plain @click="applyProposePolish">一键回填润色内容</el-button>
-        </template>
-      </div>
+      <TopicAuditSuggestion
+        v-if="proposeVisible && !proposing"
+        :title="proposeForm.title"
+        v-model:description="proposeForm.description"
+        v-model:requirements="proposeForm.requirements"
+        :limit="proposalLimit"
+      />
       <template #footer>
-        <el-button v-if="aiEnabled" plain type="primary" :loading="proposeAuditing" @click="runProposeAudit">AI 选题体检</el-button>
         <el-button @click="proposeVisible = false">取消</el-button>
         <el-button type="primary" :loading="proposing" @click="submitPropose">提交自拟申报</el-button>
       </template>
@@ -258,46 +248,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { topicApi, selectionApi } from '@/api/business'
 import { userAdminApi } from '@/api/common'
-import { aiEnabled } from '@/stores/app'
-import { streamWorkflowAssist } from '@/utils/aiWorkflow'
 import { usePagedList } from '@/utils/usePagedList'
-
-const proposeAuditing = ref(false)
-const proposeAuditStream = ref('')
-const proposeAuditResult = ref<any>(null)
-
-async function runProposeAudit() {
-  if (proposeForm.title.trim().length < 4) {
-    ElMessage.warning('请先填写至少 4 个字的自拟题目名称')
-    return
-  }
-  proposeAuditing.value = true
-  proposeAuditStream.value = ''
-  proposeAuditResult.value = null
-  try {
-    await streamWorkflowAssist('topic_audit', {
-      title: proposeForm.title,
-      description: proposeForm.description,
-      requirements: proposeForm.requirements,
-    }, {
-      onDelta: (c) => { proposeAuditStream.value += c },
-      onResult: (r) => { proposeAuditResult.value = r },
-      onError: (m) => ElMessage.warning(m),
-    })
-  } catch (e: any) {
-    ElMessage.warning(e?.message || 'AI 选题体检暂不可用')
-  } finally {
-    proposeAuditing.value = false
-  }
-}
-
-function applyProposePolish() {
-  if (!proposeAuditResult.value) return
-  if (proposeAuditResult.value.polished_description) proposeForm.description = proposeAuditResult.value.polished_description
-  if (proposeAuditResult.value.polished_requirements) proposeForm.requirements = proposeAuditResult.value.polished_requirements
-  ElMessage.success('已回填润色后的题目背景与技术路线')
-}
 import StageStepperBar from '@/components/StageStepperBar.vue'
+import TopicAuditSuggestion from '@/components/TopicAuditSuggestion.vue'
 import ViewModeToggle from '@/components/ViewModeToggle.vue'
 
 function readViewMode(key: string): 'table' | 'card' {
@@ -314,6 +267,7 @@ const teachers = ref<{ id: number; real_name: string; title?: string; department
 const proposals = ref<any[]>([])
 const proposeVisible = ref(false)
 const proposing = ref(false)
+const proposalLimit = 2000
 const proposeForm = reactive({
   teacher_id: null as number | null,
   title: '',

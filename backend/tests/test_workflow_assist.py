@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.ai.llm.factory import MockLLM
-from app.core.exceptions import register_exception_handlers
+from app.ai.workflow_assist import WorkflowAssistService
+from app.core.exceptions import BusinessException, PermissionDeniedException, register_exception_handlers
 from app.core.permissions import CurrentUser, get_current_user
 from app.db.base import Base
 from app.db.session import get_db
@@ -165,6 +166,90 @@ class WorkflowAssistTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.engine.dispose()
+
+    def test_topic_similarity_never_reveals_unpublished_titles_even_if_llm_fails(self):
+        title = "基于 Spark 与微信小程序的餐厅推荐系统设计"
+        with self.SessionLocal() as db:
+            for status in ("PROPOSED", "DRAFT", "CLOSED", "PROPOSAL_REJECTED"):
+                db.add(GraduationTopic(title=title + "未发布", status=status, teacher_id=self.t2.profile_id))
+            db.commit()
+            service = WorkflowAssistService(db)
+            args = {"scene": "topic_audit", "payload": {"title": title}, "user": self.s1}
+            prepared = service.preflight(**args)
+            self.assertNotIn("未发布", prepared[1])
+            self.assertEqual(len(prepared[2]["similar_topics"]), 1)
+            with patch("app.ai.workflow_assist.LLMFactory.get", side_effect=RuntimeError("敏感信息")):
+                events = {e["event"]: e["data"] for e in service.stream(**args, prepared=prepared)}
+            self.assertNotIn("敏感信息", str(events))
+            self.assertNotIn("未发布", str(events))
+            self.assertTrue(events["result"]["degraded"])
+            self.assertEqual(events["result"]["similar_topics"][0]["similarity"], 100)
+            self.assertNotIn("score", events["result"])
+            self.assertEqual(events["done"]["status"], "FAILED")
+
+    def test_only_pending_owned_records_and_previous_confirmed_weeks(self):
+        with self.SessionLocal() as db:
+            for week, status in [(1, "CONFIRMED"), (2, "PENDING_FEEDBACK"), (4, "CONFIRMED")]:
+                db.add(GuidanceRecord(
+                    student_id=self.s1.profile_id, teacher_id=self.t1.profile_id, cycle_id=self.cycle_id,
+                    week_no=week, guidance_date=date.today(), status=status, student_summary=f"第{week}周",
+                ))
+            db.commit()
+            service = WorkflowAssistService(db)
+            args = {"scene": "guidance_feedback", "payload": {"record_id": self.gr_id}}
+            with self.assertRaises(PermissionDeniedException):
+                service.preflight(**args, user=self.t2)
+            prepared = service.preflight(**args, user=self.t1)
+            history = json.loads(prepared[1])["recent_history"]
+            self.assertEqual([item["week_no"] for item in history], [1])
+            with self.assertRaises(BusinessException):
+                service.preflight(scene="stage_review_assist", user=self.t1, payload={
+                    "stage": "opening", "report_id": self.op_id, "version": 2,
+                })
+            self.assertEqual(db.get(OpeningReport, self.op_id).status, "SUBMITTED")
+            self.assertIsNone(db.get(GuidanceRecord, self.gr_id).teacher_feedback)
+
+    def test_blind_notes_and_opening_questions_exclude_identity_and_later_stages(self):
+        with self.SessionLocal() as db:
+            assignment = db.get(DefenseAssignment, self.asgn_id)
+            db.get(DefenseSession, assignment.session_id).stage = "OPENING"
+            notes = "机密姓名学生 SECRET-2025001 向张导师 T01 说明了系统架构"
+            db.get(OpeningReport, self.op_id).research_content = notes
+            db.commit()
+            service = WorkflowAssistService(db)
+            for scene in ("defense_minutes_polish", "defense_questions"):
+                payload = {"assignment_id": self.asgn_id, "qa_minutes": notes}
+                with self.assertRaises(PermissionDeniedException):
+                    service.preflight(scene=scene, payload=payload, user=self.t1)
+                _, prompt, meta, mock, _ = service.preflight(scene=scene, payload=payload, user=self.t2)
+                self.assertIn("系统架构", prompt)
+                for excluded in ("机密姓名学生", "SECRET-2025001", "张导师", "T01", "已完成原型"):
+                    self.assertNotIn(excluded, str((prompt, meta, mock)))
+                self.assertNotIn("final", json.loads(prompt))
+
+    def test_broken_model_output_does_not_supply_demo_feedback_and_stream_can_close(self):
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as factory:
+            llm = factory.return_value
+            llm.name = "test-structured"
+            llm.stream.return_value = ["{}"]
+            service = WorkflowAssistService(db)
+            for scene, payload, user in [
+                ("guidance_feedback", {"record_id": self.gr_id}, self.t1),
+                ("guidance_polish", {"student_summary": "本周设计数据表"}, self.s1),
+                ("stage_review_assist", {"stage": "opening", "report_id": self.op_id}, self.t1),
+                ("task_book_draft", {"cycle_id": self.cycle_id}, self.t1),
+                ("defense_questions", {"assignment_id": self.asgn_id}, self.t2),
+                ("defense_minutes_polish", {"assignment_id": self.asgn_id, "qa_minutes": "简述关键技术"}, self.t2),
+            ]:
+                events = {e["event"]: e["data"] for e in service.stream(scene=scene, payload=payload, user=user)}
+                self.assertIn("error", events)
+                self.assertNotIn("result", events)
+            stream = service.stream(scene="guidance_feedback", payload={"record_id": self.gr_id}, user=self.t1)
+            for event_item in stream:
+                if event_item["event"] == "delta":
+                    break
+            stream.close()
+            self.assertIsNone(db.get(GuidanceRecord, self.gr_id).teacher_feedback)
 
     def test_workflow_assist_all_core_scenes_and_guards(self) -> None:
         with patch("app.ai.workflow_assist.LLMFactory.get", return_value=MockLLM()), \

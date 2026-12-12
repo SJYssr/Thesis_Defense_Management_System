@@ -11,7 +11,7 @@ export const schoolName = ref('')
  * "看得见、点进去报错"。这里把开关下发到界面, 菜单据此收敛。
  */
 export const aiEnabled = ref(true)
-let loaded = false
+export const publicConfigLoaded = ref(false)
 
 /**
  * 浏览器标签标题 = 系统名称(+ 学校名称)。
@@ -29,7 +29,7 @@ watch([systemName, schoolName], applyDocumentTitle)
 applyDocumentTitle()
 
 export async function loadPublicConfig() {
-  if (loaded) return
+  if (publicConfigLoaded.value) return
   try {
     const data = (await request.get('/config/public')).data
     if (data?.system_name) systemName.value = data.system_name
@@ -37,7 +37,7 @@ export async function loadPublicConfig() {
     // 字段缺失时按"开启"处理: 宁可多显示入口, 也别因一次解析失败把功能藏起来
     // (真被关闭时后端仍会在每个调模型的接口拦下, 不存在越权调用)。
     aiEnabled.value = data?.ai_defense_enabled !== false
-    loaded = true
+    publicConfigLoaded.value = true
   } catch {
     /* 配置接口失败时保留默认名称与默认开关 */
   }
@@ -45,6 +45,6 @@ export async function loadPublicConfig() {
 
 /** 管理端更新配置后强制刷新展示名. */
 export async function refreshPublicConfig() {
-  loaded = false
+  publicConfigLoaded.value = false
   await loadPublicConfig()
 }

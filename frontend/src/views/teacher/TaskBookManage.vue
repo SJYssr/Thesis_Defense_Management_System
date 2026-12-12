@@ -82,15 +82,26 @@
           <el-descriptions-item v-if="current.student_ack_note" label="学生签收备注" :span="2">{{ current.student_ack_note }}</el-descriptions-item>
         </el-descriptions>
 
-        <div v-if="isEditable && aiEnabled" class="ai-tb-bar">
-          <div>
-            <strong>AI 校标任务书起草助手</strong>
-            <span class="ai-tb-hint">{{ aiDrafting ? (aiDraftStatus || '正在按校标 9 阶段模板生成...') : '根据课题自动起草目的任务、基本要求、9 阶段进度表与参考文献' }}</span>
-          </div>
-          <el-button size="small" type="primary" plain :loading="aiDrafting" @click="runAiTaskBookDraft">
-            AI 一键起草并回填
-          </el-button>
-        </div>
+        <AiSuggestion
+          v-if="drawerVisible && isEditable && !saving"
+          scene="task_book_draft" title="任务书草稿"
+          :payload="{ cycle_id: current.cycle_id }" :auto="current.status === 'NOT_CREATED'" :delay="1200"
+          hint="已有草稿，可按需分析课题并补充空白栏目。"
+          v-slot="{ result, apply }"
+        >
+          <p class="suggestion-text">{{ result.main_tasks }}</p>
+          <details class="draft-preview">
+            <summary>查看基本要求、进度表与参考资料</summary>
+            <p class="suggestion-text">{{ result.basic_requirements }}</p>
+            <ol>
+              <li v-for="row in result.schedule_items" :key="row.seq">{{ row.date_range }} · {{ row.tasks }}</li>
+            </ol>
+            <p class="suggestion-text">{{ result.reference_materials }}</p>
+          </details>
+          <el-button v-if="hasEmptyFields" size="small" type="primary" plain
+                     @click="apply(() => fillEmptyFields(result))">仅填入空白栏目</el-button>
+          <span>已有内容将保留，请核实日期和文献来源。</span>
+        </AiSuggestion>
 
         <el-form label-position="top" class="tb-form">
           <el-form-item label="一、研究（设计）目的与任务（必填）">
@@ -160,42 +171,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { taskBookApi } from '@/api/business'
 import { aiApi } from '@/api/common'
-import { aiEnabled } from '@/stores/app'
-import { streamWorkflowAssist } from '@/utils/aiWorkflow'
+import AiSuggestion from '@/components/AiSuggestion.vue'
 import TerminologyChecker from '@/components/TerminologyChecker.vue'
 
-const aiDrafting = ref(false)
-const aiDraftStatus = ref('')
-
-async function runAiTaskBookDraft() {
-  if (!current.value?.cycle_id || aiDrafting.value) return
-  aiDrafting.value = true
-  aiDraftStatus.value = '正在结合课题起草校标任务书...'
-  try {
-    const res = await streamWorkflowAssist('task_book_draft', { cycle_id: current.value.cycle_id }, {
-      onStage: (m) => { aiDraftStatus.value = m },
-      onError: (m) => ElMessage.warning(m),
-    })
-    if (res) {
-      if (res.main_tasks) editForm.main_tasks = res.main_tasks
-      if (res.basic_requirements) editForm.basic_requirements = res.basic_requirements
-      if (res.reference_materials) editForm.reference_materials = res.reference_materials
-      if (Array.isArray(res.schedule_items) && res.schedule_items.length) {
-        scheduleItems.value = res.schedule_items.map((it: any, i: number) => ({
-          seq: i + 1,
-          date_range: String(it.date_range || ''),
-          tasks: String(it.tasks || ''),
-        }))
-      }
-      ElMessage.success('已按校标模板生成并回填任务书草稿，可微调后保存下发')
-    }
-  } catch (e: any) {
-    ElMessage.warning(e?.message || 'AI 起草暂不可用')
-  } finally {
-    aiDrafting.value = false
-    aiDraftStatus.value = ''
-  }
-}
 import { usePagedList } from '@/utils/usePagedList'
 import { formatDateTime } from '@/utils/datetime'
 import { downloadBlob } from '@/utils/download'
@@ -228,6 +206,17 @@ const editForm = reactive({
 })
 interface ScheduleItem { seq: number; date_range: string; tasks: string }
 const scheduleItems = ref<ScheduleItem[]>([])
+const emptySchedule = computed(() => scheduleItems.value.every(item => !item.date_range.trim() && !item.tasks.trim()))
+const hasEmptyFields = computed(() => emptySchedule.value || !editForm.main_tasks.trim()
+  || !editForm.basic_requirements.trim() || !editForm.reference_materials.trim())
+
+function fillEmptyFields(draft: { main_tasks: string; basic_requirements: string; reference_materials: string; schedule_items: ScheduleItem[] }) {
+  for (const key of ['main_tasks', 'basic_requirements', 'reference_materials'] as const) {
+    if (!editForm[key].trim()) editForm[key] = draft[key]
+  }
+  if (emptySchedule.value) scheduleItems.value = draft.schedule_items.map(row => ({ ...row }))
+}
+
 const isEditable = computed(() => current.value && ['NOT_CREATED', 'DRAFT'].includes(current.value.status))
 const terminologyPayload = computed(() => ({
   main_tasks: editForm.main_tasks,
@@ -261,9 +250,12 @@ function removeScheduleRow(idx: number) {
   scheduleItems.value.forEach((it, i) => { it.seq = i + 1 })
 }
 
+let latestEditor = 0
 async function openEditor(row: any) {
+  const requestId = ++latestEditor
   try {
     const res = await taskBookApi.teacherDetail(row.cycle_id)
+    if (requestId !== latestEditor) return
     current.value = res.data
     Object.assign(editForm, {
       main_tasks: res.data.main_tasks || '',
@@ -349,13 +341,9 @@ onMounted(load)
 .s-none { color: #71717a; background: #f4f4f5; }
 .pagination-bar { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; font-size: 12.5px; color: #71717a; }
 .meta-desc { margin-bottom: 12px; }
-.ai-tb-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding: 10px 14px; margin-bottom: 14px; border-radius: 8px;
-  background: #f4faf7; border: 1px solid #d7e5de; font-size: 12.5px;
-}
-.ai-tb-bar strong { color: #1b5e4a; margin-right: 8px; }
-.ai-tb-hint { color: #52525b; }
+.draft-preview { margin-bottom: 8px; }
+.draft-preview summary { color: #1b5e4a; cursor: pointer; }
+.draft-preview ol { padding-left: 18px; }
 .tb-form { display: flex; flex-direction: column; gap: 4px; }
 .sched-head { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 8px; }
 .sched-btns { display: flex; gap: 8px; }

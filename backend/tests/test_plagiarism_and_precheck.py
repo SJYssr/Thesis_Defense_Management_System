@@ -6,7 +6,7 @@ from unittest import mock
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
-from app.ai.llm.factory import AIServiceUnavailable
+from app.ai.llm.factory import AIServiceUnavailable, MockLLM
 from app.core.exceptions import BusinessException
 from app.core.permissions import CurrentUser
 from app.db.base import Base
@@ -108,10 +108,15 @@ class PlagiarismAndPrecheckTest(unittest.TestCase):
     def test_ai_precheck_success_and_graceful_degradation(self):
         sample = {
             "title": "基于检索增强生成的毕业设计管理系统",
+            "topic_source": "自选课题",
+            "topic_category": "工程实践",
+            "literature_review": "对比院校已有系统中的审核流程。",
+            "expected_results": "可执行系统与部署手册。",
             "research_background": "随着高校毕业设计管理数字化转型推进，传统人工审核存在效率瓶颈与反馈滞后问题。",
             "research_content": "系统设计并实现全流程状态机、混合检索与过程指导记录。",
             "research_method": "采用文献调研法、软件工程迭代法与对照实验法。",
             "schedule_plan": "",  # 故意漏填一项必填项
+            "teacher_comment": "未列入阶段表单的内容不得发送",
         }
 
         class _FakeLLM:
@@ -127,7 +132,9 @@ class PlagiarismAndPrecheckTest(unittest.TestCase):
                     "actionable_tips": ["补全进度安排", "量化系统性能指标"],
                 }, ensure_ascii=False)
 
-        with mock.patch("app.ai.llm.factory.LLMFactory.get", return_value=_FakeLLM()):
+        llm = _FakeLLM()
+        with mock.patch("app.ai.llm.factory.LLMFactory.get", return_value=llm), \
+             mock.patch.object(llm, "complete", wraps=llm.complete) as complete:
             res = _body(precheck_stage_report(
                 StagePrecheckRequest(stage="opening", content=sample),
                 user=self.student, db=self.db,
@@ -136,6 +143,14 @@ class PlagiarismAndPrecheckTest(unittest.TestCase):
             self.assertFalse(res["data"]["degraded"])
             self.assertEqual(res["data"]["score"], 84)
             self.assertTrue(any("进度安排" in x for x in res["data"]["missing_sections"]))
+            prompt = complete.call_args.kwargs["user"]
+            for key in ("topic_source", "topic_category", "literature_review", "expected_results"):
+                self.assertIn(sample[key], prompt)
+            self.assertNotIn(sample["teacher_comment"], prompt)
+            log = self.db.query(AIUsageLog).one()
+            self.assertEqual((log.scene, log.model, log.user_id), ("STAGE_PRECHECK", "fake-chat", self.student.id))
+            self.assertEqual(log.input_tokens, len(prompt))
+            self.assertGreater(log.output_tokens, 0)
 
         # AI 未配置时优雅降级为本地预检，绝不抛错
         with mock.patch("app.ai.llm.factory.LLMFactory.get", side_effect=AIServiceUnavailable("未配置会话模型")):
@@ -147,6 +162,61 @@ class PlagiarismAndPrecheckTest(unittest.TestCase):
             self.assertTrue(deg["data"]["degraded"])
             self.assertIn("未配置会话模型", deg["data"]["note"])
             self.assertTrue(any("进度安排" in x for x in deg["data"]["missing_sections"]))
+
+    def test_precheck_empty_edit_does_not_reuse_saved_report(self):
+        self.db.get(FinalDefense, 60).summary = "已保存的工作总结"
+        self.db.commit()
+        with mock.patch("app.modules.ai.router._check_ai_rate"), \
+             mock.patch("app.ai.llm.factory.LLMFactory.get") as factory:
+            for stage, content in [
+                ("final", {"summary": "  "}),
+                ("midterm", {"other": "非正文"}),
+                ("opening", {"title": "已有标题", "topic_source": "自选课题"}),
+            ]:
+                result = _body(precheck_stage_report(
+                    StagePrecheckRequest(stage=stage, content=content), user=self.student, db=self.db,
+                ))["data"]
+                self.assertTrue(result["degraded"])
+                self.assertIn("正文为空", result["note"])
+            factory.assert_not_called()
+            factory.side_effect = AIServiceUnavailable("未配置会话模型")
+            saved = _body(precheck_stage_report(
+                StagePrecheckRequest(stage="final"), user=self.student, db=self.db,
+            ))["data"]
+            factory.assert_called_once_with(self.db)
+            self.assertEqual(len(saved["missing_sections"]), 2)
+            self.assertFalse(any("工作总结" in item for item in saved["missing_sections"]))
+
+    def test_precheck_bad_model_response_keeps_missing_fields_and_protects_drafts(self):
+        llm = mock.Mock()
+        llm.complete.return_value = json.dumps({
+            "score": 96, "level": "良好", "summary": "机密草稿内容",
+            "missing_sections": "字符串不能当成逐字建议",
+        }, ensure_ascii=False)
+        with mock.patch("app.modules.ai.router._check_ai_rate"), \
+             mock.patch("app.ai.llm.factory.LLMFactory.get", return_value=llm), \
+             self.assertLogs("app.ai.router", level="WARNING") as logs:
+            result = _body(precheck_stage_report(
+                StagePrecheckRequest(stage="midterm", content={"progress_description": "机密草稿内容"}),
+                user=self.student, db=self.db,
+            ))["data"]
+        self.assertTrue(result["degraded"])
+        self.assertTrue(any("已完成内容" in item for item in result["missing_sections"]))
+        self.assertTrue(any("下一步计划" in item for item in result["missing_sections"]))
+        self.assertNotIn("机密草稿内容", result["summary"])
+        self.assertNotIn("机密草稿内容", "".join(logs.output))
+
+    def test_precheck_offline_shows_stage_specific_rules_without_model_usage(self):
+        with mock.patch("app.modules.ai.router._check_ai_rate"), \
+             mock.patch("app.ai.llm.factory.LLMFactory.get", return_value=MockLLM()):
+            result = _body(precheck_stage_report(
+                StagePrecheckRequest(stage="final", content={"summary": "已完成系统设计与实现。"}),
+                user=self.student, db=self.db,
+            ))["data"]
+        self.assertTrue(result["degraded"])
+        self.assertIn("离线演示模式", result["note"])
+        self.assertTrue(any("测试条件" in item for item in result["actionable_tips"]))
+        self.assertEqual(self.db.query(AIUsageLog).count(), 0)
 
 
 if __name__ == "__main__":

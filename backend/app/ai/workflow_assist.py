@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.llm.factory import LLMFactory
+from app.ai.prompts import untrusted_note
 from app.core.exceptions import (
     BusinessException,
     PermissionDeniedException,
@@ -30,7 +31,6 @@ from app.models.ai import AIUsageLog
 from app.models.business import (
     FinalDefense,
     GraduationCycle,
-    GraduationMaterial,
     GraduationProcess,
     GraduationTopic,
     GuidanceRecord,
@@ -97,6 +97,22 @@ def _extract_json_block(text: str) -> dict | None:
         return None
 
 
+def _text(obj: dict, key: str, *, required: bool = True) -> str:
+    value = obj.get(key) if isinstance(obj, dict) else None
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if required:
+        raise ValueError("模型未返回有效建议")
+    return ""
+
+
+def _points(obj: dict, key: str) -> list[str]:
+    values = obj.get(key)
+    if not isinstance(values, list):
+        return []
+    return [v.strip() for v in values if isinstance(v, str) and v.strip()][:5]
+
+
 def _record_usage(
     db: Session,
     *,
@@ -160,9 +176,7 @@ class WorkflowAssistService:
             raise BusinessException(f"不支持的 AI 流程辅助场景: {scene}")
 
         started = datetime.now()
-        llm = LLMFactory.get()
-        model_name = getattr(llm, "name", "unknown")
-        is_mock = model_name == "mock"
+        model_name = "unavailable"
 
         yield {"event": "stage", "data": {"scene": scene, "message": "正在读取业务上下文与校标规范..."}}
 
@@ -177,16 +191,18 @@ class WorkflowAssistService:
         chunks: list[str] = []
         status = "SUCCESS"
         try:
-            if is_mock:
+            llm = LLMFactory.get()
+            model_name = getattr(llm, "name", "unknown")
+            if model_name == "mock":
                 preview_text = mock_result.get("_preview") or json.dumps(mock_result, ensure_ascii=False, indent=2)
                 for i in range(0, len(preview_text), 24):
                     piece = preview_text[i : i + 24]
                     chunks.append(piece)
                     yield {"event": "delta", "data": piece}
                 clean_mock = {k: v for k, v in mock_result.items() if not k.startswith("_")}
-                yield {"event": "result", "data": clean_mock}
+                yield {"event": "result", "data": {**clean_mock, "demo": True}}
             else:
-                for piece in llm.stream(system_prompt, user_prompt, temperature=0.35):
+                for piece in llm.stream(system_prompt + "\n" + untrusted_note(), user_prompt, temperature=0.35):
                     chunks.append(piece)
                     yield {"event": "delta", "data": piece}
                 full_text = "".join(chunks).strip()
@@ -197,8 +213,14 @@ class WorkflowAssistService:
             raise
         except Exception as exc:  # noqa: BLE001
             status = "FAILED"
-            logger.exception("流程 AI 辅助失败 scene=%s", scene)
-            yield {"event": "error", "data": {"message": f"AI 生成受阻：{type(exc).__name__}: {exc}"[:200]}}
+            logger.warning("流程 AI 辅助失败 scene=%s error=%s", scene, type(exc).__name__)
+            if scene == "topic_audit":
+                # 题名相似度由本地规则计算，模型故障时仍可显示真实检索结果。
+                yield {"event": "result", "data": {
+                    **meta, "degraded": True, "verdict": "AI 分析暂不可用，已比对最近发布的题目。",
+                }}
+            else:
+                yield {"event": "error", "data": {"message": "AI 暂未生成有效建议，请稍后重试。"}}
         finally:
             elapsed_ms = int((datetime.now() - started).total_seconds() * 1000)
             _record_usage(
@@ -211,7 +233,7 @@ class WorkflowAssistService:
                 latency_ms=elapsed_ms,
                 status=status,
             )
-            yield {"event": "done", "data": {"scene": scene, "model": model_name, "latency_ms": elapsed_ms, "status": status}}
+        yield {"event": "done", "data": {"scene": scene, "model": model_name, "latency_ms": elapsed_ms, "status": status}}
 
     def _prepare_scene(self, scene: str, payload: dict, user: CurrentUser):
         term_clause = terminology_prompt_clause()
@@ -245,11 +267,13 @@ class WorkflowAssistService:
             raise BusinessException("请先填写至少 4 个字的题目名称再进行 AI 选题体检")
         desc = str(payload.get("description") or "").strip()
         req = str(payload.get("requirements") or "").strip()
+        if len(title) > 255 or max(len(desc), len(req)) > 2000:
+            raise BusinessException("题名或研究内容超出长度限制")
         exclude_id = payload.get("topic_id")
 
         existing = self.db.execute(
             select(GraduationTopic.id, GraduationTopic.title, GraduationTopic.status)
-            .where(GraduationTopic.deleted_at.is_(None))
+            .where(GraduationTopic.deleted_at.is_(None), GraduationTopic.status == "PUBLISHED")
             .order_by(GraduationTopic.id.desc())
             .limit(300)
         ).all()
@@ -266,7 +290,8 @@ class WorkflowAssistService:
 
         system = (
             "你是高校本科毕业设计选题评审专家。请用中文评估课题工作量、难度、边界清晰度与工程可行性，"
-            f"并输出一个 JSON 对象，包含字段：verdict(一句话结论)、score(0-100整数)、strengths(字符串数组)、"
+            "只依据已填写的内容提出修改建议，不能假定具体框架、数据规模或实验结果。"
+            "并输出一个 JSON 对象，包含字段：verdict(一句话结论)、score(0-100整数)、strengths(字符串数组)、"
             f"risks(字符串数组)、polished_description(润色后的课题简介)、polished_requirements(润色后的技术与成果要求)。\n{term_clause}"
         )
         user_p = json.dumps({
@@ -290,12 +315,12 @@ class WorkflowAssistService:
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
             return {
-                "verdict": str(obj.get("verdict") or raw[:200] or fb["verdict"]),
-                "score": int(obj.get("score") or 85),
-                "strengths": obj.get("strengths") if isinstance(obj.get("strengths"), list) else fb["strengths"],
-                "risks": obj.get("risks") if isinstance(obj.get("risks"), list) else fb["risks"],
-                "polished_description": str(obj.get("polished_description") or fb["polished_description"]),
-                "polished_requirements": str(obj.get("polished_requirements") or fb["polished_requirements"]),
+                "verdict": _text(obj, "verdict"),
+                "score": obj["score"] if type(obj.get("score")) is int and 0 <= obj["score"] <= 100 else None,
+                "strengths": _points(obj, "strengths"),
+                "risks": _points(obj, "risks"),
+                "polished_description": _text(obj, "polished_description", required=False),
+                "polished_requirements": _text(obj, "polished_requirements", required=False),
                 "similar_topics": top_sims,
                 "terminology": lint,
             }
@@ -323,7 +348,7 @@ class WorkflowAssistService:
             "- main_tasks: 字符串，分「一、研究目的」与「二、研究任务（系统需求分析、系统设计、功能开发与实现、系统测试与优化）」\n"
             "- basic_requirements: 字符串，分「调查研究」「技术与方法」「设计技术要求」「原始资料（数据）」「注意事项」\n"
             "- schedule_items: 长度为 9 的数组，每项为 {\"seq\": 1..9, \"date_range\": \"第X-Y周\", \"tasks\": \"1...\\n2...\"}\n"
-            "- reference_materials: 字符串，列出 5-6 条 GB/T 7714 格式推荐参考文献与官方文档\n"
+            "- reference_materials: 字符串，优先列出可核验的官方文档，无法确认的文献留空，不得编造作者、刊名、年份或页码\n"
             f"{term_clause}"
         )
         user_p = json.dumps({
@@ -359,22 +384,16 @@ class WorkflowAssistService:
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
             items = obj.get("schedule_items")
-            if not isinstance(items, list) or not items:
-                items = fb["schedule_items"]
-            norm_items = [
-                {
-                    "seq": idx,
-                    "date_range": str(it.get("date_range") or f"第 {idx} 阶段"),
-                    "tasks": str(it.get("tasks") or ""),
-                }
-                for idx, it in enumerate(items, 1)
-                if isinstance(it, dict)
-            ] or fb["schedule_items"]
+            if not isinstance(items, list) or len(items) != 9 or not all(isinstance(it, dict) for it in items):
+                raise ValueError("任务书进度表缺少校标要求的九个阶段")
             out = {
-                "main_tasks": str(obj.get("main_tasks") or fb["main_tasks"]),
-                "basic_requirements": str(obj.get("basic_requirements") or fb["basic_requirements"]),
-                "schedule_items": norm_items,
-                "reference_materials": str(obj.get("reference_materials") or fb["reference_materials"]),
+                "main_tasks": _text(obj, "main_tasks"),
+                "basic_requirements": _text(obj, "basic_requirements"),
+                "schedule_items": [
+                    {"seq": idx, "date_range": _text(it, "date_range"), "tasks": _text(it, "tasks")}
+                    for idx, it in enumerate(items, 1)
+                ],
+                "reference_materials": _text(obj, "reference_materials", required=False),
             }
             # 二次过一遍术语规则自动修大小写
             lint = lint_terminology({
@@ -409,7 +428,7 @@ class WorkflowAssistService:
         mock = {
             "field": target_field,
             "draft": current_text or f"围绕「{title}」，建议从（1）国外研究现状、（2）国内研究现状及（3）现有系统不足与本课题改进方向三个层次展开论述，并在架构中规范使用 Spring Boot、Vue.js、MySQL 与 Redis 等术语。",
-            "_preview": f"已为栏目生成学术化写作参考草稿，可直接微调后填入表单。",
+            "_preview": "已为栏目生成学术化写作参考草稿，可直接微调后填入表单。",
         }
 
         def parser(raw: str, fb: dict) -> dict:
@@ -427,9 +446,12 @@ class WorkflowAssistService:
         raw_notes = str(payload.get("student_summary") or "").strip()
         if len(raw_notes) < 4:
             raise BusinessException("请先输入至少 4 个字的本周工作要点")
+        if len(raw_notes) > 4000:
+            raise BusinessException("周报要点不能超过 4000 字")
         week_no = payload.get("week_no") or 1
         system = (
             "你是毕业设计周报整理助手。请将学生的零散记录整理为条理清晰、客观具体的中文周报（分「本周完成进展」「遇到的问题与思考」「下周计划」三段），"
+            "仅整理原文，保留事实和不确定性。缺少的部分标注待补充，不要虚构进度、困难或计划。"
             f"直接输出 JSON: {{\"polished_summary\": \"整理后的完整周报\"}}。\n{term_clause}"
         )
         user_p = json.dumps({"week_no": week_no, "raw_notes": raw_notes}, ensure_ascii=False)
@@ -445,7 +467,7 @@ class WorkflowAssistService:
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
-            text = str(obj.get("polished_summary") or raw or fb["polished_summary"])
+            text = _text(obj, "polished_summary")
             return {"polished_summary": lint_terminology({"t": text})["fixed_fields"]["t"]}
 
         return system, user_p, {"week_no": week_no}, mock, parser
@@ -463,20 +485,31 @@ class WorkflowAssistService:
         if user.role == "TEACHER" and rec.teacher_id != user.profile_id:
             raise PermissionDeniedException("仅可批阅本人指导学生的周报")
 
+        if rec.status != "PENDING_FEEDBACK":
+            raise BusinessException("该周报已批阅，请刷新列表")
+
         recent = self.db.scalars(
             select(GuidanceRecord)
-            .where(GuidanceRecord.cycle_id == rec.cycle_id, GuidanceRecord.id != rec.id)
+            .where(
+                GuidanceRecord.cycle_id == rec.cycle_id, GuidanceRecord.teacher_id == rec.teacher_id,
+                GuidanceRecord.student_id == rec.student_id, GuidanceRecord.week_no < rec.week_no,
+                GuidanceRecord.status == "CONFIRMED",
+            )
             .order_by(GuidanceRecord.week_no.desc(), GuidanceRecord.id.desc())
             .limit(3)
         ).all()
         system = (
             "你是高校本科毕业设计指导教师助手。结合学生历史周报与本周进展，生成具体、鼓励与纠偏并重的中文指导意见（120-260字），"
+            "点明本周具体进展与待解决的问题，结合上次意见给出一条可核查的下一步任务，不臆测未报告的工作。"
             f"输出 JSON: {{\"feedback\": \"指导意见正文\"}}。\n{term_clause}"
         )
         user_p = json.dumps({
             "week_no": rec.week_no,
             "current_summary": rec.student_summary or "",
-            "recent_history": [{"week_no": r.week_no, "summary": r.student_summary, "feedback": r.teacher_feedback} for r in recent],
+            "recent_history": [
+                {"week_no": r.week_no, "summary": (r.student_summary or "")[:600], "feedback": (r.teacher_feedback or "")[:400]}
+                for r in recent
+            ],
         }, ensure_ascii=False)
         mock = {
             "feedback": (
@@ -488,7 +521,7 @@ class WorkflowAssistService:
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
-            text = str(obj.get("feedback") or raw or fb["feedback"])
+            text = _text(obj, "feedback")
             return {"feedback": lint_terminology({"t": text})["fixed_fields"]["t"]}
 
         return system, user_p, {"record_id": rec.id, "history_count": len(recent)}, mock, parser
@@ -509,6 +542,9 @@ class WorkflowAssistService:
         if user.role == "TEACHER" and rep.teacher_id != user.profile_id:
             raise PermissionDeniedException("仅可辅审本人指导学生的阶段材料")
 
+        if rep.status != "SUBMITTED" or payload.get("version", rep.current_version) != rep.current_version:
+            raise BusinessException("材料已变更，请刷新后再审核")
+
         field_map: dict[str, str] = {}
         for col in rep.__table__.columns.keys():
             if col in ("id", "student_id", "cycle_id", "topic_id", "teacher_id", "status", "review_comment",
@@ -521,6 +557,7 @@ class WorkflowAssistService:
 
         system = (
             "你是高校本科毕业设计审核专家辅助助手。请阅读学生提交的阶段材料及术语校验结果，"
+            "仅引用材料中的具体事实，指出一项能实际验证的改进措施，不代替教师作出审批或评分决定。"
             "输出 JSON: {\"summary\": \"120字内核心内容摘要\", \"weaknesses\": [\"薄弱点1\", \"薄弱点2\"], "
             "\"suggested_comment\": \"可直接发送给学生的结构化审核评语(100-220字)\"}。\n"
             f"{term_clause}"
@@ -547,18 +584,18 @@ class WorkflowAssistService:
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
             return {
-                "summary": str(obj.get("summary") or fb["summary"]),
-                "weaknesses": obj.get("weaknesses") if isinstance(obj.get("weaknesses"), list) else fb["weaknesses"],
-                "suggested_comment": str(obj.get("suggested_comment") or fb["suggested_comment"]),
+                "summary": _text(obj, "summary"),
+                "weaknesses": _points(obj, "weaknesses"),
+                "suggested_comment": _text(obj, "suggested_comment"),
                 "terminology": lint,
             }
 
         return system, user_p, {"terminology_issue_count": lint["issue_count"]}, mock, parser
 
     # ---------- 7. 现场答辩盲审安全 AI 追问建议 ----------
-    def _prep_defense_questions(self, payload: dict, user: CurrentUser, term_clause: str):
+    def _defense_context(self, payload: dict, user: CurrentUser):
         if user.role not in ("TEACHER", "ADMIN"):
-            raise PermissionDeniedException("仅答辩评委或教务管理员可生成现场追问建议")
+            raise PermissionDeniedException("仅答辩评委或教务管理员可使用现场辅助")
         assignment_id = payload.get("assignment_id")
         if not assignment_id:
             raise BusinessException("缺少答辩席位 assignment_id")
@@ -579,25 +616,56 @@ class WorkflowAssistService:
             if is_ex is None:
                 raise PermissionDeniedException("仅本场次指派评委可生成该席位追问建议")
 
+        if sess.status == SessionStatus.CANCELLED.value:
+            raise BusinessException("该场次已取消")
+        # 除身份列外，标题、材料与速记中也可能出现姓名和学号。
+        identities: set[str] = set()
+        if sess.is_blind:
+            for profile, profile_id, code in (
+                (StudentProfile, cycle.student_id, StudentProfile.student_no),
+                (TeacherProfile, cycle.teacher_id, TeacherProfile.teacher_no),
+            ):
+                row = self.db.execute(select(SysUser.real_name, code).join(
+                    profile, profile.user_id == SysUser.id
+                ).where(profile.id == profile_id)).first()
+                if row:
+                    identities.update(value for value in row if value)
+
+        def mask(text: str) -> str:
+            for identity in sorted(identities, key=len, reverse=True):
+                text = text.replace(identity, "〔匿名〕")
+            return text
+
+        return sess, cycle, mask
+
+    def _prep_defense_questions(self, payload: dict, user: CurrentUser, term_clause: str):
+        sess, cycle, mask = self._defense_context(payload, user)
         blind = is_blind_viewer(sess, cycle, user)
         topic = self.db.get(GraduationTopic, cycle.topic_id) if cycle.topic_id else None
-        op = self.db.scalar(select(OpeningReport).where(OpeningReport.cycle_id == cycle.id))
-        mid = self.db.scalar(select(MidtermReport).where(MidtermReport.cycle_id == cycle.id))
-        fin = self.db.scalar(select(FinalDefense).where(FinalDefense.cycle_id == cycle.id))
-
-        # 严格盲审隔离: 绝不传入 student_name / student_no / teacher_name
+        # 开题与中期评委不应获取后续阶段的信息。只提取已提交的内容，排除草稿。
         mat_ctx = {
             "stage": sess.stage,
             "is_blind": blind,
-            "candidate_label": asgn.anonymous_code or f"盲审席位#{asgn.id}" if blind else f"席位#{asgn.id}",
-            "topic_title": topic.title if topic else "未命名课题",
-            "opening_summary": (op.research_content or op.research_background or "")[:600] if op else "",
-            "midterm_summary": (mid.completed_content or mid.existing_problems or "")[:600] if mid else "",
-            "final_summary": (fin.summary or fin.technical_solution or fin.innovation or "")[:800] if fin else "",
-            "final_test": (fin.test_result or "")[:400] if fin else "",
+            "topic_title": mask(topic.title) if topic else "未命名课题",
         }
+        stages = [
+            ("OPENING", OpeningReport, ("research_background", "research_content", "technical_route")),
+            ("MIDTERM", MidtermReport, ("completed_content", "existing_problems", "next_plan")),
+            ("FINAL", FinalDefense, ("summary", "technical_solution", "innovation", "test_result")),
+        ]
+        for stage, model, fields in stages:
+            report = self.db.scalar(select(model).where(
+                model.cycle_id == cycle.id, model.status.in_(("SUBMITTED", "APPROVED"))
+            ))
+            if report:
+                mat_ctx[stage.lower()] = {
+                    field: mask(getattr(report, field))[:500] for field in fields if getattr(report, field)
+                }
+            if sess.stage == stage:
+                break
         system = (
             "你是高校本科毕业答辩评委助手。请依据提供的答辩材料（不涉及任何个人身份信息），"
+            "每道题应围绕材料中一项具体主张，开题侧重方案，中期侧重进度，终期侧重验证。材料未提及的工作不可视作已完成。"
             "设计 4 道具有区分度、直击工程与学术深度的现场答辩提问，输出 JSON: "
             "{\"questions\": [{\"question\": \"具体问题\", \"focus\": \"考察维度\", \"expected_points\": \"参考作答要点\"}]}。\n"
             f"{term_clause}"
@@ -617,18 +685,25 @@ class WorkflowAssistService:
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
-            qs = obj.get("questions")
-            if not isinstance(qs, list) or not qs:
-                qs = fb["questions"]
-            return {"is_blind": blind, "questions": qs[:6]}
+            questions = obj.get("questions")
+            if not isinstance(questions, list) or not questions:
+                raise ValueError("模型未返回有效追问")
+            return {"is_blind": blind, "questions": [
+                {
+                    "question": _text(q, "question"),
+                    "focus": _text(q, "focus", required=False),
+                    "expected_points": _text(q, "expected_points", required=False),
+                } for q in questions[:6]
+            ]}
 
         return system, user_p, {"is_blind": blind, "topic_title": t_title}, mock, parser
 
     # ---------- 8. 答辩问答纪要一键规范化 ----------
     def _prep_defense_minutes_polish(self, payload: dict, user: CurrentUser, term_clause: str):
-        if user.role not in ("TEACHER", "ADMIN"):
-            raise PermissionDeniedException("仅评委或管理员可整理答辩问答纪要")
-        raw_notes = str(payload.get("qa_minutes") or "").strip()
+        _, _, mask = self._defense_context(payload, user)
+        raw_notes = mask(str(payload.get("qa_minutes") or "").strip())
+        if len(raw_notes) > 8000:
+            raise BusinessException("纪要不能超过 8000 字")
         if len(raw_notes) < 4:
             raise BusinessException("请先在纪要框中输入现场速记要点后再整理")
         system = (
@@ -644,7 +719,7 @@ class WorkflowAssistService:
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
-            text = str(obj.get("polished_minutes") or raw or fb["polished_minutes"])
+            text = _text(obj, "polished_minutes")
             return {"polished_minutes": lint_terminology({"t": text})["fixed_fields"]["t"]}
 
         return system, user_p, {}, mock, parser
@@ -865,7 +940,7 @@ class DashboardBriefService:
                 latency_ms=elapsed_ms,
                 status=status,
             )
-            yield {"event": "done", "data": {"cached": False, "latency_ms": elapsed_ms, "status": status}}
+        yield {"event": "done", "data": {"cached": False, "latency_ms": elapsed_ms, "status": status}}
 
     def _build_snapshot(self, user: CurrentUser, role: str) -> tuple[dict, list[dict], str]:
         year = academic_year_for(self.db)
