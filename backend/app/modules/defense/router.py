@@ -38,7 +38,6 @@ from app.models.defense import (
     ReviewRubric,
     ThesisEvaluation,
 )
-from app.shared import state_machine as sm
 from app.models.enums import ResultStatus, ScoreStatus, SeatStatus, SessionStatus
 from app.models.system import OperationLog
 from app.models.user import StudentProfile, SysUser, TeacherProfile
@@ -84,6 +83,7 @@ from app.modules.defense.service import (
 from app.modules.defense.service import (
     withdraw_result as withdraw_result_flow,
 )
+from app.shared import state_machine as sm
 from app.shared.events import push_notification
 from app.shared.query import paginate
 

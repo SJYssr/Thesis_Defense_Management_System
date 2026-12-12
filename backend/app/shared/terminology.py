@@ -163,7 +163,7 @@ _COMPILED_CASE = _compile_case_patterns()
 
 
 def _in_spans(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
-    return any(s <= start and end <= e or (start < e and end > s) for s, e in spans)
+    return any((s <= start and end <= e) or (start < e and end > s) for s, e in spans)
 
 
 def lint_terminology(fields: dict[str, str | None], field_labels: dict[str, str] | None = None) -> dict:

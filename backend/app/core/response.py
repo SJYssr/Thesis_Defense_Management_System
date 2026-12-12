@@ -3,8 +3,8 @@
 D11: 错误响应不再一律 200, 由业务 code 映射到真实 HTTP 状态码, 传输层可区分.
 响应体结构保持 {code, message, data} 不变, 调用方仍可只读 body.
 """
-from datetime import datetime
 import re
+from datetime import datetime
 from typing import Any, Generic, TypeVar
 
 from fastapi.responses import JSONResponse
