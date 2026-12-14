@@ -137,9 +137,18 @@
     </div>
 
     <!-- 详情: 弹窗展示（不再常驻右侧占位） -->
-    <el-dialog v-model="detailVisible" title="学生详细信息" width="780px" append-to-body destroy-on-close class="detail-dialog">
+    <el-dialog v-model="detailVisible" title="学生详细信息" width="min(780px, 94vw)" append-to-body destroy-on-close class="detail-dialog">
       <template v-if="detail">
           <div class="panel-body">
+            <div v-if="detail.teacher_action" class="next-step">
+              <div>
+                <strong>{{ detail.teacher_action.title }}</strong>
+                <p>{{ detail.teacher_action.detail }}</p>
+              </div>
+              <router-link v-if="detail.teacher_action.route" :to="detail.teacher_action.route">
+                {{ detail.teacher_action.cta }} →
+              </router-link>
+            </div>
             <div class="sec-title"><i class="sec-icon blue" />基本信息</div>
             <div class="info-rows">
               <div class="info-row"><span class="k">学生姓名</span><span class="v">{{ detail.student_name || '—' }}</span></div>
@@ -200,36 +209,19 @@
           </div>
           <div class="panel-footer single">
             <el-button type="primary" class="remind-btn" @click="remind(detail)">
-              <el-icon><Promotion /></el-icon>&nbsp;发送进度提醒
+              <el-icon><Promotion /></el-icon>&nbsp;{{ detail.teacher_action?.can_remind ? '编辑进度提醒' : '另写消息' }}
             </el-button>
           </div>
         </template>
     </el-dialog>
 
-    <!-- 发送提醒弹窗 -->
-    <el-dialog v-model="reminderVisible" title="发送进度提醒" width="520px">
-      <el-form label-width="60px">
-        <el-form-item label="学生">
-          <span>{{ remindTarget?.student_name }}（{{ remindTarget?.student_no }}）</span>
-        </el-form-item>
-        <el-form-item label="标题">
-          <el-input v-model="reminderForm.title" />
-        </el-form-item>
-        <el-form-item label="内容">
-          <el-input v-model="reminderForm.content" type="textarea" :rows="4" maxlength="2000" show-word-limit />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="reminderVisible = false">取消</el-button>
-        <el-button type="primary" :loading="reminding" @click="sendReminder">发送</el-button>
-      </template>
-    </el-dialog>
+    <ProgressReminderDialog ref="reminder" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import ProgressReminderDialog from '@/components/ProgressReminderDialog.vue'
 import { Search, Refresh, Promotion } from '@element-plus/icons-vue'
 import { progressApi } from '@/api/business'
 import { aiApi } from '@/api/common'
@@ -354,30 +346,9 @@ async function analyse() {
   }
 }
 
-/* ---------- 发送提醒 ---------- */
-const reminderVisible = ref(false)
-const reminding = ref(false)
-const remindTarget = ref<any>(null)
-const reminderForm = reactive({ title: '', content: '' })
-
-function remind(row: any) {
-  remindTarget.value = row
-  reminderForm.title = '毕业设计进度提醒'
-  reminderForm.content = `您当前处于「${row.current_stage_cn || '选题'}」阶段，请按计划推进毕设任务。`
-  reminderVisible.value = true
-}
-
-async function sendReminder() {
-  reminding.value = true
-  try {
-    await progressApi.sendReminder(remindTarget.value.student_id, { ...reminderForm })
-    ElMessage.success('提醒已发送')
-    reminderVisible.value = false
-  } catch {
-    /* 已提示 */
-  } finally {
-    reminding.value = false
-  }
+const reminder = ref<InstanceType<typeof ProgressReminderDialog>>()
+function remind(row: any, preset?: string, expected?: string) {
+  return reminder.value?.open(row, preset, expected)
 }
 
 onMounted(refresh)
@@ -705,7 +676,10 @@ onMounted(refresh)
 }
 
 /* 详情弹窗: 内容区自管滚动, 去掉 el-dialog 默认内边距 */
-:deep(.detail-dialog .el-dialog__body) { padding: 0; }
-:deep(.detail-dialog .panel-body) { max-height: 62vh; overflow-y: auto; }
-:deep(.detail-dialog .panel-footer) { padding: 12px 16px; border-top: 1px solid #eef2f8; }
+.panel-body { max-height: 62vh; overflow-y: auto; }
+.panel-footer { padding: 12px 16px; border-top: 1px solid #eef2f8; }
+.next-step { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; padding: 14px; border-radius: 8px; background: #edf5f1; color: #164534; }
+.next-step div { flex: 1 1 230px; min-width: 0; }
+.next-step p { margin: 5px 0 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; max-height: 96px; overflow: auto; }
+.next-step a { font-weight: 600; color: #175942; text-underline-offset: 3px; }
 </style>

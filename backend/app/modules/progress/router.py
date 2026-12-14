@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BusinessException
+from app.core.exceptions import BusinessException, ConflictException
 from app.core.permissions import CurrentUser, PermissionService, require_admin, require_student, require_teacher
 from app.core.response import ResponseUtil
 from app.db.session import get_db
@@ -32,6 +32,7 @@ from app.shared.events import push_notification
 from app.shared.lifecycle import build_full_lifecycle, compact_lifecycle_steps
 from app.shared.progress import STAGE_LABELS
 from app.shared.query import paginate
+from app.shared.teacher_action import teacher_action
 from app.shared.workflow import GraduationWorkflowService
 
 logger = logging.getLogger(__name__)
@@ -112,13 +113,14 @@ def _progress_item(db: Session, process: GraduationProcess, student_id: int) -> 
     return data
 
 
-def _add_lifecycle(db: Session, student_id: int, item: dict) -> None:
+def _add_lifecycle(db: Session, student_id: int, item: dict) -> dict:
     lifecycle = build_full_lifecycle(db, student_id)
     item.update({k: lifecycle[k] for k in (
         "current_stage", "current_stage_cn", "progress_percent", "risk_level", "risk_reason",
         "deadline_info", "completed", "blockers", "next_action",
     )})
     item["full_lifecycle"] = lifecycle["steps"]
+    return lifecycle
 
 
 # ---------- 学生 ----------
@@ -199,11 +201,13 @@ def student_progress_detail(student_id: int, user: CurrentUser = Depends(require
     item = _progress_item(db, process, student_id) if process else _student_base(db, student_id)
     item["timeline"] = _timeline(db, student_id)
     item["formal_defense"] = formal_defense_snapshot(db, student_id)
-    _add_lifecycle(db, student_id, item)
+    lifecycle = _add_lifecycle(db, student_id, item)
+    item["teacher_action"] = teacher_action(db, student_id, user.id, lifecycle)
     return ResponseUtil.success(item)
 
 
 class ReminderRequest(BaseModel):
+    expected_context: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     title: str = Field(min_length=2, max_length=255)
     content: str = Field(min_length=2, max_length=2000)
 
@@ -212,10 +216,18 @@ class ReminderRequest(BaseModel):
 def send_reminder(student_id: int, body: ReminderRequest, user: CurrentUser = Depends(require_teacher),
                   db: Session = Depends(get_db)):
     PermissionService.ensure_teacher_can_access_student(db, user, student_id)
-    student_user_id = db.execute(select(StudentProfile.user_id).where(StudentProfile.id == student_id)).scalar()
+    student_user_id = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == student_id).with_for_update())
+    kind = record_id = None
+    if body.expected_context:
+        # 锁住同一收件人，重读进度和最近提醒。旧客户端的自定义消息仍按原契约发送。
+        action = teacher_action(db, student_id, user.id, build_full_lifecycle(db, student_id))
+        if body.expected_context != action["context"]:
+            raise ConflictException("进度或最近提醒已更新，请核对后再发送。")
+        kind, record_id = action["business_type"], action["business_id"]
     db.add(Reminder(sender_id=user.id, receiver_id=student_user_id, student_id=student_id,
-                    title=body.title, content=body.content))
-    push_notification(db, user_id=student_user_id, type="REMINDER", title=body.title, content=body.content)
+                    title=body.title, content=body.content, related_business_type=kind, related_business_id=record_id))
+    push_notification(db, user_id=student_user_id, type="REMINDER", title=body.title, content=body.content,
+                      business_type=kind, business_id=record_id)
     db.commit()
     return ResponseUtil.success(message="提醒已发送")
 
