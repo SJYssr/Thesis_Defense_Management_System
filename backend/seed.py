@@ -5,7 +5,7 @@
   teacher01/ 123456      教师 张伟
   teacher02/ 123456      教师 李娜
   20230001 / 123456      学生 王小明(演示主线: 已到毕业材料阶段, 知识库已建)
-  20230002~20230006      其他各阶段学生
+  20230002~20230007      其他各阶段学生
 """
 import sys
 from datetime import datetime, timedelta
@@ -46,7 +46,11 @@ from app.models.defense import (
 from app.models.enums import AIDocumentType
 from app.models.system import Announcement, ReviewRecord, SysFile
 from app.models.user import ClassInfo, College, Major, StudentProfile, SysUser, TeacherProfile
+from app.modules.stages.catalog import REPORT_STAGES
+from app.modules.stages.engine import StageEngine
+from app.shared import state_machine as sm
 from app.shared.cycle import ensure_cycle
+from app.shared.progress import ProgressService
 
 DEMO_THESIS = """# 基于LangChain与RAG的智能毕业设计管理系统设计与实现
 
@@ -272,12 +276,16 @@ def seed(force: bool = False):
         s1 = students[0]
         sel1 = TopicSelection(student_id=s1.id, topic_id=topics[0].id, teacher_id=teachers[0].id,
                               status="APPROVED", active_flag=1, student_reason="对大模型应用开发有浓厚兴趣, 希望深入学习RAG技术。",
-                              review_comment="同意选题", review_time=now - timedelta(days=100))
+                              reviewer_id=teachers[0].user_id, review_comment="同意选题", review_time=now - timedelta(days=100))
         db.add(sel1)
         db.flush()
         db.add(ReviewRecord(business_type="TOPIC_SELECTION", business_id=sel1.id, student_id=s1.id,
                             action="SUBMIT", after_status="PENDING", created_at=now - timedelta(days=105)))
-        cycle1 = ensure_cycle(db, s1.id, topics[0].id, teachers[0].id, academic_year="2025-2026")
+        db.add(ReviewRecord(business_type="TOPIC_SELECTION", business_id=sel1.id, student_id=s1.id,
+                            action="APPROVE", before_status="PENDING", after_status="APPROVED",
+                            reviewer_role="TEACHER", reviewer_id=sel1.reviewer_id,
+                            comment=sel1.review_comment, created_at=sel1.review_time))
+        cycle1 = ensure_cycle(db, s1.id, topics[0].id, teachers[0].id, academic_year=schedule.academic_year)
         sel1.cycle_id = cycle1.id
         opening = OpeningReport(
             student_id=s1.id, cycle_id=cycle1.id, topic_id=topics[0].id, teacher_id=teachers[0].id,
@@ -360,7 +368,6 @@ def seed(force: bool = False):
         db.flush()
         db.add(GraduationMaterialFile(material_id=material1.id, file_id=thesis_file.id, material_type="THESIS"))
         db.add(GraduationProcess(student_id=s1.id, cycle_id=cycle1.id, topic_id=topics[0].id, teacher_id=teachers[0].id,
-                                 current_stage="COMPLETED", progress_percent=100, risk_level="NORMAL",
                                  started_at=now - timedelta(days=100), completed_at=now - timedelta(hours=1)))
         pkg = ArchivePackage(cycle_id=cycle1.id, student_id=s1.id, teacher_id=teachers[0].id,
                              result_id=result1.id,
@@ -383,27 +390,61 @@ def seed(force: bool = False):
                          opens_at=now - timedelta(days=20), due_at=now - timedelta(days=3),
                          late_policy="DENY", status="PUBLISHED", created_by=admin.id, current_version=1))
 
-        # 其他学生各阶段分布(供 Dashboard 演示)
-        stage_setup = [
-            (students[1], topics[0], "APPROVED", "OPENING", 10),      # 已选题待开题
-            (students[2], topics[1], "APPROVED", "MIDTERM", 30),      # 开题通过
-            (students[3], topics[2], "APPROVED", "MIDTERM", 30),      # 开题通过(教师2)
-            (students[4], topics[2], "PENDING", "SELECTION", 0),      # 待审核
+        # 与实际申请相同，待审选题先有学年实例，通过后才绑定导师与课题。
+        selections = [
+            (students[1], topics[0], "APPROVED", None),
+            (students[2], topics[1], "APPROVED", ("问答系统的知识检索与多轮对话", "比较不同检索策略的命中率和回答准确性")),
+            (students[3], topics[2], "APPROVED", ("教务系统的排课与选课流程", "用冲突课表和并发选课场景验证一致性")),
+            (students[4], topics[2], "PENDING", None),
         ]
         cycles_by_student = {}
-        for s, t, sel_status, stage, pct in stage_setup:
-            sel = TopicSelection(student_id=s.id, topic_id=t.id, teacher_id=t.teacher_id,
+        teacher_users = {tp.id: tp.user_id for tp in teachers}
+        reports = [("opening", opening), ("midterm", midterm), ("final", final)]
+        for s, t, sel_status, plan in selections:
+            approved = sel_status == "APPROVED"
+            cycle = ensure_cycle(db, s.id, t.id if approved else None, t.teacher_id if approved else None,
+                                 academic_year=schedule.academic_year)
+            sel = TopicSelection(student_id=s.id, topic_id=t.id, teacher_id=t.teacher_id, cycle_id=cycle.id,
                                  status=sel_status, active_flag=1,
+                                 reviewer_id=teacher_users[t.teacher_id] if approved else None,
+                                 review_comment="同意选题" if approved else None,
+                                 review_time=now - timedelta(days=95) if approved else None,
                                  student_reason="对该题目方向感兴趣, 具备相关基础。")
             db.add(sel)
             db.flush()
-            if sel_status == "APPROVED":
-                cycle = ensure_cycle(db, s.id, t.id, t.teacher_id, academic_year="2025-2026")
-                sel.cycle_id = cycle.id
-                cycles_by_student[s.id] = cycle
-                db.add(GraduationProcess(student_id=s.id, cycle_id=cycle.id, topic_id=t.id, teacher_id=t.teacher_id,
-                                         current_stage=stage, progress_percent=pct, risk_level="NORMAL",
-                                         started_at=now - timedelta(days=60)))
+            db.add(ReviewRecord(business_type="TOPIC_SELECTION", business_id=sel.id, student_id=s.id,
+                                action="SUBMIT", after_status="PENDING",
+                                created_at=now - timedelta(days=100 if approved else 1)))
+            if not approved:
+                continue
+            db.add(ReviewRecord(business_type="TOPIC_SELECTION", business_id=sel.id, student_id=s.id,
+                                action="APPROVE", before_status="PENDING", after_status="APPROVED",
+                                reviewer_role="TEACHER", reviewer_id=sel.reviewer_id,
+                                comment=sel.review_comment, created_at=sel.review_time))
+            cycles_by_student[s.id] = cycle
+            db.add(GraduationProcess(student_id=s.id, cycle_id=cycle.id, topic_id=t.id, teacher_id=t.teacher_id,
+                                     started_at=now - timedelta(days=95)))
+            if plan:
+                report = OpeningReport(
+                    student_id=s.id, cycle_id=cycle.id, topic_id=t.id, teacher_id=t.teacher_id, title=t.title,
+                    research_background=t.description, research_content=plan[0], research_method=plan[1],
+                    schedule_plan="第四周完成需求分析，第八周验收原型，第十二周验证系统。",
+                    status="APPROVED", current_version=1, submitted_at=now - timedelta(days=76),
+                    reviewed_at=now - timedelta(days=73), review_comment="开题通过，请按计划完成原型验证。",
+                )
+                db.add(report)
+                reports.append(("opening", report))
+        db.flush()
+        sm.transition(db, sm.TOPIC, topics[0], "close", admin)
+        for kind, report in reports:
+            cfg = REPORT_STAGES[kind]
+            db.add(StageEngine(cfg).submission_version(report))
+            ref = dict(student_id=report.student_id, business_type=cfg.business_type.value, business_id=report.id)
+            db.add(ReviewRecord(**ref, action="SUBMIT", after_status="SUBMITTED",
+                                comment=f"提交第 {report.current_version} 版", created_at=report.submitted_at))
+            db.add(ReviewRecord(**ref, action="APPROVE", before_status="SUBMITTED", after_status="APPROVED",
+                                reviewer_id=teacher_users[report.teacher_id], reviewer_role="TEACHER",
+                                comment=report.review_comment, created_at=report.reviewed_at))
 
         # 中期答辩场次: 已发布待评审(教师1主席), 学生3/4(开题已通过)已排期待答辩
         midterm_session = DefenseSession(
@@ -429,9 +470,10 @@ def seed(force: bool = False):
                             min_examiners=2, pass_line=60,
                             weights_json='[{"name": "报告质量", "weight": 30}, {"name": "系统实现", "weight": 40}, {"name": "答辩表现", "weight": 30}]',
                             enabled=1, frozen_at=now - timedelta(days=30)))
-        # 学生5 未选题
-        # 学生6/7 无选题
-
+        # 阶段、风险与毕业结论由真实记录推导，避免各个页面读到相互矛盾的演示状态。
+        db.flush()
+        for cycle in (cycle1, *cycles_by_student.values()):
+            ProgressService.recompute(db, cycle.student_id, cycle_id=cycle.id)
         db.commit()
 
         # ---------- 演示论文入知识库并索引 ----------

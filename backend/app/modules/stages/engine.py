@@ -234,6 +234,18 @@ class StageEngine:
         db.commit()
         return self.student_view(db, student_id)
 
+    def submission_version(self, report):
+        """已提交报告的版本快照。正常提交与初始化演示历史均使用该阶段的字段清单。"""
+        content = {f: getattr(report, f) for f in self.cfg.fields}
+        if hasattr(report, "title"):
+            content["title"] = report.title
+        return self.cfg.version_model(
+            **{self.cfg.version_fk: report.id},
+            version_no=report.current_version,
+            content_json=json.dumps(content, ensure_ascii=False),
+            submitted_at=report.submitted_at,
+        )
+
     def student_submit(self, db: Session, student_id: int, user_id: int):
         from app.shared.events import push_notification
         from app.shared.task_policy import ensure_task_submission_open
@@ -253,16 +265,7 @@ class StageEngine:
         sm.transition(db, self.entity, report, "submit", Actor.student(student_id, user_id))
 
         # 版本快照: 不覆盖历史材料
-        content = {f: getattr(report, f) for f in self.cfg.fields}
-        if hasattr(report, "title"):
-            content["title"] = report.title
-        version = self.cfg.version_model(
-            **{self.cfg.version_fk: report.id},
-            version_no=report.current_version,
-            content_json=json.dumps(content, ensure_ascii=False),
-            submitted_at=report.submitted_at,
-        )
-        db.add(version)
+        db.add(self.submission_version(report))
         db.flush()
         ProgressService.recompute(db, student_id, cycle_id=report.cycle_id)
 
