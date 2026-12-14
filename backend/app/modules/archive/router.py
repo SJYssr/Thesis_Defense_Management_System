@@ -49,7 +49,7 @@ from app.models.system import OperationLog, ReviewRecord, SysFile, TopicAttachme
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.modules.archive.workflow import approved_files, candidates, package_versions, verify_package
 from app.shared import state_machine as sm
-from app.shared.cycle import get_active_cycle
+from app.shared.cycle import get_active_cycle, latest_final_result
 from app.shared.query import paginate
 from app.shared.storage import storage
 from app.shared.workflow_notifications import notify_workflow
@@ -182,8 +182,8 @@ def _package_item(db: Session, pkg: ArchivePackage, viewer: CurrentUser | None =
             .where(TeacherProfile.id == cycle.teacher_id)
         ).scalar() if cycle.teacher_id else None
     if view.detail:
-        result = db.get(DefenseResult, pkg.result_id) if pkg.result_id else None
-        published = result is not None and result.status == ResultStatus.PUBLISHED.value
+        result = latest_final_result(db, cycle.id) if pkg.result_id else None
+        published = result is not None and result.id == pkg.result_id and result.status == ResultStatus.PUBLISHED.value
         item["result_score"] = result.score if published else None
         item["result_decision"] = result.decision if published else None
         if pkg.status == ArchiveStatus.REVOKED.value:
@@ -234,14 +234,10 @@ def _validate_archive_eligible(
     if cycle is None:
         raise ResourceNotFoundException("流程实例不存在")
     # 1. 正式结论已发布且通过
-    result_query = select(DefenseResult).where(
-        DefenseResult.cycle_id == cycle_id, DefenseResult.stage == "FINAL"
-    ).order_by(DefenseResult.id.desc()).limit(1)
+    row = latest_final_result(db, cycle_id, lock=lock)
     material_query = select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle_id)
     if lock:
-        result_query = result_query.with_for_update().execution_options(populate_existing=True)
         material_query = material_query.with_for_update().execution_options(populate_existing=True)
-    row = db.scalar(result_query)
     if row is None or row.status != ResultStatus.PUBLISHED.value:
         raise BusinessException("归档前置条件不满足: 该流程尚无已发布的正式终期答辩结论")
     if row.decision != "PASS":

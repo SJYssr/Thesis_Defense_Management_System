@@ -113,21 +113,17 @@ Guard = Callable[[Session, Any, dict], None]
 
 def _guard_archive_submit(db: Session, obj: Any, payload: dict) -> None:
     """ARCHIVE submit 前置: 该 cycle 的正式结论已发布(§4)."""
-    from app.models.defense import DefenseResult
+    from app.shared.cycle import latest_final_result
 
-    published = db.execute(
-        select(DefenseResult.id).where(
-            DefenseResult.cycle_id == getattr(obj, "cycle_id", None),
-            DefenseResult.status == "PUBLISHED",
-        )
-    ).first()
-    if published is None:
-        raise BusinessException("答辩结论尚未发布, 不能提交归档", INVALID_TRANSITION)
+    result = latest_final_result(db, obj.cycle_id)
+    if result is None or result.status != "PUBLISHED" or result.decision != "PASS":
+        raise BusinessException("终期答辩结论尚未发布或未通过, 不能提交归档", INVALID_TRANSITION)
 
 
 def _guard_cycle_complete(db: Session, obj: Any, payload: dict) -> None:
     """CYCLE complete 前置: 归档已批准且正式结论 PASS(§4)."""
-    from app.models.defense import ArchivePackage, DefenseResult
+    from app.models.defense import ArchivePackage
+    from app.shared.cycle import latest_final_result
 
     cycle_id = getattr(obj, "id", None)
     archive_status = db.execute(
@@ -135,13 +131,8 @@ def _guard_cycle_complete(db: Session, obj: Any, payload: dict) -> None:
     ).scalar_one_or_none()
     if archive_status != "ARCHIVED":
         raise BusinessException("归档材料尚未批准, 不能判定毕业", INVALID_TRANSITION)
-    decision = db.execute(
-        select(DefenseResult.decision).where(
-            DefenseResult.cycle_id == cycle_id,
-            DefenseResult.status == "PUBLISHED",
-        )
-    ).scalars().first()
-    if decision != "PASS":
+    result = latest_final_result(db, cycle_id)
+    if result is None or result.status != "PUBLISHED" or result.decision != "PASS":
         raise BusinessException("答辩结论不为通过, 不能判定毕业", INVALID_TRANSITION)
 
 

@@ -148,13 +148,10 @@ useWorkflowRefresh(load)
           <p v-else-if="data?.formal_defense?.status === 'NOT_SCHEDULED'" class="defense-muted">
             尚未安排正式答辩。阶段材料审核与 AI 模拟答辩均不替代正式答辩结论。
           </p>
-          <p v-else-if="data?.formal_defense?.status === 'WITHDRAWN'" class="defense-muted">
+          <p v-else-if="['WITHDRAWN', 'UNDER_REVIEW'].includes(data?.formal_defense?.status)" class="defense-muted">
             正式答辩结论正在复核，重新发布后自动更新。
           </p>
-          <p v-else-if="data?.formal_defense?.status === 'SCHEDULED'" class="defense-muted">
-            已安排正式答辩场次，请尽快在「我的答辩」中确认时间与地点。
-          </p>
-          <p v-else class="defense-muted">正式答辩结果尚未发布。</p>
+          <p v-else class="defense-muted">{{ lifecycleSteps.find((step: any) => step.key === 'DEFENSE')?.detail_note || '正式答辩结果尚未发布。' }}</p>
         </section>
 
         <section class="page-card risk-card">

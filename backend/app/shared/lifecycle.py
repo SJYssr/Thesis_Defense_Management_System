@@ -63,9 +63,21 @@ def _defense_step(defense: dict, material_approved: bool) -> dict:
     elif status in ("WITHDRAWN", "UNDER_REVIEW"):
         status_cn = "成绩复核中"
         note = "评委评分或结论正在复核，发布后自动更新"
-    elif status == "READY":
-        status_cn = "待发布结论"
-        note = "评审已完成，等待教务管理员正式发布结论"
+    elif status in ("READY", "PENDING", "SCORES_SUBMITTED"):
+        status_cn = "待学院核对"
+        note = "评委评分已齐备，等待学院核对和发布正式结论" if status == "SCORES_SUBMITTED" else "学院正在核对评分，正式结论发布后自动更新"
+    elif status == "SCORING":
+        status_cn = "评委评分中"
+        note = "已登记到场，评分完成后将由学院核对并发布正式结论"
+    elif status in ("CHECK_IN", "AWAITING_ATTENDANCE"):
+        status_cn = "待登记到场" if status == "CHECK_IN" else "待核对出席记录"
+        note = "答辩已开始，请按场次安排参加答辩" if status == "CHECK_IN" else "场次已结束，如已出席请联系学院核对记录"
+    elif status in ("ABSENT", "POSTPONED", "RETAKE"):
+        status_cn = {"ABSENT": "缺席待处理", "POSTPONED": "答辩已延期", "RETAKE": "待补答辩"}[status]
+        note = "请在「我的答辩」查看席位状态，联系学院确认下一次安排"
+    elif status == "SCHEDULED" and defense.get("acknowledged_at"):
+        status_cn = "已确认安排"
+        note = "已确认答辩时间与地点，请按时参加。若学院改期，系统会重新提醒"
     elif status == "SCHEDULED":
         status_cn = "已排期"
         note = "已安排正式答辩，请在「我的答辩」确认时间与地点"
@@ -85,6 +97,7 @@ def _defense_step(defense: dict, material_approved: bool) -> dict:
         "block_reason": None if (material_approved or status != "NOT_SCHEDULED") else "请先完成前置毕业材料审核",
         "route": "/student/my-defense",
         "teacher_route": "/teacher/review-workbench",
+        "acknowledged_at": defense.get("acknowledged_at"),
         "deadline": None,
         "days_left": None,
         "overdue": False,
@@ -186,7 +199,8 @@ def _next_action_for(steps: list[dict], completed: bool, blockers: list[str]) ->
             "description": active["detail_note"],
             "cta_label": "查看我的答辩",
             "route": "/student/my-defense",
-            "urgency": "warning" if st == "SCHEDULED" else "normal",
+            "urgency": "warning" if ((st == "SCHEDULED" and not active.get("acknowledged_at"))
+                                     or st in ("CHECK_IN", "ABSENT", "AWAITING_ATTENDANCE")) else "normal",
         }
 
     if key == "ARCHIVE":

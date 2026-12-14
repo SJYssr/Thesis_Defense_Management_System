@@ -37,7 +37,8 @@ export const defenseApi = {
   detail: (id: number) => request.get(`/defense-sessions/${id}`),
   patch: (id: number, data: Record<string, unknown>) => request.patch(`/defense-sessions/${id}`, data),
   validate: (id: number) => request.post(`/defense-sessions/${id}/validate`),
-  publish: (id: number) => request.post(`/defense-sessions/${id}/publish`),
+  publish: (id: number, expected_context: string) =>
+    request.post(`/defense-sessions/${id}/publish`, null, { params: { expected_context } }),
   // PUBLISHED -> IN_PROGRESS; 非法状态由后端状态机返回 40003(带状态与动作, 直接展示后端 message)
   start: (id: number) => request.post(`/defense-sessions/${id}/start`),
   // PUBLISHED|IN_PROGRESS -> FINISHED; 非法状态返回 40003

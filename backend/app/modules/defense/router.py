@@ -67,6 +67,7 @@ from app.modules.defense.service import (
     mark_result_under_review,
     next_anonymous_code,
     session_item,
+    session_preflight,
     validate_session,
 )
 from app.modules.defense.service import (
@@ -91,6 +92,7 @@ from app.modules.defense.service import (
     withdraw_result as withdraw_result_flow,
 )
 from app.shared import state_machine as sm
+from app.shared.cycle import attendance_phase
 from app.shared.events import push_notification
 from app.shared.query import paginate
 from app.shared.workflow_notifications import notify_workflow
@@ -202,7 +204,7 @@ def create_session(body: SessionCreate, user: CurrentUser = Depends(require_admi
                        status=SessionStatus.DRAFT.value, created_by=user.id)
     db.add(s)
     db.commit()
-    return ResponseUtil.success(session_item(db, s), message="场次草稿已创建")
+    return ResponseUtil.success(_admin_session_detail(db, s), message="场次草稿已创建")
 
 
 @router.get("/defense-sessions/mine")
@@ -221,6 +223,7 @@ def my_sessions(user: CurrentUser = Depends(get_current_user), db: Session = Dep
         for a, s, cycle in rows:
             item = session_item(db, s, with_members=True, student_id=user.profile_id)
             item["assignment"] = assignment_item(db, a, cycle)
+            item["phase"] = attendance_phase(db, a, s) if s.status != SessionStatus.CANCELLED.value else "CANCELLED"
             result = db.execute(select(DefenseResult).where(DefenseResult.assignment_id == a.id)).scalar_one_or_none()
             if result and result.status == ResultStatus.PUBLISHED.value:
                 item["result"] = {
@@ -520,7 +523,7 @@ def get_session(session_id: int, user: CurrentUser = Depends(get_current_user), 
     if s is None:
         raise ResourceNotFoundException("场次不存在")
     if user.role == "ADMIN":
-        return ResponseUtil.success(session_item(db, s))
+        return ResponseUtil.success(_admin_session_detail(db, s))
     if user.role == "STUDENT" and (s.status == SessionStatus.DRAFT.value or s.cancelled_as_draft):
         raise ResourceNotFoundException("场次尚未发布")
     # 学生/教师仅可见与自己相关的场次
@@ -539,18 +542,25 @@ def get_session(session_id: int, user: CurrentUser = Depends(get_current_user), 
         db, s, student_id=user.profile_id if user.role == "STUDENT" else None, viewer=user))
 
 
+def _admin_session_detail(db: Session, session: DefenseSession) -> dict:
+    data = session_item(db, session)
+    if session.status == SessionStatus.DRAFT.value:
+        data["preflight"] = session_preflight(db, session)
+    return data
+
+
 @router.post("/defense-sessions/{session_id}/validate")
 def validate(session_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     s = db.get(DefenseSession, session_id)
     if s is None:
         raise ResourceNotFoundException("场次不存在")
-    conflicts = validate_session(db, s)
-    return ResponseUtil.success({"session_id": s.id, "conflicts": conflicts, "pass": not conflicts})
+    return ResponseUtil.success(session_preflight(db, s))
 
 
 @router.post("/defense-sessions/{session_id}/publish")
-def publish_session(session_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
-    s = publish_session_flow(db, session_id, user)  # DRAFT -> PUBLISHED, 非法状态由状态机抛 40003
+def publish_session(session_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db),
+                    expected_context: str | None = None):
+    s = publish_session_flow(db, session_id, user, expected_context)  # DRAFT -> PUBLISHED, 非法状态由状态机抛 40003
     db.add(OperationLog(user_id=user.id, module="DEFENSE", action="PUBLISH_SESSION",
                         detail=f"发布场次#{s.id} {STAGE_CN.get(s.stage, s.stage)}"))
     _notify_session_members(db, s,
@@ -1497,6 +1507,16 @@ def acknowledge(assignment_id: int, body: ScheduleAcknowledgment | None = None,
         raise ConflictException("答辩安排已更新，请核对最新安排后再次确认")
     if a.acknowledged_at is None:
         a.acknowledged_at = datetime.now()
+        db.flush()
+        # 多人场次只在本轮最后一位学生确认时通知教务，改期清空确认时间后可再次通知。
+        waiting = db.scalar(select(DefenseAssignment.id).where(
+            DefenseAssignment.session_id == session.id, DefenseAssignment.seat_status == SeatStatus.SCHEDULED.value,
+            DefenseAssignment.acknowledged_at.is_(None),
+        ).limit(1))
+        if waiting is None:
+            notify_workflow(db, admins=True, title="答辩安排已全部确认",
+                            content=f"{session.title or STAGE_CN.get(session.stage, session.stage)}的待到场学生已全部确认本次安排。",
+                            business_type="DEFENSE_SESSION", business_id=session.id)
     db.commit()
     return ResponseUtil.success(message="已确认")
 

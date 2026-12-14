@@ -5,6 +5,7 @@
 - 正式成绩仅由本服务按启用评分表与有效评委评分在服务端复算, AI 分数永不进入
 - 已发布场次改期必须留痕(DefenseScheduleChange)并通知学生与评委
 """
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -169,30 +170,21 @@ def _rubric_items(weights_json: str) -> list[dict]:
         return []
 
 
+def _rubrics_for_year_stage(db: Session, session: DefenseSession) -> dict[int | None, ReviewRubric]:
+    by_college = {}
+    for rubric in db.scalars(select(ReviewRubric).where(
+            ReviewRubric.academic_year == session.academic_year, ReviewRubric.stage == session.stage,
+            ReviewRubric.enabled == 1).order_by(ReviewRubric.version.desc(), ReviewRubric.id.desc())):
+        by_college.setdefault(rubric.college_id, rubric)
+    return by_college
+
+
 def get_rubric_for(db: Session, session: DefenseSession, cycle: GraduationCycle | None) -> ReviewRubric | None:
-    """取场次生效评分表: 学生所在学院配置优先, 否则全校通用; 同版本取 id 最大."""
-    year = session.academic_year
-    college_id = None
-    if cycle:
-        college_id = db.execute(
-            select(StudentProfile.college_id).where(StudentProfile.id == cycle.student_id)
-        ).scalar()
-    conds = [
-        ReviewRubric.academic_year == year,
-        ReviewRubric.stage == session.stage,
-        ReviewRubric.enabled == 1,
-    ]
-    if college_id is not None:
-        row = db.execute(
-            select(ReviewRubric).where(*conds, ReviewRubric.college_id == college_id)
-            .order_by(ReviewRubric.version.desc(), ReviewRubric.id.desc())
-        ).scalars().first()
-        if row:
-            return row
-    return db.execute(
-        select(ReviewRubric).where(*conds, ReviewRubric.college_id.is_(None))
-        .order_by(ReviewRubric.version.desc(), ReviewRubric.id.desc())
-    ).scalars().first()
+    """学生所在学院配置优先，其次全校通用，同版本取 id 最大。"""
+    college_id = db.scalar(select(StudentProfile.college_id).where(
+        StudentProfile.id == cycle.student_id)) if cycle else None
+    rubrics = _rubrics_for_year_stage(db, session)
+    return rubrics.get(college_id, rubrics.get(None))
 
 
 def assignment_rubric(db: Session, assignment: DefenseAssignment, session: DefenseSession,
@@ -517,6 +509,9 @@ def session_item(db: Session, s: DefenseSession, with_members: bool = True,
         "roster_editable": s.status not in (SessionStatus.CANCELLED.value, SessionStatus.FINISHED.value),
         "examiner_count": len(examiners),
         "assignment_count": len(assignments),
+        "acknowledged_count": sum(a.acknowledged_at is not None for a, _ in assignments),
+        "pending_ack_count": sum(a.seat_status == SeatStatus.SCHEDULED.value and a.acknowledged_at is None
+                                 for a, _ in assignments),
         "changes": [{
             "before_starts_at": c.before_starts_at.isoformat() if c.before_starts_at else None,
             "after_starts_at": c.after_starts_at.isoformat() if c.after_starts_at else None,
@@ -635,17 +630,51 @@ def load_session(db: Session, session_id: int, for_update: bool = True) -> Defen
     return s
 
 
-def publish_session(db: Session, session_id: int, actor) -> DefenseSession:
-    """发布场次: DRAFT -> PUBLISHED(唯一入口), 发布前强制复检排期冲突与评委配置."""
+def session_preflight(db: Session, session: DefenseSession) -> dict:
+    """复用排期冲突校验。有人数或评分表缺口时允许继续排期，但必须在发布前提示。"""
+    conflicts = validate_session(db, session)
+    panel = db.execute(select(DefenseExaminer.teacher_id, DefenseExaminer.examiner_role)
+                       .where(DefenseExaminer.session_id == session.id).order_by(DefenseExaminer.id)).all()
+    seats = db.execute(select(DefenseAssignment.id, DefenseAssignment.cycle_id, StudentProfile.college_id)
+                       .join(GraduationCycle, GraduationCycle.id == DefenseAssignment.cycle_id)
+                       .outerjoin(StudentProfile, StudentProfile.id == GraduationCycle.student_id)
+                       .where(DefenseAssignment.session_id == session.id).order_by(DefenseAssignment.id)).all()
+    missing = []
+    if not panel:
+        missing.append("请先为场次分配评委并指定主席")
+    elif not any(role == "CHAIR" for _, role in panel):
+        missing.append("场次必须指定一名评委主席(CHAIR)")
+    warnings = []
+    if not seats:
+        warnings.append("尚未安排学生，发布时只有评委会收到通知")
+    elif session.status == SessionStatus.DRAFT.value:
+        # 与评分页相同，学院优先、通用次之。一批席位按学院取有效版本，避免逐人查询。
+        rubrics = _rubrics_for_year_stage(db, session)
+        bound = [rubrics.get(college_id, rubrics.get(None)) for _, _, college_id in seats]
+        absent = sum(r is None for r in bound)
+        needed = max((r.min_examiners for r in bound if r), default=0)
+        if absent:
+            warnings.append(f"{absent} 名学生没有可用评分表，请在成绩复核页配置")
+        if needed > len(panel):
+            warnings.append(f"当前评委 {len(panel)} 人，评分表至少需要 {needed} 人，正式评分前请补齐")
+    context = [session.id, session.revision, session.status, list(map(tuple, panel)), list(map(tuple, seats)), warnings]
+    return {
+        "session_id": session.id, "conflicts": conflicts, "pass": not conflicts and not missing,
+        "missing": missing, "warnings": warnings,
+        "context_key": hashlib.sha256(json.dumps(context, ensure_ascii=False).encode()).hexdigest(),
+    }
+
+
+def publish_session(db: Session, session_id: int, actor, expected_context: str | None = None) -> DefenseSession:
+    """管理员确认发布时再次检查名单、场次版本和最新冲突。"""
     s = load_session(db, session_id)
-    conflicts = validate_session(db, s)
-    if conflicts:
-        raise ConflictException("存在排期冲突, 不能发布: " + "; ".join(c["detail"] for c in conflicts))
-    examiners = db.execute(select(DefenseExaminer).where(DefenseExaminer.session_id == s.id)).scalars().all()
-    if not examiners:
-        raise BusinessException("请先为场次分配评委")
-    if not any(e.examiner_role == "CHAIR" for e in examiners):
-        raise BusinessException("场次必须指定一名评委主席(CHAIR)")
+    check = session_preflight(db, s)
+    if expected_context and expected_context != check["context_key"]:
+        raise ConflictException("场次安排、评委或学生名单已更新，请核对后再发布")
+    if check["conflicts"]:
+        raise ConflictException("存在排期冲突, 不能发布: " + "; ".join(c["detail"] for c in check["conflicts"]))
+    if check["missing"]:
+        raise BusinessException(check["missing"][0])
     transition(db, SESSION, s, "publish", actor)
     s.revision = (s.revision or 0) + 1
     return s

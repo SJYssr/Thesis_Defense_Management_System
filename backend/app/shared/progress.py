@@ -21,13 +21,14 @@ from app.models.business import (
     OpeningReport,
     TopicSelection,
 )
-from app.models.defense import ArchivePackage, DefenseResult
+from app.models.defense import ArchivePackage
 from app.models.enums import (
     STAGE_WEIGHTS,
     ArchiveStatus,
     ProcessStage,
 )
 from app.models.system import ReviewRecord
+from app.shared.cycle import latest_final_result
 from app.shared.events import now
 
 STAGE_LABELS = {
@@ -127,12 +128,8 @@ class ProgressService:
         material_status = db.execute(select(GraduationMaterial.status).where(GraduationMaterial.cycle_id == cycle_id)).scalar_one_or_none()
 
         # 正式结论: 只认人工发布(PUBLISHED)的 FINAL 结论
-        result_decision = db.execute(
-            select(DefenseResult.decision)
-            .where(DefenseResult.cycle_id == cycle_id, DefenseResult.stage == "FINAL",
-                   DefenseResult.status == "PUBLISHED")
-            .order_by(DefenseResult.id.desc())
-        ).scalars().first()
+        final_result = latest_final_result(db, cycle_id)
+        result_decision = final_result.decision if final_result and final_result.status == "PUBLISHED" else None
         archive_status = db.execute(
             select(ArchivePackage.status).where(ArchivePackage.cycle_id == cycle_id).order_by(ArchivePackage.id.desc())
         ).scalars().first()

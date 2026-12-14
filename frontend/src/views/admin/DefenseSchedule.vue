@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { defenseApi, deferralApi } from '@/api/defense'
 import { academicYearApi, userAdminApi } from '@/api/common'
@@ -19,6 +21,10 @@ const query = reactive({ academic_year: '', stage: '', status: '' })
 const years = ref<string[]>([])
 const activeYear = ref('')
 const createVisible = ref(false)
+const creating = ref(false)
+const opening = ref(false)
+let detailRequest = 0
+onScopeDispose(() => { detailRequest++; listSequence++ })
 const detail = ref<any | null>(null)
 const detailVisible = ref(false)
 const createForm = reactive({
@@ -64,40 +70,76 @@ function openCreate() {
 async function create() {
   if (!createForm.date) { ElMessage.warning('请选择日期'); return }
   const date = typeof createForm.date === 'string' ? createForm.date : createForm.date.toISOString().slice(0, 10)
-  await defenseApi.create({
-    academic_year: createForm.academic_year, stage: createForm.stage, title: createForm.title,
-    starts_at: `${date}T${createForm.startTime}:00`, ends_at: `${date}T${createForm.endTime}:00`,
-    location: createForm.location, online_link: createForm.online_link, capacity: createForm.capacity,
-    is_blind: createForm.is_blind,
-  })
-  ElMessage.success('场次草稿已创建')
-  createVisible.value = false
-  load()
+  if (creating.value) return
+  creating.value = true
+  try {
+    const { data } = await defenseApi.create({
+      academic_year: createForm.academic_year, stage: createForm.stage, title: createForm.title,
+      starts_at: `${date}T${createForm.startTime}:00`, ends_at: `${date}T${createForm.endTime}:00`,
+      location: createForm.location, online_link: createForm.online_link, capacity: createForm.capacity,
+      is_blind: createForm.is_blind,
+    })
+    ElMessage.success('场次草稿已创建，请安排评委和学生')
+    createVisible.value = false
+    detailRequest++
+    detail.value = data
+    detailVisible.value = true
+    query.academic_year = data.academic_year
+    page.value = 1
+    await Promise.all([load(), loadStats()])
+  } finally { creating.value = false }
 }
 
 async function openDetail(s: any) {
-  const res = await defenseApi.detail(s.id)
-  detail.value = res.data
-  detailVisible.value = true
-}
-
-async function validate(s?: any) {
-  const res = await defenseApi.validate((s || detail.value).id)
-  const conflicts = res.data.conflicts
-  if (!conflicts.length) ElMessage.success('校验通过, 无冲突')
-  else {
-    ElMessageBox.alert(conflicts.map((c: any) => `【${c.type_cn}】${c.detail}`).join('\n'), `发现 ${conflicts.length} 处冲突`, { type: 'warning' })
+  const current = ++detailRequest
+  opening.value = true
+  try {
+    const res = await defenseApi.detail(s.id)
+    if (current !== detailRequest || createVisible.value || eligibilityVisible.value || deferralVisible.value) return
+    detail.value = res.data
+    detailVisible.value = true
+  } finally {
+    if (current === detailRequest) opening.value = false
   }
 }
 
-async function publish(s?: any) {
+const publishing = ref(false)
+function blocking(check: any): string[] {
+  return [...check.missing, ...check.conflicts.map((c: any) => `【${c.type_cn}】${c.detail}`)]
+}
+
+async function validate(s?: any) {
   const target = s || detail.value
-  await ElMessageBox.confirm('发布后将通知全部学生与评委; 发布前会再次校验冲突。确认发布?', '发布场次', { type: 'warning' })
+  const { data } = await defenseApi.validate(target.id)
+  const problems = blocking(data)
+  const messages = [...problems, ...data.warnings]
+  if (!messages.length) ElMessage.success('排期校验通过')
+  else await ElMessageBox.alert(messages.join('；'), problems.length ? '发布条件未满足' : '排期提醒', { type: 'warning' })
+}
+
+async function publish(s?: any) {
+  if (publishing.value) return
+  publishing.value = true
+  const id = (s || detail.value).id
   try {
-    await defenseApi.publish(target.id)
-    ElMessage.success('已发布并通知')
-    refreshDetailAndList(target.id)
-  } catch { /* 冲突信息已由拦截器提示 */ }
+    // 从列表直接发布也要先让管理员核对即时名单和提醒。
+    const target = s ? (await defenseApi.detail(id)).data : detail.value
+    const check = target.preflight
+    if (!check?.pass) {
+      if (!check) { ElMessage.warning('场次状态已变化，请查看最新安排'); await load(); return }
+      detail.value = target
+      detailVisible.value = true
+      ElMessage.warning('请先处理场次详情中的发布问题')
+      return
+    }
+    const summary = `《${target.title || target.stage_cn}》安排了 ${target.examiner_count} 位评委、${target.assignment_count} 名学生。`
+    await ElMessageBox.confirm(`${summary}${check.warnings.join('。')} 确认发布并通知相关师生？`, '发布场次', { type: 'warning' })
+    await defenseApi.publish(id, check.context_key)
+    ElMessage.success('场次已发布')
+    await refreshDetailAndList(id)
+  } catch (error: any) {
+    if (error?.response?.status === 409) await refreshDetailAndList(id)
+  } finally { publishing.value = false }
 }
 
 async function startSession(s?: any) {
@@ -359,11 +401,18 @@ async function reschedule() {
 }
 
 async function refreshDetailAndList(id: number) {
-  const res = await defenseApi.detail(id)
-  detail.value = res.data
+  if (detailVisible.value && detail.value?.id === id) {
+    const current = ++detailRequest
+    const res = await defenseApi.detail(id)
+    if (current === detailRequest && detail.value?.id === id) detail.value = res.data
+  }
   await Promise.all([load(), loadStats()])
 }
 
+const scheduleBusy = () => publishing.value || opening.value || creating.value || createVisible.value || detailVisible.value ||
+  eligibilityVisible.value || deferralVisible.value || rescheduleVisible.value || savingMembers.value
+useReviewTarget(scheduleBusy, row => { void openDetail(row) })
+useWorkflowRefresh(() => Promise.all([load(), loadStats(), loadDeferrals()]), scheduleBusy)
 onMounted(async () => {
   const { data } = await academicYearApi.list()
   years.value = data.years
@@ -432,6 +481,7 @@ onMounted(async () => {
             </div>
             <div class="s-meta">
               {{ s.is_online ? '线上' : s.location }} · 评委 {{ s.examiner_count }} 人 · 学生 {{ s.assignment_count }}/{{ s.capacity }}
+              <span v-if="['PUBLISHED', 'IN_PROGRESS'].includes(s.status)"> · 已确认 {{ s.acknowledged_count }} 人，待确认 {{ s.pending_ack_count }} 人</span>
               <span v-if="s.changes?.length" class="changed">· 已改期 {{ s.changes.length }} 次</span>
             </div>
           </div>
@@ -449,7 +499,7 @@ onMounted(async () => {
                    layout="prev, pager, next, total" @current-change="load" />
 
     <!-- 场次详情抽屉 -->
-    <el-drawer v-model="detailVisible" size="min(680px, 100vw)" :title="detail?.title || '场次详情'">
+    <el-drawer v-model="detailVisible" size="min(920px, 100vw)" :title="detail?.title || '场次详情'">
       <template v-if="detail">
         <div class="drawer-meta">
           <el-tag>{{ detail.stage_cn }}</el-tag>
@@ -460,6 +510,11 @@ onMounted(async () => {
         </div>
         <div v-if="detail.online_link">线上链接：<el-link type="primary" :href="detail.online_link">{{ detail.online_link }}</el-link></div>
 
+        <el-alert v-if="detail.preflight" style="margin-top:12px" :closable="false" show-icon
+                  :type="detail.preflight.pass ? (detail.preflight.warnings.length ? 'warning' : 'success') : 'error'"
+                  :title="detail.preflight.pass ? '已自动核对排期和评委安排' : '发布前还需处理'">
+          <div v-for="(message, i) in [...blocking(detail.preflight), ...detail.preflight.warnings]" :key="i">{{ message }}</div>
+        </el-alert>
         <div class="block-title">评委（{{ detail.examiners?.length || 0 }}）</div>
         <div class="member-rows">
           <span v-for="e in detail.examiners" :key="e.teacher_id" class="ex-item">
@@ -480,6 +535,12 @@ onMounted(async () => {
             </template>
           </el-table-column>
           <el-table-column prop="topic_title" label="课题" min-width="180" />
+          <el-table-column v-if="['PUBLISHED', 'IN_PROGRESS', 'FINISHED'].includes(detail.status)" label="安排确认" width="117">
+            <template #default="{ row }">
+              <span v-if="row.acknowledged_at">{{ row.acknowledged_at.replace('T', ' ').slice(5, 16) }}</span>
+              <span v-else>{{ row.seat_status === 'SCHEDULED' && detail.status !== 'FINISHED' ? '待确认' : '—' }}</span>
+            </template>
+          </el-table-column>
           <el-table-column label="席位" width="90">
             <template #default="{ row }"><el-tag size="small">{{ row.seat_status_cn }}</el-tag></template>
           </el-table-column>
@@ -505,12 +566,13 @@ onMounted(async () => {
         </el-timeline>
 
         <div class="drawer-actions">
-          <el-button @click="validate()">校验冲突</el-button>
+          <el-button v-if="detail.status === 'DRAFT'" @click="refreshDetailAndList(detail.id)">重新核对</el-button>
+          <el-button v-else @click="validate()">校验冲突</el-button>
           <el-button v-if="detail.roster_editable" @click="openPicker('examiner')">添加评委</el-button>
           <el-button v-if="detail.roster_editable" :disabled="detail.assignment_count >= detail.capacity" @click="openPicker('students')">排入学生</el-button>
           <el-button v-if="detail.roster_editable" plain type="warning" :disabled="detail.assignment_count >= detail.capacity" @click="openPicker('retake')">导入二辩候选</el-button>
           <el-button v-if="detail.status === 'PUBLISHED'" type="warning" @click="openReschedule">改期</el-button>
-          <el-button v-if="detail.allowed_actions.includes('publish')" type="primary" @click="publish()">发布场次</el-button>
+          <el-button v-if="detail.allowed_actions.includes('publish')" type="primary" :disabled="!detail.preflight?.pass" :loading="publishing" @click="publish()">发布场次</el-button>
           <el-button v-if="detail.status === 'PUBLISHED'" type="success" @click="startSession()">开始答辩</el-button>
           <el-button v-if="detail.status === 'IN_PROGRESS'" @click="finishSession()">结束答辩</el-button>
           <el-button v-if="detail.allowed_actions.includes('cancel')" type="danger" plain @click="cancelSession(detail)">取消场次</el-button>
@@ -598,7 +660,7 @@ onMounted(async () => {
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" @click="create">创建草稿</el-button>
+        <el-button type="primary" :loading="creating" @click="create">创建草稿</el-button>
       </template>
     </el-dialog>
 

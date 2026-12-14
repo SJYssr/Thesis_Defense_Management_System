@@ -996,16 +996,31 @@ session = workflow_call("POST", "/defense-sessions", admin, json={
     "starts_at": (datetime.now() - timedelta(minutes=1)).isoformat(timespec="seconds"),
     "ends_at": (datetime.now() + timedelta(hours=2)).isoformat(timespec="seconds"),
     "location": "全流程验收教室", "capacity": 2})["id"]
+draft_check = workflow_call("GET", f"/defense-sessions/{session}", admin)["preflight"]
+check("草稿自动提示分配评委和主席", not draft_check["pass"] and bool(draft_check["missing"]))
 for teacher_id, role in [(1, "CHAIR"), (2, "EXAMINER")]:
     workflow_call("POST", f"/defense-sessions/{session}/examiners", admin,
                   json={"teacher_id": teacher_id, "examiner_role": role})
+no_students = workflow_call("GET", f"/defense-sessions/{session}", admin)["preflight"]
+check("空名单自动提示", no_students["pass"] and bool(no_students["warnings"]))
 seat = workflow_call("POST", f"/defense-sessions/{session}/assignments", admin, json={"cycle_ids": [cycle_id]})["added"][0]
 drafts = workflow_call("GET", "/defense-sessions/mine", s7)
 check("草稿排期对学生不可见", all(item["id"] != session for item in drafts))
-workflow_call("POST", f"/defense-sessions/{session}/publish", admin)
+stale_session = client.post(f"{BASE}/defense-sessions/{session}/publish", headers=auth(admin),
+                            params={"expected_context": no_students["context_key"]})
+check("学生名单已变化时拦截旧场次发布请求", stale_session.status_code == 409)
+ready_check = workflow_call("GET", f"/defense-sessions/{session}", admin)["preflight"]
+workflow_call("POST", f"/defense-sessions/{session}/publish", admin, params={"expected_context": ready_check["context_key"]})
 workflow_call("POST", f"/defense-assignments/{seat}/acknowledge", s7)
+workflow_call("POST", f"/defense-assignments/{seat}/acknowledge", s7)
+ack_notes = workflow_call("GET", "/notifications", admin)["items"]
+check("整场确认只通知教务一次", sum(n.get("path") == f"/admin/defense-schedule?review={session}" for n in ack_notes) == 1)
+acked = workflow_call("GET", "/student/progress", s7)
+check("确认后不再要求重复确认", "已确认安排" in acked["next_action"]["title"]
+      and acked["next_action"]["urgency"] == "normal")
 workflow_call("POST", f"/defense-sessions/{session}/start", admin)
 workflow_call("POST", f"/defense-assignments/{seat}/seat", admin, json={"seat_status": "ATTENDED"})
+check("正常到场时显示评委评分中", "评委评分中" in workflow_call("GET", "/student/progress", s7)["next_action"]["title"])
 review = workflow_call("GET", f"/defense-assignments/{seat}/review", t1)
 scores = {weight["name"]: 88 for weight in review["rubric"]["weights"]}
 preview_url = f"/defense-assignments/{seat}/result-preview"
@@ -1022,6 +1037,9 @@ check("教师和学生不能访问学院汇总预览", all(
 score_note = workflow_call("GET", "/notifications", admin)["items"]
 check("评分齐备只交接一次且直达管理员核对席位", sum(
     item.get("path") == f"/admin/score-review?review={seat}" for item in score_note) == 1)
+before_release = workflow_call("GET", "/student/progress", s7)
+check("齐备时学生看到待学院核对且无成绩", "待学院核对" in before_release["next_action"]["title"]
+      and before_release["formal_defense"]["score"] is None)
 preview = workflow_call("GET", preview_url, admin)
 check("完整预览不生成正式结论", preview["score"] == 88 and preview["publishable"] and not preview["exists"])
 stale_publish = client.post(BASE + publish_url, headers=auth(admin), json={"expected_context": early["context_key"]})

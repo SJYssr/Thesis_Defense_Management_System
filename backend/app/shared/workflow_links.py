@@ -19,7 +19,8 @@ _PAGES = {
     },
     "ADMIN": {
         **_STAGES, "TOPIC_CHANGE": "selections", "ARCHIVE_PACKAGE": "archive",
-        "DEFENSE_ASSIGNMENT": "score-review", "DEFENSE_DEFERRAL": "defense-schedule", "EXCELLENCE": "excellence",
+        "DEFENSE_ASSIGNMENT": "score-review", "DEFENSE_SESSION": "defense-schedule",
+        "DEFENSE_DEFERRAL": "defense-schedule", "EXCELLENCE": "excellence",
     },
 }
 
@@ -32,7 +33,7 @@ def workflow_path(role: str, business_type: str | None, record_id: int | None = 
     path = f"/{role.lower()}/{page}"
     detail = (business_type in _STAGES or business_type == "DEFENSE_ASSIGNMENT"
               or (role == "TEACHER" and business_type == "GUIDANCE_RECORD")
-              or (role == "ADMIN" and business_type == "ARCHIVE_PACKAGE"))
+              or (role == "ADMIN" and business_type in ("ARCHIVE_PACKAGE", "DEFENSE_SESSION")))
     if role != "STUDENT" and detail and type(record_id) is int and 0 < record_id < 2**53:
         return f"{path}?review={record_id}"
     return path
