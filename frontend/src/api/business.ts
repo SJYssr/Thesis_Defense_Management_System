@@ -59,9 +59,11 @@ export const taskBookApi = {
   teacherDetail: (cycleId: number) => request.get(`/teacher/task-books/${cycleId}`),
   save: (cycleId: number, data: Record<string, unknown>) => request.put(`/teacher/task-books/${cycleId}`, data),
   issue: (cycleId: number) => request.post(`/teacher/task-books/${cycleId}/issue`),
-  revise: (cycleId: number) => request.post(`/teacher/task-books/${cycleId}/revise`),
+  revise: (cycleId: number, expected_version: string) =>
+    request.post(`/teacher/task-books/${cycleId}/revise`, null, { params: { expected_version } }),
   studentMine: () => request.get('/student/task-book'),
-  acknowledge: (note?: string) => request.post('/student/task-book/acknowledge', { note }),
+  acknowledge: (expected_version: string, note?: string) =>
+    request.post('/student/task-book/acknowledge', { expected_version, note }),
   exportDocx: (cycleId: number) => request.get(`/task-books/${cycleId}/export-docx`, { responseType: 'blob' }),
 }
 

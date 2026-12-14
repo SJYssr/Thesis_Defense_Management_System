@@ -11,6 +11,7 @@ from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin
 from app.core.response import ResponseUtil
 from app.db.session import get_db
+from app.models.business import TaskBook
 from app.models.system import Announcement, Notification
 from app.models.user import SysUser
 from app.shared import audit
@@ -148,10 +149,21 @@ def my_notifications(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1
     rows, total = paginate(db, select(Notification).order_by(Notification.id.desc()),
                            page=page, size=page_size, filters=conds)
     unread = db.execute(select(func.count(Notification.id)).where(Notification.user_id == user.id, Notification.is_read == 0)).scalar()
+    # 通知保留任务书业务 ID，教师编辑器按流程 ID 定位。旧通知也只允许跳到本人名下的流程。
+    book_ids = [n.business_id for n in rows if n.business_type == "TASK_BOOK" and n.business_id]
+    cycles = dict(db.execute(select(TaskBook.id, TaskBook.cycle_id).where(
+        TaskBook.id.in_(book_ids), TaskBook.teacher_id == user.profile_id,
+    )).all()) if user.role == "TEACHER" and user.profile_id and book_ids else {}
+
+    def target(n: Notification):
+        if n.business_type == "TASK_BOOK" and n.business_id in cycles:
+            return workflow_path(user.role, "TASK_BOOK_CYCLE", cycles[n.business_id])
+        return workflow_path(user.role, n.business_type, n.business_id)
+
     items = [{
         "id": n.id, "type": n.type, "title": n.title, "content": n.content,
         "business_type": n.business_type, "business_id": n.business_id,
-        "path": workflow_path(user.role, n.business_type, n.business_id)
+        "path": target(n)
                 or ("/student/progress" if user.role == "STUDENT" and n.type == "REMINDER" and not n.business_type else None),
         "is_read": n.is_read, "created_at": n.created_at.isoformat() if n.created_at else None,
     } for n in rows]

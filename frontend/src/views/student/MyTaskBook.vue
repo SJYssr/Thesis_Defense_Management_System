@@ -86,11 +86,13 @@
           placeholder="可填写签收备注或已确认的计划说明（选填）"
         />
         <div class="ack-actions">
-          <el-button type="primary" :loading="acking" @click="onAcknowledge">确认已阅读并签收任务书</el-button>
+          <el-alert v-if="changed" type="warning" :closable="false" title="已加载新版本，原备注已保留。请重新阅读后再签收。" />
+          <el-button type="primary" :loading="acking" :disabled="loading" @click="onAcknowledge">确认已阅读并签收任务书</el-button>
         </div>
       </section>
-      <section v-else-if="tb.student_ack_note" class="ack-done">
-        <strong>我的签收备注：</strong>{{ tb.student_ack_note }}
+      <section v-else-if="tb.status === 'ACKNOWLEDGED'" class="ack-done">
+        <p v-if="tb.student_ack_note"><strong>我的签收备注</strong> {{ tb.student_ack_note }}</p>
+        <el-button type="primary" plain @click="router.push('/student/opening')">查看开题报告</el-button>
       </section>
     </article>
   </div>
@@ -100,12 +102,15 @@
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
 import { taskBookApi } from '@/api/business'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import { formatDateTime } from '@/utils/datetime'
 import { downloadBlob } from '@/utils/download'
 
+const router = useRouter()
 const loading = ref(false)
+const changed = ref(false)
 const acking = ref(false)
 const ackNote = ref('')
 const tb = ref<any>(null)
@@ -120,13 +125,20 @@ async function load() {
 }
 
 async function onAcknowledge() {
+  if (!tb.value?.version_key || tb.value.status !== 'ISSUED' || acking.value || loading.value) return
   acking.value = true
   try {
-    const res = await taskBookApi.acknowledge(ackNote.value.trim() || undefined)
+    const res = await taskBookApi.acknowledge(tb.value.version_key, ackNote.value.trim() || undefined)
     tb.value = res.data
     ackNote.value = ''
+    changed.value = false
     ElMessage.success('任务书签收成功')
-  } catch { /* 已提示 */ }
+  } catch (error: any) {
+    if (error?.response?.status === 409) {
+      changed.value = true
+      await load()
+    }
+  }
   finally { acking.value = false }
 }
 

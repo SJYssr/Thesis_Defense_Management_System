@@ -25,8 +25,10 @@ from app.models.business import (
 from app.models.defense import ArchivePackage, DefenseExaminer, DefenseSession
 from app.models.system import Notification, ReviewRecord
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+from app.shared import sysconfig
 from app.shared.announcements import visible_announcements
 from app.shared.cycle import academic_year_for
+from app.shared.task_book_queue import task_book_queue
 from app.shared.workflow_links import workflow_path
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -161,10 +163,16 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
     ).order_by(GuidanceRecord.id.desc()).limit(10)).scalars().all()
     pending_count += proposal_count + guidance_count
 
-    acked_tb_cycles = set(db.execute(select(TaskBook.cycle_id).where(
-        TaskBook.cycle_id.in_(cycle_ids), TaskBook.status == "ACKNOWLEDGED",
-    )).scalars().all()) if cycle_ids else set()
-    task_book_pending = sum(1 for cid in cycle_ids if cid not in acked_tb_cycles)
+    book_states = dict(db.execute(select(TaskBook.cycle_id, TaskBook.status).where(
+        TaskBook.cycle_id.in_(cycle_ids))).all()) if cycle_ids else {}
+    task_book_pending = sum(1 for cid in cycle_ids if book_states.get(cid) != "ACKNOWLEDGED")
+    books = []
+    if cycle_ids and sysconfig.get_bool(db, "require_task_book_ack", False):
+        books = db.execute(task_book_queue(user.profile_id).where(GraduationCycle.id.in_(cycle_ids))
+                           .add_columns(func.count().over().label("total"))
+                           .order_by(TopicSelection.review_time.desc(), GraduationCycle.id.desc()).limit(10)).all()
+    to_issue = books[0].total if books else 0
+    pending_count += to_issue
 
     reviewed = db.execute(select(ReviewRecord).where(ReviewRecord.reviewer_id == user.id,
                          ReviewRecord.action.in_(["APPROVE", "REJECT", "RETURN"]))
@@ -205,6 +213,11 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                         "topic": topic_names.get(topic_ids.get(g.student_id), "—"),
                         "time": g.created_at.isoformat() if g.created_at else None,
                         "status": "待审核", "path": workflow_path(user.role, "GUIDANCE_RECORD", g.id)})
+    for book in books:
+        pending.append({"type": "毕业设计任务书", "student": student_names.get(book.student_id) or "学生",
+                        "topic": topic_names.get(book.topic_id) or "—",
+                        "time": book.since.isoformat() if book.since else None, "status": "待下发",
+                        "path": workflow_path(user.role, "TASK_BOOK_CYCLE", book.cycle_id)})
     pending.sort(key=lambda row: row["time"] or "", reverse=True)
 
     doing = []
@@ -249,7 +262,8 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                                  "pending_breakdown": {
                                      "proposals": proposal_count,
                                      "guidance": guidance_count,
-                                     "task_books": task_book_pending,
+                                     "task_books": task_book_pending, "books_to_issue": to_issue,
+                                     "books_waiting_student": sum(st == "ISSUED" for st in book_states.values()),
                                  },
                                  "schedules": schedules})
 
