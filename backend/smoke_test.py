@@ -804,6 +804,10 @@ new_topic = workflow_call("POST", "/teacher/topics", t1, json={
 workflow_call("POST", f"/teacher/topics/{new_topic}/publish", t1)
 new_selection = workflow_call("POST", "/student/selections", s7, json={
     "topic_id": new_topic, "reason": "我已完成相关技术学习，希望完成全流程毕业设计。"})["id"]
+review_filters = {"keyword": "20230007", "include_summary": True, "pending_first": True, "page_size": 1}
+applications = workflow_call("GET", "/teacher/selections", t1, params=review_filters)
+check("选题申请与待审核计数来自同一筛选范围", applications["items"][0]["id"] == new_selection
+      and applications["summary"]["by_status"]["PENDING"] == 1)
 workflow_call("POST", f"/teacher/selections/{new_selection}/approve", t1, json={"comment": "同意"})
 
 # 正式材料尚未开放时，练习报告可独立入库，学生仍保有正式材料的初始状态。
@@ -853,6 +857,13 @@ for student_path, teacher_path, fields in [
           "等待审核" in pending_home["next_action"]["title"]
           and pending_home["next_action"] == pending_progress["next_action"]
           and not any(item["path"] == pending_home["next_action"]["route"] for item in pending_home["todo_items"]))
+    reports = workflow_call("GET", f"/teacher/{teacher_path}", t1, params={
+        **review_filters, "date_from": "2000-01-01", "date_to": "2099-12-31",
+    })
+    check(f"{student_path} 审核状态与时间过滤一致", reports["items"][0]["id"] == saved["id"]
+          and reports["summary"] == {"all": 1, "by_status": {"SUBMITTED": 1}})
+    older = workflow_call("GET", f"/admin/{teacher_path}", admin, params={**review_filters, "date_to": "2000-01-01"})
+    check(f"{student_path} 管理员日期区间外的数据不计入分页和概览", older["total"] == older["summary"]["all"] == 0)
     if student_path == "opening-report":
         teacher_path_link = f"/teacher/opening?review={saved['id']}"
         waiting = workflow_call("GET", "/teacher/students/progress", t1, params={
@@ -948,6 +959,9 @@ old_key = {"expected_submission": first["submission_key"]}
 withdrawn = workflow_call("POST", "/student/material/withdraw", s7, params=old_key)
 again = workflow_call("POST", "/student/material/submit", s7, params={"expected_submission": withdrawn["submission_key"]})
 review_path = f"/teacher/materials/{material['id']}"
+pending_files = workflow_call("GET", "/teacher/materials", t1, params=review_filters)
+check("毕业材料审核列表与统计按同一学号查询", pending_files["summary"]["all"] == 1
+      and pending_files["items"][0]["submission_key"] == again["submission_key"])
 instructor = workflow_call("GET", review_path, t1)
 administrator = workflow_call("GET", "/admin/materials", admin, params={"record_id": material["id"]})["items"][0]
 check("毕业材料重交后两端审核看到同一条新提交", first["submission_key"] != again["submission_key"]

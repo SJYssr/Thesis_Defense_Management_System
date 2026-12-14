@@ -1,8 +1,9 @@
 <template>
   <div class="material-page">
     <!-- 统计卡 -->
-    <div class="stat-cards">
-      <div v-for="c in statCards" :key="c.label" class="stat-card">
+    <div class="stat-cards" role="group" aria-label="按审核状态筛选">
+      <button v-for="c in statCards" :key="c.label" type="button" class="stat-card"
+        :aria-pressed="query.status === c.status" @click="chooseStatus(c.status)">
         <div class="stat-icon" :style="{ background: c.tileBg, color: c.iconColor }">
           <svg viewBox="0 0 24 24" fill="currentColor" v-html="c.icon" />
         </div>
@@ -13,8 +14,9 @@
         <div v-if="c.ring !== undefined" class="stat-ring" :style="{ '--pct': c.ring, '--ring-color': c.ringColor }">
           <span>{{ c.ring }}%</span>
         </div>
-      </div>
+      </button>
     </div>
+    <p v-if="deferred" class="review-update" role="status">有新消息，完成当前操作或取消勾选后会自动更新列表。</p>
 
     <!-- 主体两栏 -->
     <div class="review-layout">
@@ -24,11 +26,11 @@
           <div class="filter-row">
             <div class="filter-item grow">
               <span class="filter-label">关键词</span>
-              <el-input v-model="query.keyword" placeholder="学生姓名、学号或题目名称" clearable class="filter-input" @keyup.enter="onSearch" />
+              <el-input v-model="query.keyword" @input="keywordChanged" placeholder="学生姓名、学号或题目名称" clearable class="filter-input" @keyup.enter="onSearch" />
             </div>
             <div class="filter-item">
               <span class="filter-label">审核状态</span>
-              <el-select v-model="query.status" class="filter-select" placeholder="全部状态">
+              <el-select v-model="query.status" @change="onSearch" class="filter-select" placeholder="全部状态">
                 <el-option label="全部状态" value="" />
                 <el-option label="待审核" value="SUBMITTED" />
                 <el-option label="已通过" value="APPROVED" />
@@ -40,7 +42,7 @@
             <div class="filter-item">
               <span class="filter-label">提交时间</span>
               <ResponsiveDateRangePicker
-                v-model="query.dates" type="daterange" range-separator="至"
+                v-model="query.dates" @change="onSearch" type="daterange" range-separator="至"
                 start-placeholder="开始日期" end-placeholder="结束日期"
                 value-format="YYYY-MM-DD" class="filter-date"
               />
@@ -184,7 +186,7 @@
 import { useReviewTarget } from '@/utils/useReviewTarget'
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import FileDownload from '@/components/FileDownload.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import SubmissionChanged from '@/components/SubmissionChanged.vue'
 import { Search, Refresh, Select, CloseBold, Download } from '@element-plus/icons-vue'
 import { useMaterialReview, type MaterialSubmission } from '@/utils/useMaterialReview'
@@ -196,20 +198,19 @@ const CHECK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L
 const CLOCK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.9V6.5h-2v6.4l5 2.9 1-1.7-4-2.3z"/>'
 const CROSS_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm3.5 13.1-1.4 1.4L12 14.4l-2.1 2.1-1.4-1.4 2.1-2.1-2.1-2.1 1.4-1.4 2.1 2.1 2.1-2.1 1.4 1.4-2.1 2.1 2.1 2.1z"/>'
 
-const { query, rows, rowOffset, total, loading, page, pageSize, load, reload, search: onSearch, reset: onReset } =
-  useReviewList(materialApi.teacherList)
-
-const counts = reactive<Record<string, number | null>>({ all: null, approved: null, pending: null, rejected: null })
+const { query, rows, rowOffset, total, loading, page, pageSize, load, counts, refresh, keywordChanged,
+  chooseStatus, search: onSearch, reset: onReset, deferred } = useReviewList(materialApi.teacherList,
+  () => detailVisible.value || reviewing.value || selected.value.length > 0 || batching.value)
 const statCards = computed(() => [
-  { label: '毕业材料提交总数', value: counts.all,
+  { label: '毕业材料提交总数', status: '', value: counts.value.all,
     icon: '<path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm9 1.5V8h4.5L15 3.5zM8 11h8v1.6H8V11zm0 4h8v1.6H8V15z"/>',
     tileBg: '#d7f0fe', iconColor: '#2563eb' },
-  { label: '已通过', value: counts.approved, icon: CHECK_ICON, tileBg: '#ddfef0', iconColor: '#22c55e',
-    ring: pct(counts.approved, counts.all), ringColor: '#22c55e' },
-  { label: '待审核', value: counts.pending, icon: CLOCK_ICON, tileBg: '#fef5ea', iconColor: '#f59e0b',
-    ring: pct(counts.pending, counts.all), ringColor: '#f59e0b' },
-  { label: '未通过', value: counts.rejected, icon: CROSS_ICON, tileBg: '#fee7ed', iconColor: '#ef4444',
-    ring: pct(counts.rejected, counts.all), ringColor: '#ef4444' },
+  { label: '已通过', status: 'APPROVED', value: counts.value.approved, icon: CHECK_ICON, tileBg: '#ddfef0', iconColor: '#22c55e',
+    ring: pct(counts.value.approved, counts.value.all), ringColor: '#22c55e' },
+  { label: '待审核', status: 'SUBMITTED', value: counts.value.pending, icon: CLOCK_ICON, tileBg: '#fef5ea', iconColor: '#f59e0b',
+    ring: pct(counts.value.pending, counts.value.all), ringColor: '#f59e0b' },
+  { label: '未通过', status: 'REJECTED,RESUBMIT_REQUIRED', value: counts.value.rejected, icon: CROSS_ICON, tileBg: '#fee7ed', iconColor: '#ef4444',
+    ring: pct(counts.value.rejected, counts.value.all), ringColor: '#ef4444' },
 ])
 function pct(value: number | null, all: number | null) {
   if (value === null || all === null) return undefined
@@ -230,17 +231,6 @@ const items = computed(() => rows.value.map((row, index) => ({
   statusCn: STATUS_CN[row.status] || row.status,
   statusClass: STATUS_CLASS[row.status] || 's-withdraw',
 })))
-
-async function loadSummary() {
-  const statuses = ['', 'APPROVED', 'SUBMITTED', 'REJECTED,RESUBMIT_REQUIRED']
-  const results = await Promise.all(statuses.map(s => materialApi.teacherList({ status: s || undefined, page: 1, page_size: 1 })))
-  counts.all = results[0].data.total
-  counts.approved = results[1].data.total
-  counts.pending = results[2].data.total
-  counts.rejected = results[3].data.total
-}
-
-async function refresh() { await Promise.all([reload(), loadSummary()]) }
 
 const selected = ref<MaterialSubmission[]>([])
 
@@ -284,7 +274,12 @@ useReviewTarget(() => detailVisible.value || reviewing.value || batching.value, 
   gap: 12px;
   margin-bottom: 12px;
 }
+.review-update { margin: 0 0 12px; font-size: 13px; color: #365aa0; }
+.stat-card[aria-pressed="true"] { outline: 2px solid #93b9f5; outline-offset: -2px; }
+.stat-card:hover { background: #f7faff; }
+.stat-card:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 .stat-card {
+  border: 0; text-align: left; font: inherit; color: inherit; cursor: pointer;
   position: relative;
   background: #fff;
   border-radius: 8px;

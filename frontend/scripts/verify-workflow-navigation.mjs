@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { runInNewContext } from 'node:vm'
-import { effectScope, nextTick, onScopeDispose, reactive, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 
 const source = readFileSync(new URL('../src/utils/useReviewTarget.ts', import.meta.url), 'utf8')
 const body = source.replace(/^import .*$/gm, '').replaceAll('export function', 'function')
@@ -67,3 +67,73 @@ scope.stop()
 await respond(5, 15)
 assert.deepEqual(opens, [10])
 console.log('审核导航通过：链接校验、连续跳转、手动编辑、换账号、错误记录与卸载')
+
+// 列表与卡片共用同一批结果，迟到响应、重复消息和选中数据均不能打断当前处理。
+const loadHook = (file, name, extra = {}) => {
+  const contents = readFileSync(new URL('../src/utils/' + file + '.ts', import.meta.url), 'utf8')
+  return runInNewContext(stripTypeScriptTypes(contents).replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+    '\n;' + name, { computed, reactive, shallowRef, watch, ref, onScopeDispose, AbortController, ...extra })
+}
+const changes = ref(0)
+const callbacks = new Set()
+const useReviewList = loadHook('reviewList', 'useReviewList', {
+  workflowRevision: changes,
+  usePagedList: loadHook('usePagedList', 'usePagedList'),
+  setTimeout(fn) { callbacks.add(fn); return fn },
+  clearTimeout(fn) { callbacks.delete(fn) },
+})
+const queue = effectScope()
+const reads = []
+const editing = ref(false)
+const screen = queue.run(() => useReviewList((params, signal) => new Promise(resolve => {
+  reads.push({ params, signal, finish: (id, total = 1) => resolve({ data: {
+    items: id ? [{ id }] : [], total, summary: { all: total, by_status: { SUBMITTED: total } },
+  } }) })
+}), () => editing.value))
+const initial = screen.refresh()
+assert.equal(reads.length, 1)
+assert.ok(reads[0].params.pending_first && reads[0].params.include_summary)
+screen.query.keyword = '  学生 '
+screen.keywordChanged()
+screen.query.keyword = ' S025 '
+screen.keywordChanged()
+assert.equal(callbacks.size, 1)
+const narrowed = screen.chooseStatus('SUBMITTED')
+assert.equal(callbacks.size, 0)
+assert.equal(reads[1].params.keyword, 'S025')
+assert.equal(reads[1].params.status, 'SUBMITTED')
+assert.ok(reads[0].signal.aborted)
+reads[1].finish(25)
+await narrowed
+reads[0].finish(1, 52)
+await initial
+assert.equal(screen.rows.value[0].id, 25)
+assert.equal(screen.counts.value.pending, 1)
+editing.value = true
+changes.value++
+await nextTick()
+changes.value++
+await nextTick()
+assert.equal(reads.length, 2)
+assert.ok(screen.deferred.value)
+editing.value = false
+await nextTick()
+assert.equal(reads.length, 3)
+assert.equal(reads[2].params.keyword, 'S025')
+reads[2].finish(26, 11)
+await new Promise(resolve => setImmediate(resolve))
+screen.page.value = 2
+const last = screen.refresh()
+reads[3].finish(null, 10)
+await new Promise(resolve => setImmediate(resolve))
+assert.equal(reads[4].params.page, 1)
+reads[4].finish(13, 10)
+await last
+assert.equal(screen.rows.value[0].id, 13)
+screen.keywordChanged()
+queue.stop()
+assert.equal(callbacks.size, 0)
+changes.value++
+await nextTick()
+assert.equal(reads.length, 5)
+console.log('审核列表通过，涵盖快速筛选、消息合并、选中保护、分页收缩与迟到响应')

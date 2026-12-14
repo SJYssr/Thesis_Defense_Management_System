@@ -35,6 +35,17 @@ def count_of(db: Session, stmt) -> int:
     return int(db.execute(select(func.count()).select_from(subquery)).scalar() or 0)
 
 
+def filtered(stmt, *, keyword: str | None = None, keyword_fields: Sequence[Any] = (), filters: Sequence[Any] = ()):
+    """对统计与分页使用相同的角色范围和关键词条件。"""
+    conditions = [condition for condition in filters if condition is not None]
+    text = (keyword or "").strip()
+    if text:
+        conditions.append(_keyword_condition(text, keyword_fields))
+    if conditions:
+        stmt = stmt.where(*conditions)
+    return stmt
+
+
 def paginate(db: Session, stmt, *, page: int = 1, size: int = DEFAULT_PAGE_SIZE,
              keyword: str | None = None, keyword_fields: Sequence[Any] = (),
              filters: Sequence[Any] = ()) -> tuple[list[Any], int]:
@@ -43,13 +54,7 @@ def paginate(db: Session, stmt, *, page: int = 1, size: int = DEFAULT_PAGE_SIZE,
     filters: 追加的 where 条件(来源于调用方)
     keyword / keyword_fields: 关键字 ILIKE 模糊匹配, 多字段 OR
     """
-    conditions = [condition for condition in filters if condition is not None]
-    text = (keyword or "").strip()
-    if text:
-        conditions.append(_keyword_condition(text, keyword_fields))
-    if conditions:
-        stmt = stmt.where(*conditions)
-
+    stmt = filtered(stmt, keyword=keyword, keyword_fields=keyword_fields, filters=filters)
     total = count_of(db, stmt)
     current_page = max(1, int(page or 1))
     page_size = max(1, min(int(size or DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE))

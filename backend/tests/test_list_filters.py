@@ -27,8 +27,12 @@ from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
 from app.models.business import GraduationMaterial, GraduationTopic, TopicSelection
 from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.modules.final_defense.router import FINAL_CONFIG
 from app.modules.material.router import admin_materials, teacher_materials
+from app.modules.midterm.router import MIDTERM_CONFIG
+from app.modules.opening.router import OPENING_CONFIG
 from app.modules.selection.router import admin_selections, teacher_selections
+from app.modules.stages.router_factory import make_admin_router, make_teacher_router
 
 N = 30
 BASE_TIME = dt(2026, 6, 1, 9, 30)
@@ -120,6 +124,72 @@ def mat_admin(db, **kw):
     return _data(admin_materials(academic_year=None, college_id=None, major_id=None,
                                  teacher_id=None, student=None, material_type=None,
                                  from_date=None, to_date=None, **params))
+
+
+class ReviewListTest(unittest.TestCase):
+    def test_scoped_summary_and_pending_order_across_pages(self):
+        with new_session() as db:
+            seed(db)
+            for read, pending in ((sel_teacher, "PENDING"), (mat_teacher, "SUBMITTED")):
+                args = dict(include_summary=True, pending_first=True, page_size=2)
+                first = read(db, **args)
+                self.assertEqual(_ids(first), [2, 4])
+                self.assertEqual(_ids(read(db, page=2, **args)), [6, 8])
+                self.assertEqual(first["summary"], {"all": 30, "by_status": {"APPROVED": 15, pending: 15}})
+                filtered = read(db, keyword="重合", date_from="2026-06-24", date_to="2026-06-27",
+                                status="APPROVED", **args)
+                self.assertEqual(_ids(filtered), [27, 25])
+                self.assertEqual(filtered["total"], 2)
+                self.assertEqual(filtered["summary"], {"all": 4, "by_status": {"APPROVED": 2, pending: 2}})
+                self.assertNotIn("summary", read(db))
+            self.assertEqual(sel_admin(db, include_summary=True)["summary"]["all"], N + 1)
+            self.assertEqual(sel_teacher(db, record_id=31, include_summary=True)["summary"]["all"], 0)
+
+    def test_stage_dates_keyword_and_status_for_both_roles(self):
+        with new_session() as db:
+            seed(db)
+            for cfg in (OPENING_CONFIG, MIDTERM_CONFIG, FINAL_CONFIG):
+                for sid in (1, 2, 3, 31):
+                    db.add(cfg.model(
+                        id=sid, student_id=sid, cycle_id=sid, teacher_id=2 if sid == 31 else 1, topic_id=sid,
+                        status="SUBMITTED", submitted_at=day(2 if sid == 31 else sid),
+                        **({"title": "开题"} if cfg is OPENING_CONFIG else {}),
+                    ))
+                db.flush()
+                for factory, auth, count in ((make_teacher_router, {"user": TEACHER}, 1),
+                                             (make_admin_router, {"_": ADMIN}, 2)):
+                    routes = factory(cfg, "reports")
+                    read = next(r.endpoint for r in routes.routes if r.path == routes.prefix and "GET" in r.methods)
+                    args = dict(db=db, page=1, page_size=1, include_summary=True, pending_first=True, **auth)
+                    data = _data(read(**args, date_from="2026-06-02", date_to="2026-06-02"))
+                    self.assertEqual(_ids(data), [2])
+                    self.assertEqual(data["total"], count)
+                    self.assertEqual(data["summary"]["all"], count)
+                    filtered = _data(read(**args, date_from="2026-06-02", keyword="S003", status="APPROVED"))
+                    self.assertEqual(filtered["total"], 0)
+                    self.assertEqual(filtered["summary"]["by_status"], {"SUBMITTED": 1})
+                    self.assertEqual(_data(read(**args, date_from="2026-06-03"))["items"][0]["student_no"], "S003")
+                    with self.assertRaises(BusinessException):
+                        read(**args, date_to="bad-date")
+
+    def test_selection_names_are_read_in_bulk(self):
+        with new_session() as db:
+            seed(db)
+            queries = []
+            def count_sql(*args):
+                queries.append(1)
+
+            event.listen(db.get_bind(), "before_cursor_execute", count_sql)
+            try:
+                sel_teacher(db, page_size=1, include_summary=True)
+                per_page = len(queries)
+                queries.clear()
+                result = sel_teacher(db, page_size=30, include_summary=True)
+                self.assertEqual(len(queries), per_page)
+                self.assertEqual(result["items"][0]["student_no"], "S030")
+                self.assertEqual(result["items"][0]["teacher_name"], "导师甲")
+            finally:
+                event.remove(db.get_bind(), "before_cursor_execute", count_sql)
 
 
 class SelectionFilterTest(unittest.TestCase):

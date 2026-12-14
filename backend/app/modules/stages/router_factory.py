@@ -151,9 +151,13 @@ def make_teacher_router(cfg: StageConfig, path: str) -> APIRouter:
     @router.get("")
     def list_reports(status: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                      keyword: str | None = None,
-                     user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
-        items, total = engine.teacher_list(db, user.profile_id, status, page, page_size, keyword)
-        return ResponseUtil.page(items, total, page, page_size)
+                     user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db),
+                     date_from: str | None = None, date_to: str | None = None,
+                     include_summary: bool = False, pending_first: bool = False):
+        return ResponseUtil.success(engine.review_page(
+            db, status, page, page_size, keyword, filters=[cfg.model.teacher_id == user.profile_id],
+            date_from=date_from, date_to=date_to, include_summary=include_summary, pending_first=pending_first,
+        ))
 
     @router.get("/{report_id}")
     def get_report(report_id: int, user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
@@ -203,10 +207,13 @@ def make_admin_router(cfg: StageConfig, path: str) -> APIRouter:
     @router.get("")
     def list_reports(status: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                      keyword: str | None = None,
-                     _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
-        # 关键字过滤在 SQL 层完成, 先过滤后分页, total 与过滤口径一致(D10)
-        items, total = engine.admin_list(db, status, page, page_size, keyword)
-        return ResponseUtil.page(items, total, page, page_size)
+                     _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db),
+                     date_from: str | None = None, date_to: str | None = None,
+                     include_summary: bool = False, pending_first: bool = False):
+        return ResponseUtil.success(engine.review_page(
+            db, status, page, page_size, keyword, filters=[],
+            date_from=date_from, date_to=date_to, include_summary=include_summary, pending_first=pending_first,
+        ))
 
     @router.get("/{report_id}")
     def get_report(report_id: int, _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
