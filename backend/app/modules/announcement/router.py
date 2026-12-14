@@ -156,6 +156,12 @@ def my_notifications(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1
     )).all()) if user.role == "TEACHER" and user.profile_id and book_ids else {}
 
     def target(n: Notification):
+        # 旧版自拟题目误用了选题申请的业务类型。只修复已知的系统标题，避免同号申请串单。
+        if n.business_type == "TOPIC_SELECTION" and (
+            (user.role == "TEACHER" and n.title.startswith("学生自拟题目待审批: "))
+            or (user.role == "STUDENT" and n.title.startswith("自拟题目已退回: "))
+        ):
+            return workflow_path(user.role, "TOPIC_PROPOSAL", n.business_id)
         if n.business_type == "TASK_BOOK" and n.business_id in cycles:
             return workflow_path(user.role, "TASK_BOOK_CYCLE", cycles[n.business_id])
         return workflow_path(user.role, n.business_type, n.business_id)

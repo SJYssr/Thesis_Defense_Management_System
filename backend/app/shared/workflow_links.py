@@ -7,18 +7,18 @@ _STAGES = {
 }
 _PAGES = {
     "STUDENT": {
-        **_STAGES, "TOPIC_SELECTION": "selection", "TOPIC_CHANGE": "selection",
+        **_STAGES, "TOPIC_PROPOSAL": "topics", "TOPIC_SELECTION": "selection", "TOPIC_CHANGE": "selection",
         "GRADUATION_MATERIAL": "material", "TASK_BOOK": "task-book", "GUIDANCE_RECORD": "guidance",
         "STAGE_TASK": "my-tasks", "DEFENSE_SESSION": "my-defense", "DEFENSE_ASSIGNMENT": "my-defense", "DEFENSE_RESULT": "my-defense",
         "DEFENSE_DEFERRAL": "my-defense", "ARCHIVE_PACKAGE": "my-archive",
     },
     "TEACHER": {
-        **_STAGES, "TASK_BOOK": "task-books", "TASK_BOOK_CYCLE": "task-books", "GUIDANCE_RECORD": "guidance",
+        **_STAGES, "TOPIC_PROPOSAL": "topics", "TASK_BOOK": "task-books", "TASK_BOOK_CYCLE": "task-books", "GUIDANCE_RECORD": "guidance",
         "TOPIC_CHANGE": "selections", "DEFENSE_SESSION": "review-workbench",
         "DEFENSE_ASSIGNMENT": "review-workbench", "DEFENSE_DEFERRAL": "review-workbench",
     },
     "ADMIN": {
-        **_STAGES, "TOPIC_CHANGE": "selections", "ARCHIVE_PACKAGE": "archive",
+        **_STAGES, "TOPIC": "topics", "TOPIC_CHANGE": "selections", "ARCHIVE_PACKAGE": "archive",
         "DEFENSE_ASSIGNMENT": "score-review", "DEFENSE_SESSION": "defense-schedule",
         "DEFENSE_DEFERRAL": "defense-schedule", "EXCELLENCE": "excellence",
     },
@@ -32,8 +32,10 @@ def workflow_path(role: str, business_type: str | None, record_id: int | None = 
         return None
     path = f"/{role.lower()}/{page}"
     detail = (business_type in _STAGES or business_type == "DEFENSE_ASSIGNMENT"
-              or (role == "TEACHER" and business_type in ("GUIDANCE_RECORD", "TASK_BOOK_CYCLE"))
-              or (role == "ADMIN" and business_type in ("ARCHIVE_PACKAGE", "DEFENSE_SESSION")))
-    if role != "STUDENT" and detail and type(record_id) is int and 0 < record_id < 2**53:
+              or (role == "TEACHER" and business_type in ("GUIDANCE_RECORD", "TASK_BOOK_CYCLE", "TOPIC_PROPOSAL"))
+              or (role == "ADMIN" and business_type in ("ARCHIVE_PACKAGE", "DEFENSE_SESSION", "TOPIC")))
+    if type(record_id) is int and 0 < record_id < 2**53 and (
+        (role != "STUDENT" and detail) or (role == "STUDENT" and business_type == "TOPIC_PROPOSAL")
+    ):
         return f"{path}?review={record_id}"
     return path

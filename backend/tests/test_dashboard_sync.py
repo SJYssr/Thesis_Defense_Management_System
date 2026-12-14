@@ -47,6 +47,7 @@ class DashboardSyncTest(unittest.TestCase):
         self.db.add(TeacherProfile(id=10, user_id=2, teacher_no="T10"))
         self.db.add(StudentProfile(id=20, user_id=3, student_no="2026001"))
         self.db.add_all([
+            GraduationTopic(id=29, teacher_id=10, title="待发布草稿", max_students=1, status="DRAFT", origin="TEACHER"),
             GraduationTopic(id=30, teacher_id=10, title="已定课题A", max_students=1, status="CLOSED", origin="TEACHER"),
             GraduationTopic(
                 id=31, teacher_id=10, title="学生自拟课题B", max_students=1,
@@ -90,6 +91,7 @@ class DashboardSyncTest(unittest.TestCase):
         self.assertGreaterEqual(t_act["task_counts"]["pending"], 2)
         pending_types = {row["type"] for row in t_act["tasks"]["pending"]}
         self.assertIn("自拟题目审批", pending_types)
+        self.assertIn("/teacher/topics?review=31", [item["path"] for item in t_act["tasks"]["pending"]])
         self.assertIn("第1周指导周报", pending_types)
 
         t_home = _body(home(user=self.teacher, db=self.db))["data"]
@@ -114,7 +116,8 @@ class DashboardSyncTest(unittest.TestCase):
         self.assertEqual(count_map["题目审核"], 1)
         self.assertEqual(count_map["归档审核"], 1)
         a_paths = {t["path"] for t in a_act["todos"]}
-        self.assertIn("/admin/topics", a_paths)
+        self.assertIn("/admin/topics?review=29", a_paths)
+        self.assertNotIn("/admin/topics?review=31", a_paths)
         self.assertIn("/admin/archive", a_paths)
 
         a_home = _body(home(user=self.admin, db=self.db))["data"]

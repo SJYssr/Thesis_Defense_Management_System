@@ -9,6 +9,7 @@ from app.models.business import (
     GraduationCycle,
     GraduationMaterial,
     GraduationProcess,
+    GraduationTopic,
     GuidanceRecord,
     MidtermReport,
     OpeningReport,
@@ -19,6 +20,7 @@ from app.models.defense import ArchivePackage, DefenseDeferralRequest, Excellenc
 from app.shared import sysconfig
 from app.shared.cycle import academic_year_for, active_cycle_ids
 from app.shared.task_book_queue import task_book_queue
+from app.shared.topic_proposals import pending_proposals
 from app.shared.workflow_links import workflow_path
 
 # 与首页共用状态与文案，只有已经进入指导关系的材料和周报出现在学生名单。
@@ -111,6 +113,20 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
                                              "FINAL_DEFENSE", "GRADUATION_MATERIAL", "GUIDANCE_RECORD") else "查看申请",
             "level": "high",
         }))
+
+    # 自拟申报在立项前还没有流程编号，待办按意向导师归属过滤。
+    if teacher:
+        first = db.execute(pending_proposals().where(GraduationTopic.teacher_id == user.profile_id)
+                           .with_only_columns(GraduationTopic.id, GraduationTopic.created_at,
+                                              func.count().over().label("total"))
+                           .order_by(GraduationTopic.created_at, GraduationTopic.id).limit(1)).first()
+        if first:
+            counts["自拟题目审批"] = first.total
+            queue.append((first.created_at.isoformat() if first.created_at else "", {
+                "title": f"自拟题目待审批 · {first.total} 项", "detail": "核对研究范围和预期成果，通过后将自动立项。",
+                "route": workflow_path("TEACHER", "TOPIC_PROPOSAL", first.id),
+                "cta": "审核自拟题目", "level": "high",
+            }))
 
     if teacher and sysconfig.get_bool(db, "require_task_book_ack", False):
         first = db.execute(task_book_queue(user.profile_id).where(GraduationCycle.academic_year == year)

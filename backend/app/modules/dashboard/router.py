@@ -29,6 +29,7 @@ from app.shared import sysconfig
 from app.shared.announcements import visible_announcements
 from app.shared.cycle import academic_year_for
 from app.shared.task_book_queue import task_book_queue
+from app.shared.topic_proposals import pending_proposals as proposal_queue
 from app.shared.workflow_links import workflow_path
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -141,18 +142,9 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
         pending_specs.extend((label, workflow_path(user.role, business_type, row.id), model, row) for row in rows)
 
     # R1.1: 补充新流程待办 —— 学生自拟题目待审批 & 过程指导周报待批阅
-    proposal_count = db.execute(select(func.count(GraduationTopic.id)).where(
-        GraduationTopic.teacher_id == user.profile_id,
-        GraduationTopic.origin == "STUDENT",
-        GraduationTopic.status == "PROPOSED",
-        GraduationTopic.deleted_at.is_(None),
-    )).scalar_one()
-    proposal_rows = db.execute(select(GraduationTopic).where(
-        GraduationTopic.teacher_id == user.profile_id,
-        GraduationTopic.origin == "STUDENT",
-        GraduationTopic.status == "PROPOSED",
-        GraduationTopic.deleted_at.is_(None),
-    ).order_by(GraduationTopic.id.desc()).limit(10)).scalars().all()
+    proposals = proposal_queue().where(GraduationTopic.teacher_id == user.profile_id)
+    proposal_count = db.scalar(select(func.count()).select_from(proposals.subquery())) or 0
+    proposal_rows = db.scalars(proposals.order_by(GraduationTopic.id.desc()).limit(10)).all()
     guidance_count = db.execute(select(func.count(GuidanceRecord.id)).where(
         GuidanceRecord.teacher_id == user.profile_id,
         GuidanceRecord.status == "PENDING_FEEDBACK",
@@ -207,7 +199,7 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
         pending.append({"type": "自拟题目审批", "student": name_by_student.get(p.proposer_student_id) or "学生",
                         "topic": p.title or "—",
                         "time": p.created_at.isoformat() if p.created_at else None,
-                        "status": "待审核", "path": "/teacher/topics"})
+                        "status": "待审核", "path": workflow_path(user.role, "TOPIC_PROPOSAL", p.id)})
     for g in guidance_rows:
         pending.append({"type": f"第{g.week_no}周指导周报", "student": name_by_student.get(g.student_id) or "学生",
                         "topic": topic_names.get(topic_ids.get(g.student_id), "—"),
@@ -428,13 +420,13 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
                              .order_by(date_field.desc()).limit(5)).all()
         todo_specs.append((label, kind, business_type, pending))
 
-    # R1.1: 补充「待发布/自拟题目」与「待审归档」待办
+    # 教务可发布草稿。自拟申报要由意向导师审核，不进入教务发布队列。
     pending_topics_count = db.execute(select(func.count(GraduationTopic.id)).where(
-        GraduationTopic.status.in_(("DRAFT", "PROPOSED")), GraduationTopic.deleted_at.is_(None),
+        GraduationTopic.status == "DRAFT", GraduationTopic.deleted_at.is_(None),
     )).scalar_one()
     counts.append({"label": "题目审核", "count": pending_topics_count})
-    pending_topics = db.execute(select(GraduationTopic.title, GraduationTopic.created_at).where(
-        GraduationTopic.status.in_(("DRAFT", "PROPOSED")), GraduationTopic.deleted_at.is_(None),
+    pending_topics = db.execute(select(GraduationTopic.title, GraduationTopic.created_at, GraduationTopic.id).where(
+        GraduationTopic.status == "DRAFT", GraduationTopic.deleted_at.is_(None),
     ).order_by(GraduationTopic.created_at.desc()).limit(5)).all()
 
     pending_archives_count = db.execute(select(func.count(ArchivePackage.id)).where(
@@ -464,9 +456,10 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
                           "date": date.isoformat()[:10] if date else "", "kind": kind,
                           "path": workflow_path(user.role, business_type, record_id),
                           "sort_date": date.isoformat() if date else ""})
-    for title, date in pending_topics:
+    for title, date, topic_id in pending_topics:
         todos.append({"text": f"题目《{(title or '')[:22]}》待教务审批", "cat": "题目审核",
-                      "date": date.isoformat()[:10] if date else "", "kind": "topic", "path": "/admin/topics",
+                      "date": date.isoformat()[:10] if date else "", "kind": "topic",
+                      "path": workflow_path(user.role, "TOPIC", topic_id),
                       "sort_date": date.isoformat() if date else ""})
     for student_id, date in pending_archives:
         todos.append({"text": f"{name_by_student.get(student_id) or '学生'}的毕业成果归档待确认", "cat": "归档审核",
@@ -517,7 +510,7 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
                     GraduationProcess.risk_level.in_(["WARNING", "HIGH"]),
                     GraduationProcess.cycle_id.in_(year_cycles))).scalar(),
                 "pending_topics": db.execute(select(func.count(GraduationTopic.id)).where(
-                    GraduationTopic.status.in_(("DRAFT", "PROPOSED")), GraduationTopic.deleted_at.is_(None))).scalar(),
+                    GraduationTopic.status == "DRAFT", GraduationTopic.deleted_at.is_(None))).scalar(),
                 "pending_archives": db.execute(select(func.count(ArchivePackage.id)).where(
                     ArchivePackage.status == "PENDING")).scalar(),
             },

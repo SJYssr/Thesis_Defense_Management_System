@@ -801,7 +801,25 @@ tasks_before = workflow_call("GET", "/stage-tasks/mine", s7)
 check("选题前也能看到本学年已发布任务", tasks_before["academic_year"] == year and bool(tasks_before["tasks"]))
 new_topic = workflow_call("POST", "/teacher/topics", t1, json={
     "title": "完整毕业链路验收题目", "description": "从选题、论文索引到正式评分与归档的验收", "max_students": 1})["id"]
+draft_link = workflow_call("GET", "/admin/topics", admin, params={"record_id": new_topic})
+check("管理员可从题目待办直达唯一草稿", draft_link["total"] == 1 and draft_link["items"][0]["id"] == new_topic)
 workflow_call("POST", f"/teacher/topics/{new_topic}/publish", t1)
+teacher_profile = workflow_call("GET", "/auth/profile", t1)["profile_id"]
+proposal = workflow_call("POST", "/student/topics/propose", s7, json={
+    "teacher_id": teacher_profile, "title": "自拟课题跨角色验收", "description": "验证通知、本人撤回、改选与导师审批互斥。"})
+pid = proposal["id"]
+check("自拟审批通知直达意向导师的申报单", any(
+    n["path"] == f"/teacher/topics?review={pid}" for n in workflow_call("GET", "/notifications", t1)["items"]))
+filtered_proposals = workflow_call("GET", "/teacher/topics/proposals", t1, params={"record_id": pid})
+check("申报筛选在分页前执行", filtered_proposals["total"] == 1 and filtered_proposals["items"][0]["id"] == pid)
+pool = workflow_call("GET", "/admin/selections/unassigned-students", admin, params={"keyword": "20230007"})
+check("管理员调剂受待审申报保护", pool["items"][0]["pending_proposal_title"] == proposal["title"])
+conflict = client.post(f"{BASE}/student/selections", headers=auth(s7), json={
+    "topic_id": new_topic, "reason": "自拟审批中不能同时提交普通申请。"})
+check("待审申报和普通选题互斥", conflict.status_code == 409)
+workflow_call("POST", f"/student/topics/{pid}/withdraw", s7)
+stale_proposal = client.post(f"{BASE}/teacher/topics/{pid}/approve-proposal", headers=auth(t1), json={})
+check("教师旧窗口不能对已撤回申报立项", stale_proposal.status_code == 409)
 new_selection = workflow_call("POST", "/student/selections", s7, json={
     "topic_id": new_topic, "reason": "我已完成相关技术学习，希望完成全流程毕业设计。"})["id"]
 review_filters = {"keyword": "20230007", "include_summary": True, "pending_first": True, "page_size": 1}
