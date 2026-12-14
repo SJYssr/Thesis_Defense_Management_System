@@ -20,12 +20,14 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.models import all as _all_models  # noqa: F401
 from app.models.business import GraduationTopic, TopicSelection
+from app.models.system import Notification, ReviewRecord
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.selection import router as selection_router
 from app.modules.selection.router import (
     ApplyRequest,
     _approved_selection_ids,
     _review_selection,
+    _selection_items,
     apply_selection,
 )
 from app.shared.cycle import ensure_cycle
@@ -150,6 +152,47 @@ class QuotaUnitTest(unittest.TestCase):
                              "占满最后一个名额后由 TOPIC.close 关闭题目")
             print(f"[TOPIC] 2 个名额: 第 1 个通过后=PUBLISHED, 第 2 个通过后="
                   f"{db.get(GraduationTopic, topic.id).status}")
+
+    def test_last_slot_releases_pending_students_without_rejecting_them(self):
+        with sqlite_session() as db:
+            topic = seed(db)
+            first = add_selection(db, topic_id=topic.id, student_id=1, status="PENDING")
+            second = add_selection(db, topic_id=topic.id, student_id=2, status="PENDING")
+            db.commit()
+            individual = _selection_items(db, [first])[0]
+            self.assertEqual((individual["pending_for_topic"], individual["remaining_slots"]), (2, 1))
+            outcome = _review_selection(db, first.id, TEACHER_USER, "approve", "同意")
+            self.assertEqual(outcome["released_count"], 1)
+            db.expire_all()
+            self.assertEqual(second.status, "CANCELLED")
+            self.assertIsNone(second.active_flag)
+            self.assertIsNone(second.reviewer_id)
+            self.assertTrue(second.review_time)
+            self.assertTrue(_selection_items(db, [second])[0]["released_by_capacity"])
+            self.assertEqual(db.scalar(select(ReviewRecord.action).where(
+                ReviewRecord.business_id == second.id, ReviewRecord.business_type == "TOPIC_SELECTION")), "RELEASE")
+            with self.assertRaisesRegex(BusinessException, "名额已满"):
+                _review_selection(db, second.id, TEACHER_USER, "approve", None)
+            self.assertEqual(db.scalars(select(Notification.user_id).where(
+                Notification.business_type == "TOPIC_FULL")).all(), [STUDENT_B.id])
+            new_topic = GraduationTopic(title="可改选题目", teacher_id=1, max_students=2, status="PUBLISHED")
+            db.add(new_topic)
+            db.commit()
+            apply_selection(ApplyRequest(topic_id=new_topic.id, reason="满额后改选另一项适合自己的研究方向。"),
+                            user=STUDENT_B, db=db)
+            self.assertEqual(db.scalar(select(TopicSelection.topic_id).where(
+                TopicSelection.student_id == STUDENT_B.profile_id, TopicSelection.active_flag == 1)), new_topic.id)
+
+    def test_capacity_releases_only_live_pending_applications(self):
+        with sqlite_session() as db:
+            topic = seed(db, max_students=2)
+            a = add_selection(db, topic_id=topic.id, student_id=1, status="PENDING")
+            b = add_selection(db, topic_id=topic.id, student_id=2, status="PENDING")
+            db.commit()
+            result = _review_selection(db, a.id, TEACHER_USER, "approve", "通过")
+            self.assertEqual(result["released_count"], 0)
+            self.assertEqual((b.status, b.active_flag), ("PENDING", 1))
+            self.assertEqual(db.scalar(select(func.count(Notification.id)).where(Notification.business_type == "TOPIC_FULL")), 0)
 
     def test_approve_on_already_closed_topic_does_not_break_review(self):
         """题目已 CLOSED(管理员手动下架)时, 审核通过不得被 40003 打断(sm.can 预判)."""
@@ -341,6 +384,11 @@ class QuotaConcurrencyTest(unittest.TestCase):
                                 .where(TopicSelection.topic_id == topic_id)).all()
             topic_status = db.execute(select(GraduationTopic.status)
                                       .where(GraduationTopic.id == topic_id)).scalar()
+            self.assertCountEqual([state for _, state in detail], ["APPROVED", "CANCELLED"])
+            self.assertEqual(db.scalar(select(func.count(Notification.id)).where(Notification.business_type == "TOPIC_FULL")), 1)
+            self.assertEqual(db.scalar(select(func.count(ReviewRecord.id)).where(ReviewRecord.action == "RELEASE")), 1)
+            self.assertEqual(db.scalar(select(func.count(TopicSelection.id)).where(
+                TopicSelection.topic_id == topic_id, TopicSelection.active_flag == 1)), 1)
         print(f"[D27 并发] 两连接结果: {outcomes}")
         print(f"[D27 并发] topic#{topic_id} 已选人数(APPROVED)={approved} / max_students={max_students} "
               f"/ topic.status={topic_status} / 行明细={detail}")

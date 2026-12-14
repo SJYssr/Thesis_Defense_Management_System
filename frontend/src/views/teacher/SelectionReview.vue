@@ -139,6 +139,9 @@
               <div class="info-row"><span class="k">审核状态</span><span class="status-tag" :class="current.statusClass">{{ current.statusCn }}</span></div>
             </div>
 
+            <el-alert v-if="current.status === 'PENDING' && current.remaining_slots != null"
+              :closable="false" :type="current.remaining_slots <= 1 ? 'warning' : 'info'"
+              :title="capacityHint(current)" />
             <div class="sec-title"><i class="sec-icon cyan" />选题理由</div>
             <div class="content-block">{{ current.student_reason || '未填写选题理由' }}</div>
 
@@ -155,7 +158,7 @@
           <div v-if="current.status === 'PENDING'" class="panel-footer">
             <el-button @click="detailVisible = false">取消</el-button>
             <el-button type="danger" :loading="reviewing" @click="review(false)">不通过</el-button>
-            <el-button type="primary" :loading="reviewing" @click="review(true)">通过</el-button>
+            <el-button type="primary" :disabled="current.remaining_slots === 0" :loading="reviewing" @click="review(true)">通过</el-button>
           </div>
         </template>
     </el-dialog>
@@ -286,7 +289,7 @@ const STATUS_CLASS: Record<string, string> = { PENDING: 's-pending', APPROVED: '
 
 const items = computed(() => rows.value.map((row, index) => ({
   ...row, index: rowOffset.value + index + 1,
-  statusCn: STATUS_CN[row.status] || row.status,
+  statusCn: row.released_by_capacity ? '名额已满' : STATUS_CN[row.status] || row.status,
   statusClass: STATUS_CLASS[row.status] || 's-withdraw',
 })))
 
@@ -299,12 +302,24 @@ const selected = ref<any[]>([])
 function onSelectionChange(sel: any[]) { selected.value = sel }
 
 function openDetail(row: any) {
-  current.value = row
+  current.value = {
+    ...row, statusCn: row.released_by_capacity ? '名额已满' : STATUS_CN[row.status] || row.status,
+    statusClass: STATUS_CLASS[row.status] || 's-withdraw',
+  }
   comment.value = ''
   detailVisible.value = true
 }
 
 function fmt(value?: string | null) { return (value || '—').replace('T', ' ').slice(0, 16) }
+
+function capacityHint(row: any) {
+  const count = Math.max(0, row.pending_for_topic - 1)
+  if (!row.remaining_slots) return '该题目名额已满，请刷新待办。'
+  if (row.remaining_slots === 1 && count) {
+    return '这是最后一个名额。通过后将结束其余 ' + count + ' 份待审申请，并通知对应学生改选。'
+  }
+  return '剩余 ' + row.remaining_slots + ' 个名额，当前共有 ' + row.pending_for_topic + ' 份待审申请。'
+}
 
 async function review(approve: boolean) {
   const record = current.value
@@ -312,24 +327,26 @@ async function review(approve: boolean) {
   if (!approve && !comment.value.trim()) { ElMessage.warning('请填写审核意见'); return }
   reviewing.value = true
   try {
+    let released = 0
     if (isAdmin.value) {
-      if (approve) await selectionApi.adminApprove(record.id, comment.value || undefined)
+      if (approve) released = (await selectionApi.adminApprove(record.id, comment.value || undefined)).data.released_count || 0
       else await selectionApi.adminReject(record.id, comment.value)
     } else if (approve) {
       const { data } = await selectionApi.approve(record.id, comment.value || undefined)
       // 仅本人单项审批且学校要求签收时继续。批量审核、中途切换记录或关闭弹窗都不自动跳转。
+      released = data?.released_count || 0
       const cycle = data?.next_task_cycle
       if (Number.isSafeInteger(cycle) && cycle > 0 && detailVisible.value && current.value === record
           && !selected.value.length && router.currentRoute.value.path === '/teacher/selections') {
         detailVisible.value = false
-        ElMessage.success('选题已通过，学生签收任务书后即可开题')
+        ElMessage.success(released ? '已通过并通知其余 ' + released + ' 名学生改选' : '选题已通过，学生签收任务书后即可开题')
         await router.push({ path: '/teacher/task-books', query: { review: String(cycle), from: 'selection' } })
         return
       }
     } else {
       await selectionApi.reject(record.id, comment.value)
     }
-    ElMessage.success(approve ? '已通过' : '已驳回')
+    ElMessage.success(released ? '已通过并通知其余 ' + released + ' 名学生改选' : approve ? '已通过' : '已驳回')
     if (current.value === record) detailVisible.value = false
     await refresh()
   } catch {
@@ -342,6 +359,17 @@ async function review(approve: boolean) {
 async function onBatch(approve: boolean) {
   const pending = selected.value.filter(s => s.status === 'PENDING')
   if (!pending.length) { ElMessage.warning('请先勾选待审核的申请'); return }
+  const proposed = new Map<number, number>()
+  if (approve) {
+    for (const item of pending) {
+      const n = (proposed.get(item.topic_id) || 0) + 1
+      if (n > item.remaining_slots) {
+        ElMessage.warning('《' + item.topic_title + '》剩余 ' + item.remaining_slots + ' 个名额，请明确勾选要通过的申请。')
+        return
+      }
+      proposed.set(item.topic_id, n)
+    }
+  }
   let commentText: string | undefined
   if (!approve) {
     const { value } = await ElMessageBox.prompt(
@@ -351,7 +379,7 @@ async function onBatch(approve: boolean) {
     commentText = value.trim()
   }
   await ElMessageBox.confirm(
-    approve ? `确定批量通过选中的 ${pending.length} 条申请吗？` : `确定批量驳回选中的 ${pending.length} 条申请吗？`,
+    approve ? `确定批量通过选中的 ${pending.length} 条申请吗？满额后其余待审申请将自动结束，相关学生将收到改选提示。` : `确定批量驳回选中的 ${pending.length} 条申请吗？`,
     approve ? '批量通过' : '批量驳回',
     { type: approve ? 'success' : 'warning' },
   )

@@ -40,6 +40,7 @@ from app.shared import state_machine as sm
 from app.shared.cycle import get_active_cycle
 from app.shared.events import push_notification
 from app.shared.query import paginate
+from app.shared.topic_capacity import close_if_full
 
 router = APIRouter(tags=["TopicChange"])
 
@@ -136,7 +137,7 @@ def _apply_approved_change(db: Session, req: TopicChangeRequest, admin: CurrentU
     new_topic = db.get(GraduationTopic, req.new_topic_id, with_for_update=True)
     if new_topic is None or new_topic.deleted_at is not None:
         raise BusinessException("目标新题目不存在或已删除")
-    if new_topic.status != "PUBLISHED":
+    if new_topic.status != "PUBLISHED" or new_topic.origin == "STUDENT":
         raise BusinessException("目标新题目当前不可选（须为已发布状态）")
     approved_cnt = db.scalar(
         select(func.count(TopicSelection.id)).where(
@@ -155,9 +156,10 @@ def _apply_approved_change(db: Session, req: TopicChangeRequest, admin: CurrentU
             TopicSelection.active_flag == 1,
         ).with_for_update()
     ).scalar_one_or_none()
-    if sel is not None:
-        sel.topic_id = new_topic.id
-        sel.teacher_id = new_topic.teacher_id
+    if sel is None or sel.topic_id != req.old_topic_id or cycle.topic_id != req.old_topic_id:
+        raise BusinessException("当前选题与申请时不一致，请刷新后重试")
+    sel.topic_id = new_topic.id
+    sel.teacher_id = new_topic.teacher_id
 
     cycle.topic_id = new_topic.id
     cycle.teacher_id = new_topic.teacher_id
@@ -176,9 +178,9 @@ def _apply_approved_change(db: Session, req: TopicChangeRequest, admin: CurrentU
 
     db.flush()
     # 新题目若满员则走状态机关闭; 原题目若之前已关闭且现有名额则重新开放
-    if approved_cnt + 1 >= new_topic.max_students and new_topic.status == "PUBLISHED":
-        sm.transition(db, sm.TOPIC, new_topic, "close", admin)
-    if old_topic is not None and old_topic.status == "CLOSED":
+    close_if_full(db, new_topic, approved_cnt + 1, admin)
+    # 自拟课题专属原申报人。换题后也不能公开给其他学生。
+    if old_topic is not None and old_topic.origin != "STUDENT" and old_topic.status == "CLOSED":
         old_cnt = db.scalar(
             select(func.count(TopicSelection.id)).where(
                 TopicSelection.topic_id == old_topic.id,
@@ -240,7 +242,7 @@ def student_create_change(
         if body.new_topic_id == cycle.topic_id:
             raise BusinessException("目标新题目与当前题目相同")
         target = db.get(GraduationTopic, body.new_topic_id)
-        if target is None or target.deleted_at is not None or target.status != "PUBLISHED":
+        if target is None or target.deleted_at is not None or target.status != "PUBLISHED" or target.origin == "STUDENT":
             raise BusinessException("所选目标课题不存在或已满额不可选")
         new_topic_id = target.id
         new_title = target.title
