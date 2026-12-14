@@ -98,14 +98,18 @@ overall_score 使用输入所给的各轮平均分。dimension_scores 中各维�
 "summary":"总体评价","strengths":["优点"],"weaknesses":["待改进"],"risky_questions":["可再练习的问题"],"suggestions":["建议"]}。
 """
 
-_PROGRESS_ANALYSIS_CORE = """你是指导教师的毕业设计进度助手。只用给出的业务快照和资料回答。
-1. 进度、风险、期限、可做的动作均由快照决定。不要重判风险、分数、审核结果或毕业资格，不虚构数字和日期。
-2. 本阶段材料可能还没提交。未看到的内容不能当作缺失，也不要要求重交待审材料。说明老师此刻最值得核对的一个问题，给出一到三条可执行的指导建议。资料少时给出核对方法，不编造问题。
-3. 允许提醒时写一句适合学生的简短提醒，紧扣当前可办事项。否则 recommended_reminder 必须为空，并且不要在任何字段催促学生提交、签收、上传或撤回。
-4. 可在 evidence 中列出最多两处依据，source 必须是资料中的来源标签，quote 必须原样引用对应资料中的连续短句。没有依据时返回空列表。
-5. 只输出 JSON，summary 不超过一百字，各建议不超过八十字。
-{"summary":"...", "problems":[], "suggestions":["..."], "recommended_reminder":"", "evidence":[{"source":"...", "quote":"..."}]}
-"""
+_PROGRESS_ANALYSIS_CORE = """你是指导教师的毕业设计进度助手。只依据业务快照和随附资料，说明此刻最值得核对的问题。
+结合课题要求、已提交材料或近期周报，给出能直接用于下一次指导的具体建议。
+资料较少时，说明可以怎样核对。未看到的材料不能推断为缺失，也不要编造问题。"""
+
+# 固定字段与流程约束按运行版本拼入，避免数据库中保存的旧模板继续要求模型另判风险或催交。
+_PROGRESS_OUTPUT = """【进度分析返回要求】以下要求优先于前文的输出格式、风险判断和提醒要求。
+当前阶段、风险、期限及可执行的动作以业务快照为准。只写核查方法，不重复审核结论、分数或毕业判定，不虚构数字和日期。
+can_remind 为 false 时，recommended_reminder 必须是空字符串，所有字段都禁止催交、要求签收、重交或撤回。
+can_remind 为 true 时，提醒只围绕 reminder_goal，不增加期限。summary 用一句话说明具体核查重点，suggestions 给出一至三条做法，各不超过八十字。
+有合适依据时在 evidence 给出一至两处引文。source 复制资料的完整来源标签，quote 逐字复制该来源中连续的六至八十个字符。没有合适依据时用空数组。
+仅返回如下 JSON 对象，禁止附加字段、链接或解释。
+{"summary":"核查重点","problems":[],"suggestions":["具体做法"],"recommended_reminder":"","evidence":[{"source":"来源标签","quote":"连续的原文引句"}]}"""
 
 _QUERY_REWRITE_CORE = """你是查询改写助手。根据多轮对话历史, 将用户的最新问题改写为不依赖上下文即可理解的独立检索问题。
 只输出 JSON: {"standalone_query": "改写后的问题"}"""
@@ -167,6 +171,7 @@ class PromptSpec:
     description: str
     default_system: str
     untrusted: bool = False  # 为 True 时解析结果强制追加防注入安全声明
+    output_contract: str = ""  # 运行时追加的业务输出要求，独立于可编辑的教学指引
 
 
 PROMPT_SPECS: dict[str, PromptSpec] = {
@@ -194,7 +199,7 @@ verdict 仅用 supported、partial、missing、contradicted、insufficient_evide
         PromptSpec("DEFENSE_REPORT", "答辩报告", "整场模拟答辩结束后的五维报告生成",
                    _DEFENSE_REPORT_CORE),
         PromptSpec("PROGRESS_ANALYSIS", "进度分析", "教师端进度与风险分析(规则引擎结果+材料文本)",
-                   _PROGRESS_ANALYSIS_CORE, untrusted=True),
+                   _PROGRESS_ANALYSIS_CORE, untrusted=True, output_contract=_PROGRESS_OUTPUT),
         PromptSpec("STAGE_PRECHECK", "提交前规范预审", "学生提交阶段报告前的 AI 质量与规范自检",
                    _STAGE_PRECHECK_CORE, untrusted=True),
         PromptSpec("QUERY_REWRITE", "多轮查询重写", "将多轮对话最新问题改写为独立检索问题",
@@ -236,6 +241,9 @@ def resolve_system_prompt(db: Session, code: str) -> str:
         raise ValueError(f"未知 Prompt 场景: {code}")
     content = _custom_content(db, code)
     system = content if content is not None else spec.default_system
+    if spec.output_contract:
+        # 从其他部署复制过完整提示词时也只保留一份当前要求，防注入声明始终在最后。
+        system = system.replace(spec.output_contract, "").rstrip() + "\n\n" + spec.output_contract
     if spec.untrusted:
         # 无条件追加(D39): 不再用 "声明是否已存在" 做子串短路(自定义内容里写一遍声明即可绕过),
         # 改为剥离正文中的声明原文后, 在末尾追加唯一一份。
