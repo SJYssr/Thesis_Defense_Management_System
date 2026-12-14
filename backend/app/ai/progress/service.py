@@ -1,8 +1,8 @@
-"""教师 AI 毕设进度分析: 规则引擎结论 + 材料文本 → LLM 解释与建议(roadmap 四十九~五十一章).
-
-进度/风险由确定性规则计算(ProgressService), LLM 只负责解释与材料质量分析.
-"""
-from datetime import datetime
+"""教师进度分析。读取流程事实，模型只补充材料依据和指导建议。"""
+import logging
+import re
+import time
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,163 +10,204 @@ from sqlalchemy.orm import Session
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import progress_analysis_prompt, resolve_system_prompt
 from app.core.exceptions import BusinessException
+from app.core.permissions import CurrentUser, PermissionService
 from app.models.ai import AIUsageLog
-from app.models.business import (
-    GraduationTopic,
-)
-from app.models.enums import ProcessStage
+from app.models.business import GraduationTopic, GuidanceRecord
 from app.models.system import ReviewRecord
-from app.shared.progress import STAGE_LABELS, ProgressService
+from app.shared.lifecycle import build_full_lifecycle
+from app.shared.teacher_action import teacher_action
 from app.shared.workflow import GraduationWorkflowService
+
+logger = logging.getLogger(__name__)
+_REPORTS = (
+    ("opening", "开题报告", "OPENING_REPORT", ("research_content", "research_method", "schedule_plan")),
+    ("midterm", "中期检查", "MIDTERM_REPORT", ("completed_content", "existing_problems", "next_plan")),
+    ("final", "终期材料", "FINAL_DEFENSE", ("summary", "technical_solution", "test_result")),
+)
+_UNSAFE = re.compile(r"[{}<>]|https?://|已批准|已毕业|正式成绩|审核通过|已发送|自动通过")
+_URGE = re.compile(r"(?:请|需|建议|尽快|及时|督促|提醒|加快|催|要求|通知|应当|务必|抓紧).{0,24}"
+                   r"(?:提[交报]|交稿|补交|申报|签收|上传|撤回|重交|递交|上交|补传)|催交|催办|未交|尚未提交")
+
+
+@dataclass(frozen=True)
+class _Context:
+    facts: dict
+    action: dict
+    sources: dict[str, str]
+
+    def result(self, raw: str = "", *, changed: bool = False) -> dict:
+        """两种请求共用输出白名单。模型不能给出风险、链接、收件人和流程结论。"""
+        try:
+            data = extract_json(raw) if raw and not changed else {}
+        except (ValueError, TypeError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+
+        def clean(text, limit: int) -> str:
+            if not isinstance(text, str) or len(text) > limit or _UNSAFE.search(text):
+                return ""
+            if not self.facts["can_remind"] and _URGE.search("".join(text.split())):
+                return ""
+            return text.strip()
+
+        def points(key: str) -> list[str]:
+            items = data.get(key)
+            if not isinstance(items, list):
+                return []
+            valid = [text for item in items if (text := clean(item, 180))]
+            return list(dict.fromkeys(valid))[:4]
+
+        evidence = []
+        quotes = data.get("evidence")
+        for item in quotes if isinstance(quotes, list) else ():
+            if not isinstance(item, dict) or not isinstance(item.get("source"), str):
+                continue
+            source = item["source"]
+            quote = item.get("quote")
+            if (isinstance(quote, str) and 6 <= len(quote.strip()) <= 120
+                    and quote.strip() in self.sources.get(source, "")):
+                proof = {"source": source, "quote": quote.strip()}
+                if proof not in evidence:
+                    evidence.append(proof)
+            if len(evidence) == 2:
+                break
+        summary = clean(data.get("summary"), 300)
+        suggestions = points("suggestions")
+        reliable = bool(summary and suggestions)
+        reminder = clean(data.get("recommended_reminder"), 300) if reliable and self.facts["can_remind"] else ""
+        if reminder and (re.search(r"\d{1,4}\s*[年月日号周天点:]|[0-9０-９]+分|[0-9０-９]+%", reminder)
+                         or self.action["business_type"] in ("TASK_BOOK", "GUIDANCE_RECORD", "ARCHIVE_PACKAGE")):
+            # 签收、最少周报数、归档与硬期限需要直接使用业务口径。
+            reminder = self.action["reminder"]
+        return {
+            "rule_snapshot": self.facts, "risk_level": self.facts["rule_risk"], "teacher_action": self.action,
+            "summary": summary if reliable else self.action["title"],
+            "problems": points("problems") if reliable else [],
+            "suggestions": suggestions if reliable else [self.action["detail"]],
+            "recommended_reminder": reminder, "evidence": evidence if reliable else [],
+            "degraded": not reliable, "source": "model" if reliable else "rules",
+            "notice": "" if reliable else "进度已变化，已显示最新流程。" if changed else "暂未取得可靠分析，已显示当前流程。",
+        }
 
 
 class ProgressAnalysisService:
-    def __init__(self, db: Session):
-        self.db = db
+    def __init__(self, db: Session, actor: CurrentUser | None = None):
+        self.bind = db.get_bind()
+        self.actor = actor
+
+    def _context(self, student_id: int, user_id: int) -> _Context:
+        # 网络往返前后分别读取，既能看到最新提交，也不持有业务会话的锁或未提交数据。
+        with Session(self.bind) as db:
+            return self._read_context(db, student_id, user_id)
+
+    def _read_context(self, db: Session, student_id: int, user_id: int) -> _Context:
+        if self.actor:
+            PermissionService.ensure_teacher_can_access_student(db, self.actor, student_id)
+        process = GraduationWorkflowService.get_process(db, student_id)
+        if not process:
+            raise BusinessException("该学生尚未开始毕业设计流程(未通过选题)")
+        life = build_full_lifecycle(db, student_id)
+        action = teacher_action(db, student_id, user_id, life)
+        action.pop("last_reminder")
+        current = next((s for s in life["steps"] if s["current"]), None)
+        facts = {
+            "student_id": student_id, "cycle_id": process.cycle_id,
+            "updated_at": process.updated_at.isoformat(timespec="seconds") if process.updated_at else None,
+            "current_stage": life["current_stage"], "current_stage_cn": life["current_stage_cn"],
+            "status_cn": current["status_cn"] if current else "已完成",
+            "progress_percent": life["progress_percent"], "rule_risk": life["risk_level"],
+            "rule_reason": life["risk_reason"], "deadline_info": life["deadline_info"],
+            "teacher_step": action["title"], "can_remind": action["can_remind"],
+            "reminder_goal": action["reminder"], "completed": life["completed"],
+        }
+        sources = self._collect_materials(db, student_id, process.cycle_id, process.topic_id)
+        return _Context(facts, action, sources)
+
+    @staticmethod
+    def _collect_materials(db: Session, student_id: int, cycle_id: int, topic_id: int | None) -> dict[str, str]:
+        """只读本轮已公开给导师的材料。学生正在修改的草稿及其他学年的审核记录不发送。"""
+        sources = {}
+        topic = db.get(GraduationTopic, topic_id) if topic_id else None
+        if topic:
+            sources["课题要求"] = f"{topic.title}\n{(topic.requirements or '')[:300]}".strip()
+        reports = GraduationWorkflowService.get_stage_snapshot(db, student_id)
+        for key, label, kind, fields in _REPORTS:
+            report = reports[key]
+            if not report or report.cycle_id != cycle_id or report.student_id != student_id:
+                continue
+            if report.status in ("SUBMITTED", "APPROVED"):
+                text = "\n".join((getattr(report, field) or "")[:300] for field in fields).strip()
+                if text:
+                    sources[f"{label}第{report.current_version}版"] = text
+            review = db.scalar(select(ReviewRecord).where(
+                ReviewRecord.student_id == student_id, ReviewRecord.business_id == report.id,
+                ReviewRecord.business_type == kind, ReviewRecord.action.in_(("RETURN", "REJECT", "APPROVE")),
+            ).order_by(ReviewRecord.id.desc()).limit(1))
+            if review and review.comment:
+                sources[f"{label}上次审核意见"] = review.comment[:250]
+        records = db.scalars(select(GuidanceRecord).where(
+            GuidanceRecord.student_id == student_id, GuidanceRecord.cycle_id == cycle_id,
+            GuidanceRecord.status.in_(("CONFIRMED", "PENDING_FEEDBACK")),
+        ).order_by(GuidanceRecord.guidance_date.desc(), GuidanceRecord.id.desc()).limit(2))
+        for n, record in enumerate(records, start=1):
+            label = f"近期指导{n}（第{record.week_no}周）"
+            if record.student_summary:
+                sources[label + "学生周报"] = record.student_summary[:360]
+            if record.status == "CONFIRMED" and record.teacher_feedback:
+                sources[label + "导师反馈"] = record.teacher_feedback[:240]
+        return sources
 
     def analyse(self, student_id: int, user_id: int) -> dict:
-        # 1. 先校验学生已进入有效毕设流程, 再重算规则引擎(避免无周期学生落出 cycle_id=None 脏行)
-        process = GraduationWorkflowService.get_process(self.db, student_id)
-        if process is None:
-            raise BusinessException("该学生尚未开始毕业设计流程(未通过选题)")
-        ProgressService.recompute(self.db, student_id, cycle_id=process.cycle_id)
-        self.db.commit()
-        self.db.refresh(process)
-
-        stage_cn = STAGE_LABELS.get(ProcessStage(process.current_stage), process.current_stage)
-        snapshot = {
-            "current_stage": process.current_stage,
-            "current_stage_cn": stage_cn,
-            "progress_percent": process.progress_percent,
-            "rule_risk": process.risk_level,
-            "rule_reason": process.risk_reason,
-            "deadline_info": ProgressService.stage_deadline_info(self.db, process.current_stage),
-        }
-
-        # 2. 聚合材料文本
-        materials = self._collect_materials(student_id)
-        topic = self.db.get(GraduationTopic, process.topic_id) if process.topic_id else None
-        if topic:
-            materials = f"题目: {topic.title}\n要求: {(topic.requirements or '')[:500]}\n\n" + materials
-
-        # 3. LLM 解释
-        llm = LLMFactory.get()
-        started = datetime.now()
-        raw = llm.complete(resolve_system_prompt(self.db, "PROGRESS_ANALYSIS"), progress_analysis_prompt(snapshot, materials[:6000]))
-        try:
-            data = extract_json(raw)
-        except ValueError:
-            data = {"risk_level": process.risk_level, "summary": raw[:500],
-                    "problems": [], "suggestions": [], "recommended_reminder": ""}
-
-        # 规则引擎结论覆盖 AI 风险等级, 防止 LLM 随意改判
-        data["rule_snapshot"] = snapshot
-        data["risk_level"] = process.risk_level if process.risk_level == "HIGH" else data.get("risk_level", process.risk_level)
-        self.db.add(AIUsageLog(user_id=user_id, scene="PROGRESS_ANALYSIS", model=llm.name,
-                               input_tokens=len(materials), output_tokens=len(raw),
-                               latency_ms=int((datetime.now() - started).total_seconds() * 1000)))
-        self.db.commit()
-        return data
+        context = self._context(student_id, user_id)
+        return next(self._generate(context, student_id, user_id, stream=False))["data"]
 
     def analyse_stream(self, student_id: int, user_id: int):
-        """流式生成教师 AI 进度分析: stage -> snapshot -> delta* -> result -> done."""
-        import logging
-
-        logger = logging.getLogger(__name__)
-        started = datetime.now()
-        model_name = "unknown"
-        materials = ""
-        pieces: list[str] = []
-        status = "FAILED"
+        yield {"event": "stage", "data": {"message": "正在核对阶段、审核状态与截止时间…"}}
         try:
-            yield {"event": "stage", "data": {"step": "rules", "message": "正在核对规则引擎进度、截止时间与阶段材料…"}}
-            process = GraduationWorkflowService.get_process(self.db, student_id)
-            if process is None:
-                raise BusinessException("该学生尚未开始毕业设计流程(未通过选题)")
-            ProgressService.recompute(self.db, student_id, cycle_id=process.cycle_id)
-            self.db.commit()
-            self.db.refresh(process)
-
-            stage_cn = STAGE_LABELS.get(ProcessStage(process.current_stage), process.current_stage)
-            snapshot = {
-                "current_stage": process.current_stage,
-                "current_stage_cn": stage_cn,
-                "progress_percent": process.progress_percent,
-                "rule_risk": process.risk_level,
-                "rule_reason": process.risk_reason,
-                "deadline_info": ProgressService.stage_deadline_info(self.db, process.current_stage),
-            }
-            yield {"event": "snapshot", "data": snapshot}
-
-            materials = self._collect_materials(student_id)
-            topic = self.db.get(GraduationTopic, process.topic_id) if process.topic_id else None
-            if topic:
-                materials = f"题目: {topic.title}\n要求: {(topic.requirements or '')[:500]}\n\n" + materials
-
-            yield {"event": "stage", "data": {"step": "generate", "message": "规则快照已就绪，正在流式生成 AI 风险诊断与行动建议…"}}
-            llm = LLMFactory.get()
-            model_name = llm.name
-            system_prompt = resolve_system_prompt(self.db, "PROGRESS_ANALYSIS")
-            user_prompt = progress_analysis_prompt(snapshot, materials[:6000])
-            for piece in llm.stream(system_prompt, user_prompt):
-                if piece:
-                    pieces.append(piece)
-                    yield {"event": "delta", "data": piece}
-
-            raw = "".join(pieces)
-            try:
-                data = extract_json(raw)
-            except ValueError:
-                data = {"risk_level": process.risk_level, "summary": raw[:500],
-                        "problems": [], "suggestions": [], "recommended_reminder": ""}
-            data["rule_snapshot"] = snapshot
-            data["risk_level"] = process.risk_level if process.risk_level == "HIGH" else data.get("risk_level", process.risk_level)
-            status = "SUCCESS"
-            yield {"event": "result", "data": data}
+            context = self._context(student_id, user_id)
+            yield {"event": "snapshot", "data": context.facts}
+            yield {"event": "stage", "data": {"message": "正在结合已交材料和近期指导记录整理建议…"}}
+            yield from self._generate(context, student_id, user_id, stream=True)
             yield {"event": "done", "data": {"status": "SUCCESS"}}
-        except GeneratorExit:
-            status = "CANCELLED"
-            raise
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("流式进度分析失败(student_id=%s)", student_id)
-            yield {"event": "error", "data": {"message": str(exc) or "AI 进度分析失败，请稍后重试"}}
+        except Exception as exc:
+            logger.warning("进度快照不可用 error=%s", type(exc).__name__)
+            msg = exc.message if isinstance(exc, BusinessException) else "暂时无法核对进度，请稍后重试"
+            yield {"event": "error", "data": {"message": msg}}
             yield {"event": "done", "data": {"status": "FAILED"}}
-        finally:
+
+    def _generate(self, context: _Context, student_id: int, user_id: int, *, stream: bool):
+        started = time.monotonic()
+        prompt = progress_analysis_prompt(context.facts, context.sources)
+        llm = None
+        pieces = []
+        try:
+            with Session(self.bind) as db:
+                llm = LLMFactory.get(db)
+                system = resolve_system_prompt(db, "PROGRESS_ANALYSIS")
+            if stream:
+                for piece in llm.stream(system, prompt):
+                    if piece:
+                        pieces.append(piece)
+                        # 二次校验权限与材料之前，仅允许展示生成进度。
+                        yield {"event": "delta", "data": {"characters": len(piece)}}
+            else:
+                pieces.append(llm.complete(system, prompt))
             raw = "".join(pieces)
-            try:
-                self.db.add(AIUsageLog(
-                    user_id=user_id,
-                    scene="PROGRESS_ANALYSIS",
-                    model=model_name,
-                    input_tokens=len(materials),
-                    output_tokens=len(raw),
-                    latency_ms=int((datetime.now() - started).total_seconds() * 1000),
-                ))
-                self.db.commit()
-            except Exception:  # noqa: BLE001
-                self.db.rollback()
-                logger.exception("流式进度分析用量记录写入失败(status=%s)", status)
-
-    def _collect_materials(self, student_id: int) -> str:
-        from app.shared.workflow import GraduationWorkflowService
-
-        parts: list[str] = []
-        snap = GraduationWorkflowService.get_stage_snapshot(self.db, student_id)
-        if snap["opening"]:
-            opening = snap["opening"]
-            parts.append(f"[开题报告·{opening.status}]\n{opening.research_content or ''}\n{opening.technical_route or ''}")
-        if snap["midterm"]:
-            midterm = snap["midterm"]
-            parts.append(f"[中期报告·{midterm.status}]\n{(midterm.completed_content or '')[:800]}\n问题: {(midterm.existing_problems or '')[:300]}")
-        if snap["final"]:
-            final = snap["final"]
-            parts.append(f"[终期材料·{final.status}]\n{(final.summary or '')[:800]}\n测试: {(final.test_result or '')[:300]}")
-
-        rejects = self.db.execute(
-            select(ReviewRecord).where(ReviewRecord.student_id == student_id,
-                                       ReviewRecord.action.in_(["REJECT", "RETURN"]))
-            .order_by(ReviewRecord.id.desc()).limit(5)
-        ).scalars().all()
-        if rejects:
-            parts.append("[近期驳回意见]\n" + "\n".join(f"- {r.comment}" for r in rejects if r.comment))
-        return "\n\n".join(p for p in parts if p.strip()) or "(暂无任何已提交材料)"
+        except Exception as exc:
+            logger.warning("进度分析已切回流程信息 error=%s", type(exc).__name__)
+            raw = ""
+        finally:
+            if llm:
+                try:
+                    with Session(self.bind) as audit, audit.begin():
+                        audit.add(AIUsageLog(
+                            user_id=user_id, scene="PROGRESS_ANALYSIS", model=llm.name, input_tokens=len(prompt),
+                            output_tokens=sum(len(p) for p in pieces if isinstance(p, str)),
+                            latency_ms=int((time.monotonic() - started) * 1000),
+                        ))
+                except Exception as exc:
+                    logger.warning("进度分析用量未写入 error=%s", type(exc).__name__)
+        # 生成期间可能已经重交、换导师或进入下一阶段。再次核对权限和输入，仅保留当前建议。
+        latest = self._context(student_id, user_id)
+        yield {"event": "result", "data": latest.result(raw, changed=latest != context)}

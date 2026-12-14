@@ -185,6 +185,15 @@ print("== 8. 进度分析 / SSE ==")
 s1_profile = client.get(f"{BASE}/auth/profile", headers=auth(s1)).json()["data"]["profile_id"]
 r = client.post(f"{BASE}/ai/progress/student/{s1_profile}/analyse", headers=auth(t1))
 check("AI进度分析(教师视角)", r.json()["code"] == 0 and r.json()["data"].get("summary"), r.text[:200])
+analysis = r.json()["data"]
+detail = client.get(f"{BASE}/teacher/students/{s1_profile}/progress", headers=auth(t1)).json()["data"]
+check("分析与进度详情共用风险和行动", analysis["risk_level"] == detail["risk_level"]
+      and analysis["teacher_action"]["context"] == detail["teacher_action"]["context"])
+check("关闭催交时不生成提醒", analysis["teacher_action"]["can_remind"] or not analysis["recommended_reminder"])
+with client.stream("POST", f"{BASE}/ai/progress/student/{s1_profile}/analyse/stream", headers=auth(t1)) as resp:
+    body = resp.read().decode()
+    check("教师流式分析给出业务快照与结果", resp.status_code == 200 and "event: snapshot" in body
+          and "event: result" in body and '"status": "SUCCESS"' in body and "teacher_action" in body)
 
 # 教师2 无权分析教师1的学生
 r = client.post(f"{BASE}/ai/progress/student/{s1_profile}/analyse", headers=auth(t2))

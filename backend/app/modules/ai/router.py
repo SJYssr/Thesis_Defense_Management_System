@@ -1177,13 +1177,13 @@ def analyse_progress(student_id: int, user: CurrentUser = Depends(require_teache
                      db: Session = Depends(get_db)):
     PermissionService.ensure_teacher_can_access_student(db, user, student_id)
     _check_ai_rate(user, db)
-    return ResponseUtil.success(ProgressAnalysisService(db).analyse(student_id, user.id))
+    return ResponseUtil.success(ProgressAnalysisService(db, user).analyse(student_id, user.id))
 
 
 @router.post("/progress/student/{student_id}/analyse/stream")
 def analyse_progress_stream(student_id: int, user: CurrentUser = Depends(require_teacher_or_admin),
                             db: Session = Depends(get_db)):
-    """流式生成教师 AI 进度分析(SSE): stage -> snapshot -> delta* -> result -> done."""
+    """进度分析中 delta 只含新增字符数，重新校验权限与输入后通过 result 返回建议。"""
     PermissionService.ensure_teacher_can_access_student(db, user, student_id)
     _check_ai_rate(user, db)
 
@@ -1192,7 +1192,7 @@ def analyse_progress_stream(student_id: int, user: CurrentUser = Depends(require
 
         local_db = SessionLocal()
         try:
-            for event in ProgressAnalysisService(local_db).analyse_stream(student_id, user.id):
+            for event in ProgressAnalysisService(local_db, user).analyse_stream(student_id, user.id):
                 yield f"event: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
         finally:
             local_db.close()

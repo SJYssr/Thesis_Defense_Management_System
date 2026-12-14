@@ -49,15 +49,19 @@
             <span v-if="analysisTime" class="head-time">更新时间：{{ analysisTime }}</span>
           </div>
           <div class="ai-select-row">
-            <el-select v-model="selectedId" placeholder="选择学生" size="default" class="ai-select">
+            <el-select v-model="selectedId" @change="chosen = $event" filterable placeholder="选择学生" size="default" class="ai-select">
               <el-option v-for="s in students" :key="s.student_id" :label="`${s.student_name} · ${s.student_no}`" :value="s.student_id" />
             </el-select>
-            <el-button type="primary" :loading="busy" :disabled="!selectedId" @click="analyse()">
-              <el-icon><MagicStick /></el-icon>&nbsp;流式分析
+            <el-button type="primary" :loading="busy" :disabled="!enabled || !selectedId" @click="analyse()">
+              <el-icon><MagicStick /></el-icon>&nbsp;{{ analysis ? '重新分析' : '分析' }}
             </el-button>
             <el-button v-if="busy" type="danger" plain size="default" @click="stopAnalyse()">停止</el-button>
           </div>
-          <div v-if="busy" class="ai-conclusion streaming-box">
+          <div v-if="enabled" class="auto-row">
+            <el-switch v-model="preferences.automatic" size="small" active-text="自动提示" />
+            <span v-if="waiting">即将核对该生进度…</span>
+          </div>
+          <div v-if="busy" class="ai-conclusion streaming-box" role="status">
             <div class="ai-risk-row">
               <el-icon class="is-loading" color="#1b5e4a"><Loading /></el-icon>
               <span class="stream-stage">{{ currentTask?.stageText || '正在流式分析中…' }}</span>
@@ -65,8 +69,10 @@
                 规则引擎: {{ riskCn(currentTask.snapshot.rule_risk) }} · 进度 {{ currentTask.snapshot.progress_percent }}%
               </small>
             </div>
-            <div class="stream-tip">切换页面或其他学生不会中断本次分析，完成后自动保留结果</div>
-            <pre v-if="currentTask?.streamPreview" class="stream-text">{{ currentTask.streamPreview }}▍</pre>
+            <div class="stream-tip">
+              <span v-if="currentTask?.received">已接收 {{ currentTask.received }} 字 · </span>
+              {{ currentTask?.automatic ? '切换学生时会停止自动分析' : '手动分析可在后台继续' }}
+            </div>
           </div>
           <el-alert
             v-else-if="currentTask?.error"
@@ -78,14 +84,14 @@
           <template v-else-if="analysis">
             <div class="ai-conclusion">
               <div class="ai-risk-row">
-                <span>风险评估:</span>
+                <span>{{ analysis.rule_snapshot?.current_stage_cn }}</span>
                 <span class="status-tag" :class="riskClass(analysis.risk_level)">{{ riskCn(analysis.risk_level) }}</span>
-                <small class="muted-note">规则引擎: {{ riskCn(analysis.rule_snapshot?.rule_risk) }} · 进度 {{ analysis.rule_snapshot?.progress_percent }}%</small>
+                <small class="muted-note">进度 {{ analysis.rule_snapshot?.progress_percent }}%</small>
               </div>
-              <p class="ai-text">{{ analysis.summary }}</p>
+              <ProgressSummary :analysis="analysis" link />
             </div>
           </template>
-          <div v-else class="ai-conclusion empty">选择学生并点击「流式分析」，AI 将结合规则引擎进度、阶段材料与截止时间流式输出评估结论（切换页面不中断）。</div>
+          <div v-else class="ai-conclusion empty">{{ !enabled ? '当前未开启 AI 服务。' : preferences.automatic ? '选定学生后自动核对已交材料、周报和当前进度。' : '已暂停自动提示。选择学生后可手动分析。' }}</div>
         </div>
       </el-col>
     </el-row>
@@ -131,7 +137,7 @@
           <div class="card-head">
             <div class="head-title"><i class="head-ai" />AI 建议与行动方案</div>
             <el-button v-if="suggestedReminder" size="small" class="gen-btn" @click="useSuggestion">
-              <el-icon><Promotion /></el-icon>&nbsp;生成提醒
+              <el-icon><Promotion /></el-icon>&nbsp;编辑建议提醒
             </el-button>
           </div>
           <div v-if="analysis?.suggestions?.length" class="suggestion-list">
@@ -184,6 +190,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { usePageCharts } from '@/utils/usePageCharts'
+import { useProgressAnalysis } from '@/utils/useProgressAnalysis'
+import ProgressSummary from '@/components/ProgressSummary.vue'
 import ProgressReminderDialog from '@/components/ProgressReminderDialog.vue'
 import { Loading, MagicStick, Promotion } from '@element-plus/icons-vue'
 import { progressApi } from '@/api/business'
@@ -300,35 +308,21 @@ async function load() {
   await renderCharts()
 }
 
-/* ---------- AI 分析（跨页面/跨学生异步持久化，切页不取消） ---------- */
+/* 自动分析仅响应本页主动选择，恢复手动任务不重复生成。 */
 const aiTasks = useAiTasksStore()
 const selectedId = computed<number | undefined>({
   get: () => aiTasks.selectedProgressStudentId,
   set: (val) => { aiTasks.selectedProgressStudentId = val },
 })
-const currentTask = computed(() =>
-  selectedId.value !== undefined ? aiTasks.progressTasks[selectedId.value] : undefined,
+const chosen = ref<number>()
+const { currentTask, analysis, analysisTime, busy, waiting, enabled, preferences, suggestedReminder,
+  run, stop: stopAnalyse } = useProgressAnalysis(
+  () => students.value.find(s => s.student_id === selectedId.value),
+  () => !!chosen.value && chosen.value === selectedId.value,
 )
-const analysis = computed(() => currentTask.value?.data)
-const analysisTime = computed(() => currentTask.value?.time || '')
-const busy = computed(() => currentTask.value?.streaming === true)
-const suggestedReminder = computed(() => {
-  const text = analysis.value?.recommended_reminder
-  return typeof text === 'string' ? text.trim() : ''
-})
-
 function analyse(id?: number) {
   if (id !== undefined) selectedId.value = id
-  const studentId = selectedId.value
-  if (studentId === undefined) return
-  const target = students.value.find(s => s.student_id === studentId)
-  aiTasks.startProgressStream(studentId, target?.student_name)
-}
-
-function stopAnalyse() {
-  if (selectedId.value !== undefined) {
-    aiTasks.stopProgressStream(selectedId.value)
-  }
+  run()
 }
 
 function useSuggestion() {
@@ -455,7 +449,8 @@ onMounted(load)
 .dl-val { color: #18181b; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* AI 卡 */
-.ai-select-row { display: flex; gap: 8px; margin-bottom: 12px; }
+.ai-select-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.auto-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; color: #52665d; }
 .ai-select { flex: 1; min-width: 0; }
 .ai-conclusion {
   background: #fafaf8;
@@ -470,7 +465,7 @@ onMounted(load)
 }
 .ai-conclusion.empty { color: #71717a; }
 .ai-risk-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-.ai-text { margin: 0; white-space: pre-wrap; }
+
 .muted-note { color: #71717a; }
 .gen-btn { border: 1px solid #d4d4cd; color: #3f3f46; }
 
@@ -556,21 +551,7 @@ onMounted(load)
 }
 .stream-stage { font-size: 12px; font-weight: 600; color: #1b5e4a; }
 .stream-tip { font-size: 11px; color: #71717a; margin-top: 4px; }
-.stream-text {
-  margin: 8px 0 0;
-  padding: 8px 10px;
-  max-height: 110px;
-  overflow-y: auto;
-  background: #ffffff;
-  border: 1px solid #e6e6e1;
-  color: #27272a;
-  border-radius: 6px;
-  font-family: ui-monospace, Menlo, monospace;
-  font-size: 11px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
+
 
 @media (max-width: 900px) {
   .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
