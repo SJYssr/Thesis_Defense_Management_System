@@ -12,7 +12,7 @@
           <el-option label="导师已确认" value="CONFIRMED" />
         </el-select>
         <el-button type="primary" @click="onSearch">查询</el-button>
-        <el-button v-if="selectedPendingIds.length" type="success" plain @click="batchConfirm">
+        <el-button v-if="selectedPendingIds.length" type="success" plain :loading="batchBusy" @click="batchConfirm">
           批量确认（{{ selectedPendingIds.length }}）
         </el-button>
         <el-button type="primary" plain @click="openCreate">主动登记指导</el-button>
@@ -20,6 +20,10 @@
     </header>
 
     <p v-if="deferred" role="status">有新消息，完成当前操作或取消勾选后会自动更新周报。</p>
+    <el-alert v-if="batchErrors.length" type="warning" :title="`上次有 ${batchErrors.length} 份周报未批阅，原意见已保留`"
+              @close="batchErrors = []">
+      <p v-for="item in batchErrors" :key="item.id">{{ item.label }} · {{ item.reason }}</p>
+    </el-alert>
     <div class="table-card">
       <el-table v-loading="loading" :data="rows" empty-text="暂无过程指导记录" @selection-change="(val: any[]) => selectedRows = val">
         <el-table-column type="selection" width="42" :selectable="(row: any) => row.status === 'PENDING_FEEDBACK'" />
@@ -76,8 +80,9 @@
     <!-- 批阅确认弹窗 -->
     <el-dialog v-model="confirmVisible" :title="`批阅 ${confirmTarget?.student_name || ''} · 第 ${confirmTarget?.week_no || ''} 周周报`" width="560px" append-to-body destroy-on-close>
       <div class="quote-box">{{ confirmTarget?.student_summary }}</div>
+      <el-alert v-if="stale" type="warning" :closable="false" title="这份周报已在其他窗口批阅。已保留原评语，下方草稿未提交，可复制保存。" />
       <AiDraftSuggestion
-        v-if="confirmVisible && !saving && confirmTarget?.status === 'PENDING_FEEDBACK'"
+        v-else-if="confirmVisible && !saving && confirmTarget?.status === 'PENDING_FEEDBACK'"
         :key="confirmTarget.id" v-model="confirmFeedback" scene="guidance_feedback"
         title="周报指导意见" :limit="4000" :auto="true" :payload="{ record_id: confirmTarget.id }"
       />
@@ -92,7 +97,7 @@
       />
       <template #footer>
         <el-button @click="confirmVisible = false">取消</el-button>
-        <el-button v-if="confirmTarget?.status === 'PENDING_FEEDBACK'" type="primary" :loading="saving" @click="submitConfirm">确认批阅</el-button>
+        <el-button v-if="confirmTarget?.status === 'PENDING_FEEDBACK' && !stale" type="primary" :loading="saving" @click="submitConfirm">确认批阅</el-button>
       </template>
     </el-dialog>
 
@@ -152,9 +157,14 @@ import { downloadBlob } from '@/utils/download'
 const selectedRows = ref<any[]>([])
 const selectedPendingIds = computed(() => selectedRows.value.filter((r) => r.status === 'PENDING_FEEDBACK').map((r) => r.id))
 
+const batchBusy = ref(false)
+const batchErrors = ref<{ id: number; label: string; reason: string }[]>([])
+
 async function batchConfirm() {
   const ids = [...selectedPendingIds.value]
-  if (!ids.length) return
+  if (batchBusy.value || !ids.length) return
+  const names = new Map(selectedRows.value.map(r => [r.id, `${r.student_name} · 第 ${r.week_no} 周`]))
+  batchBusy.value = true
   try {
     const { value } = await ElMessageBox.prompt(
       `将为选中的 ${ids.length} 条待批阅周报填写统一指导意见并确认：`,
@@ -166,10 +176,13 @@ async function batchConfirm() {
       },
     )
     const res: any = await guidanceApi.teacherBatchConfirm(ids, value.trim())
-    ElMessage.success(res?.message || '批量确认完成')
+    batchErrors.value = (res.data?.errors || []).map((e: { id: number; reason: string }) =>
+      ({ ...e, label: names.get(e.id) || '周报' }))
+    ElMessage[batchErrors.value.length ? 'warning' : 'success'](res.message || '批量确认完成')
     selectedRows.value = []
     await reload()
   } catch { /* 取消或失败 */ }
+  finally { batchBusy.value = false }
 }
 
 async function exportStudentDocx(row: any) {
@@ -187,25 +200,35 @@ const saving = ref(false)
 const confirmVisible = ref(false)
 const confirmTarget = ref<any>(null)
 const confirmFeedback = ref('')
+const stale = ref(false)
+function alreadyReviewed() {
+  if (!confirmVisible.value) return
+  stale.value = true
+  void reload()
+}
 
 function openConfirm(row: any) {
+  stale.value = false
   confirmTarget.value = row
   confirmFeedback.value = row.teacher_feedback || ''
   confirmVisible.value = true
 }
 
 async function submitConfirm() {
-  if (confirmTarget.value?.status !== 'PENDING_FEEDBACK') return
+  const rec = confirmTarget.value
+  if (saving.value || stale.value || rec?.status !== 'PENDING_FEEDBACK') return
   if (confirmFeedback.value.trim().length < 2) {
     ElMessage.warning('请填写指导意见（至少 2 字）'); return
   }
   saving.value = true
   try {
-    await guidanceApi.teacherConfirm(confirmTarget.value.id, confirmFeedback.value.trim())
+    await guidanceApi.teacherConfirm(rec.id, confirmFeedback.value.trim())
     ElMessage.success('已批阅确认')
-    confirmVisible.value = false
+    if (confirmTarget.value === rec) confirmVisible.value = false
     await reload()
-  } catch { /* 已提示 */ }
+  } catch (error: any) {
+    if (error?.response?.status === 409 && confirmTarget.value === rec) alreadyReviewed()
+  }
   finally { saving.value = false }
 }
 

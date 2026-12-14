@@ -49,6 +49,7 @@ from app.models.system import OperationLog, ReviewRecord, SysFile, TopicAttachme
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.modules.archive.workflow import approved_files, candidates, package_versions, verify_package
 from app.shared import state_machine as sm
+from app.shared.batch_review import review_batch
 from app.shared.cycle import get_active_cycle, latest_final_result
 from app.shared.query import paginate
 from app.shared.storage import storage
@@ -110,7 +111,7 @@ class ArchiveView:
 
 
 def _is_examiner(db: Session, cycle_id: int | None, teacher_profile_id: int | None) -> bool:
-    """该流程存在答辩场次的评委记录 → 视为有权查看(P1-A §8 同一口径)."""
+    """该流程存在答辩场次的评委记录 → 视为有权查看(P1-A `8 同一口径)."""
     if cycle_id is None or teacher_profile_id is None:
         return False
     row = db.execute(
@@ -209,7 +210,7 @@ def _package_item(db: Session, pkg: ArchivePackage, viewer: CurrentUser | None =
 
 def archive_transition(db: Session, pkg: ArchivePackage, action: str, actor: CurrentUser, *,
                        comment: str | None = None) -> ArchivePackage:
-    """归档状态唯一写入口 = state_machine.transition(ARCHIVE) 的薄封装(D28/§4)."""
+    """归档状态唯一写入口 = state_machine.transition(ARCHIVE) 的薄封装(D28/`4)."""
     return sm.transition(db, sm.ARCHIVE, pkg, action, actor, comment=comment)
 
 
@@ -532,7 +533,7 @@ def search_packages(academic_year: str | None = None, college_id: int | None = N
                     mine: bool = False, public_only: bool = False, include_summary: bool = False,
                     page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                     user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    """检索归档: 权限过滤 + 条件筛选全部在 SQL 层完成, 之后才分页(docs §1.2/§5, D33).
+    """检索归档: 权限过滤 + 条件筛选全部在 SQL 层完成, 之后才分页(docs `1.2/`5, D33).
 
     total 是"过滤之后"的总数, 与 items 口径一致; 不允许先取一页再在内存里过滤关键字
     (那样命中落在后面几页时会返回空列表却写着 total=N)。
@@ -945,21 +946,13 @@ def batch_approve_packages(
     db: Session = Depends(get_db),
 ):
     """教务批量确认归档包(逐条复核归档资格、走状态机并重算毕业进度)."""
-    succeeded: list[int] = []
-    errors: list[dict] = []
-    for pid in sorted(set(body.package_ids)):
-        try:
-            with db.begin_nested():
-                if body.expected_reviews is not None and pid not in body.expected_reviews:
-                    raise ConflictException("请重新查看归档申请后再确认")
-                expected = body.expected_reviews[pid] if body.expected_reviews is not None else None
-                _approve(db, pid, user, body.comment, expected)
-            succeeded.append(pid)
-        except BusinessException as exc:
-            errors.append({"id": pid, "reason": exc.message})
-        except Exception as exc:
-            logger.error("归档确认失败 id=%s error=%s", pid, type(exc).__name__)
-            errors.append({"id": pid, "reason": "归档确认失败，请稍后重试"})
+    def approve(pid: int):
+        if body.expected_reviews is not None and pid not in body.expected_reviews:
+            raise ConflictException("请重新查看归档申请后再确认")
+        expected = body.expected_reviews[pid] if body.expected_reviews is not None else None
+        _approve(db, pid, user, body.comment, expected)
+
+    succeeded, errors = review_batch(db, body.package_ids, approve, action="归档确认")
     if succeeded:
         db.add(OperationLog(
             user_id=user.id, username=user.username, module="ARCHIVE", action="BATCH_APPROVE_PACKAGE",

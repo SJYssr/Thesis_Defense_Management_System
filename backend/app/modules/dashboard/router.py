@@ -174,12 +174,23 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
     pending_scores = scoring[0].total if scoring else 0
     pending_count += pending_scores
 
+    completed_actions = ["APPROVE", "REJECT", "RETURN", "CONFIRM"]
     reviewed = db.execute(select(ReviewRecord).where(ReviewRecord.reviewer_id == user.id,
-                         ReviewRecord.action.in_(["APPROVE", "REJECT", "RETURN"]))
+                         ReviewRecord.action.in_(completed_actions))
                           .order_by(ReviewRecord.id.desc()).limit(10)).scalars().all()
 
     # 审核记录的题目属于当时的业务单据，学生跨年换题后仍可回看原题目。
     reviewed_topics = {}
+    reviewed_weeks = {}
+    weekly_ids = [r.business_id for r in reviewed if r.business_type == "GUIDANCE_RECORD"]
+    if weekly_ids:
+        weekly = db.execute(select(GuidanceRecord.id, GuidanceRecord.student_id, GuidanceRecord.week_no,
+                                   GraduationCycle.topic_id)
+                            .join(GraduationCycle, GraduationCycle.id == GuidanceRecord.cycle_id)
+                            .where(GuidanceRecord.id.in_(weekly_ids), GuidanceRecord.teacher_id == user.profile_id))
+        for rid, sid, week, tid in weekly:
+            reviewed_topics[("GUIDANCE_RECORD", rid, sid)] = tid
+            reviewed_weeks[(rid, sid)] = week
     for kind, (_, model, _) in review_types.items():
         ids = [r.business_id for r in reviewed if r.business_type == kind]
         if ids:
@@ -240,10 +251,13 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
 
     done_count = db.execute(select(func.count(ReviewRecord.id)).where(
         ReviewRecord.reviewer_id == user.id,
-        ReviewRecord.action.in_(["APPROVE", "REJECT", "RETURN"]))).scalar_one()
+        ReviewRecord.action.in_(completed_actions))).scalar_one()
     done = []
     for row in reviewed:
         label = review_types.get(row.business_type, ("材料审核", None, None))[0]
+        if row.business_type == "GUIDANCE_RECORD":
+            week = reviewed_weeks.get((row.business_id, row.student_id))
+            label = f"第{week}周指导周报" if week else "指导周报"
         path = workflow_path(user.role, row.business_type, row.business_id) or "/teacher/students"
         topic_id = reviewed_topics.get((row.business_type, row.business_id, row.student_id))
         done.append({"type": label, "student": name_by_student.get(row.student_id) or "学生",

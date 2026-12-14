@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import io
 from datetime import date
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
-from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
+from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import (
     CurrentUser,
     require_admin,
@@ -25,15 +26,20 @@ from app.models.enums import BusinessType
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.shared import audit, sysconfig
 from app.shared import state_machine as sm
+from app.shared.batch_review import review_batch
 from app.shared.cycle import get_active_cycle
 from app.shared.events import push_notification
 from app.shared.query import paginate
 from app.shared.review_list import review_page
+from app.shared.workflow_notifications import notify_workflow
 
 router = APIRouter(tags=["Guidance"])
 
 MODE_CN = {"ONLINE": "线上指导", "OFFLINE": "线下当面", "WRITTEN": "书面/周报"}
 STATUS_CN = {"PENDING_FEEDBACK": "待导师批阅", "CONFIRMED": "导师已确认"}
+
+
+Feedback = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=4000)]
 
 
 class StudentGuidanceCreate(BaseModel):
@@ -49,11 +55,11 @@ class TeacherGuidanceCreate(BaseModel):
     guidance_date: date
     mode: str = Field(default="OFFLINE", pattern="^(ONLINE|OFFLINE|WRITTEN)$")
     student_summary: str | None = Field(default=None, max_length=4000)
-    teacher_feedback: str = Field(min_length=2, max_length=4000)
+    teacher_feedback: Feedback
 
 
 class TeacherGuidanceConfirm(BaseModel):
-    teacher_feedback: str = Field(min_length=2, max_length=4000)
+    teacher_feedback: Feedback
 
 
 def _record_items(db: Session, records: list[GuidanceRecord]) -> list[dict]:
@@ -264,9 +270,25 @@ def teacher_create_guidance(
     return ResponseUtil.success(_record_item(db, rec), message="过程指导记录已登记")
 
 
+def _confirm(db: Session, record_id: int, feedback: str, user: CurrentUser) -> GuidanceRecord:
+    rec = db.get(GuidanceRecord, record_id, with_for_update=True, populate_existing=True)
+    if rec is None:
+        raise ResourceNotFoundException("指导记录不存在")
+    if user.role == "TEACHER" and rec.teacher_id != user.profile_id:
+        raise PermissionDeniedException("只能批阅本人指导学生的周报")
+    if rec.status != "PENDING_FEEDBACK":
+        raise ConflictException("周报已批阅，已保留原指导意见")
+    sm.transition(db, sm.GUIDANCE, rec, "confirm", user, comment=feedback)
+    rec.teacher_feedback = feedback
+    notify_workflow(db, student_id=rec.student_id, category="REVIEW_RESULT",
+                    title=f"第{rec.week_no}周过程周报已获导师批阅确认", content=f"导师意见：{feedback[:120]}",
+                    business_type=BusinessType.GUIDANCE_RECORD.value, business_id=rec.id)
+    return rec
+
+
 class BatchGuidanceConfirm(BaseModel):
     record_ids: list[int] = Field(min_length=1, max_length=100)
-    teacher_feedback: str = Field(min_length=2, max_length=4000)
+    teacher_feedback: Feedback
 
 
 @router.post("/teacher/guidance-records/batch-confirm")
@@ -276,29 +298,8 @@ def teacher_batch_confirm_guidance(
     db: Session = Depends(get_db),
 ):
     """导师批量批阅确认过程指导周报(逐条经状态机与归属校验)."""
-    feedback = body.teacher_feedback.strip()
-    succeeded: list[int] = []
-    errors: list[dict] = []
-    for rid in dict.fromkeys(body.record_ids):
-        try:
-            rec = db.execute(select(GuidanceRecord).where(GuidanceRecord.id == rid).with_for_update()).scalar_one_or_none()
-            if rec is None:
-                raise ResourceNotFoundException("指导记录不存在")
-            if user.role == "TEACHER" and rec.teacher_id != user.profile_id:
-                raise PermissionDeniedException("无权批阅非本人指导学生的周报")
-            rec.teacher_feedback = feedback
-            sm.transition(db, sm.GUIDANCE, rec, "confirm", user, comment=feedback)
-            student_user_id = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == rec.student_id))
-            if student_user_id:
-                push_notification(
-                    db, user_id=student_user_id, type="REVIEW_RESULT",
-                    title=f"第{rec.week_no}周过程周报已获导师批阅确认",
-                    content=f"导师意见：{feedback[:120]}",
-                    business_type=BusinessType.GUIDANCE_RECORD.value, business_id=rec.id,
-                )
-            succeeded.append(rid)
-        except Exception as exc:  # noqa: BLE001
-            errors.append({"id": rid, "reason": getattr(exc, "message", None) or str(exc)})
+    succeeded, errors = review_batch(db, body.record_ids, lambda rid: _confirm(db, rid, body.teacher_feedback, user),
+                                     action="周报批阅")
     if succeeded:
         audit.record(db, user, "GUIDANCE", "BATCH_CONFIRM_GUIDANCE", commit=False,
                      detail={"record_ids": succeeded[:30], "count": len(succeeded)})
@@ -316,21 +317,7 @@ def teacher_confirm_guidance(
     user: CurrentUser = Depends(require_teacher_or_admin),
     db: Session = Depends(get_db),
 ):
-    rec = db.execute(select(GuidanceRecord).where(GuidanceRecord.id == record_id).with_for_update()).scalar_one_or_none()
-    if rec is None:
-        raise ResourceNotFoundException("指导记录不存在")
-    if user.role == "TEACHER" and rec.teacher_id != user.profile_id:
-        raise PermissionDeniedException("只能批阅本人指导学生的周报")
-    rec.teacher_feedback = body.teacher_feedback.strip()
-    sm.transition(db, sm.GUIDANCE, rec, "confirm", user, comment=rec.teacher_feedback)
-    student_user_id = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == rec.student_id))
-    if student_user_id:
-        push_notification(
-            db, user_id=student_user_id, type="REVIEW_RESULT",
-            title=f"第{rec.week_no}周过程周报已获导师批阅确认",
-            content=f"导师意见：{rec.teacher_feedback[:120]}",
-            business_type=BusinessType.GUIDANCE_RECORD.value, business_id=rec.id,
-        )
+    rec = _confirm(db, record_id, body.teacher_feedback, user)
     audit.record(db, user, "GUIDANCE", "CONFIRM_GUIDANCE", commit=False,
                  detail={"guidance_id": rec.id, "student_id": rec.student_id})
     db.commit()

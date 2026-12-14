@@ -16,6 +16,7 @@ from app.models.system import OperationLog
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import audit
 from app.shared import state_machine as sm
+from app.shared.batch_review import review_batch
 from app.shared.events import now
 from app.shared.progress import ProgressService
 from app.shared.query import paginate
@@ -608,15 +609,11 @@ def admin_batch_publish_topics(
     db: Session = Depends(get_db),
 ):
     """教务批量发布草稿题目(逐条经 state_machine.transition 校验)."""
-    succeeded: list[int] = []
-    errors: list[dict] = []
-    for tid in dict.fromkeys(body.topic_ids):
-        try:
-            topic = _admin_topic_or_404(db, tid, for_update=True)
-            sm.transition(db, sm.TOPIC, topic, "publish", user)
-            succeeded.append(tid)
-        except Exception as exc:  # noqa: BLE001
-            errors.append({"id": tid, "reason": getattr(exc, "message", None) or str(exc)})
+    def publish(tid: int):
+        topic = _admin_topic_or_404(db, tid, for_update=True)
+        sm.transition(db, sm.TOPIC, topic, "publish", user)
+
+    succeeded, errors = review_batch(db, body.topic_ids, publish, action="题目发布")
     if succeeded:
         db.add(OperationLog(
             user_id=user.id, username=user.username, module="TOPIC", action="BATCH_PUBLISH_TOPIC",
