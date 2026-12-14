@@ -134,6 +134,38 @@ class TaskSubmissionPolicyTest(unittest.TestCase):
         self.assertEqual(row["action"]["cta_label"], "查看进度")
         self.assertNotIn("/student/opening", [t["path"] for t in student_workbench(self.db, 1)["todo_items"]])
 
+    def test_late_submission_is_waiting_for_review_not_a_student_todo(self):
+        self.task(due_at=datetime.now() - timedelta(hours=1), late_policy="ALLOW")
+        self.db.add(OpeningReport(student_id=1, teacher_id=1, topic_id=1, cycle_id=1, title="开题报告",
+                                  status="SUBMITTED", submitted_at=datetime.now()))
+        self.db.commit()
+        data = json.loads(my_tasks(STUDENT, self.db).body)["data"]
+        row = data["tasks"][0]
+        self.assertEqual(row["work_state"], "IN_REVIEW")
+        self.assertTrue(row["submitted_late"])
+        self.assertFalse(row["overdue"])
+        self.assertIsNone(data["refresh_after_seconds"])
+
+    def test_task_groups_change_automatically_at_the_nearest_boundary(self):
+        from unittest.mock import patch
+
+        now = datetime.now()
+        opens = now + timedelta(minutes=3)
+        due = now + timedelta(minutes=5)
+        self.task(opens_at=opens, due_at=due)
+        self.task(stage="MIDTERM", opens_at=now - timedelta(hours=1), due_at=now + timedelta(days=1))
+        for moment, expected, remaining in (
+            (now, "WAITING", 181), (opens + timedelta(seconds=1), "TODO", 120),
+            (due + timedelta(seconds=1), "OVERDUE", 86100),
+        ):
+            with patch("app.modules.task.router.now", return_value=moment):
+                data = json.loads(my_tasks(STUDENT, self.db).body)["data"]
+            by_stage = {t["stage"]: t for t in data["tasks"]}
+            self.assertEqual(by_stage["OPENING"]["work_state"], expected)
+            self.assertEqual(data["refresh_after_seconds"], remaining)
+            self.assertEqual(by_stage["MIDTERM"]["work_state"], "WAITING")
+            self.assertIn("开题", by_stage["MIDTERM"]["waiting_reason"])
+
     def test_invalid_window_rejected_without_creating_task(self):
         with self.assertRaises(BusinessException):
             create_task(TaskCreate(academic_year="2026-2027", stage="OPENING", title="错误时间",

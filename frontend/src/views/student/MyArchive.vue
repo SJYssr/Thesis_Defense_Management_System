@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import FileDownload from '@/components/FileDownload.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import { computed, onMounted, ref } from 'vue'
@@ -273,6 +274,9 @@ onMounted(() => {
   load()
   loadEligibility()
 })
+
+useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
+  () => detailVisible.value || submitVisible.value || uploading.value || submitting.value || loadingFiles.value)
 </script>
 
 <template>

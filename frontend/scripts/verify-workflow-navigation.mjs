@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { runInNewContext } from 'node:vm'
-import { computed, effectScope, nextTick, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, effectScope, nextTick, onScopeDispose, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 
 const source = readFileSync(new URL('../src/utils/useReviewTarget.ts', import.meta.url), 'utf8')
 const body = source.replace(/^import .*$/gm, '').replaceAll('export function', 'function')
@@ -77,7 +77,7 @@ const loadHook = (file, name, extra = {}) => {
 const changes = ref(0)
 const callbacks = new Set()
 const useReviewList = loadHook('reviewList', 'useReviewList', {
-  workflowRevision: changes,
+  useWorkflowRefresh: loadHook('useWorkflowRefresh', 'useWorkflowRefresh', { workflowRevision: changes }),
   usePagedList: loadHook('usePagedList', 'usePagedList'),
   setTimeout(fn) { callbacks.add(fn); return fn },
   clearTimeout(fn) { callbacks.delete(fn) },
@@ -152,3 +152,31 @@ assert.deepEqual({ ...detached.values }, remote)
 assert.equal(detached.differences.length, 2)
 assert.deepEqual({ ...detached.differences[1] }, { key: 'title', local: '', saved: '原题' })
 console.log('阶段草稿通过，涵盖独立字段、同字段冲突、清空字段、相同修改及跨学年隔离')
+
+// 后台更新失败时保留上一份，迟到响应和页面卸载都不能改写新数据。
+const lifecycle = effectScope()
+const arrivals = []
+const usePageSection = loadHook('usePageSection', 'usePageSection', { shallowReactive, onMounted() {} })
+const panel = lifecycle.run(() => usePageSection(() => new Promise((resolve, reject) => arrivals.push({ resolve, reject }))))
+const opened = panel.load()
+arrivals[0].resolve({ state: 'WAITING' })
+await opened
+const earlier = panel.refresh()
+const later = panel.refresh()
+assert.equal(panel.status, 'ready')
+arrivals[2].resolve({ state: 'IN_REVIEW' })
+await later
+arrivals[1].resolve({ state: 'TODO' })
+await earlier
+assert.equal(panel.data.state, 'IN_REVIEW')
+const outage = panel.refresh()
+arrivals[3].reject(new Error('timeout'))
+await outage
+assert.equal(panel.data.state, 'IN_REVIEW')
+assert.equal(panel.status, 'ready')
+const late = panel.refresh()
+lifecycle.stop()
+arrivals[4].resolve({ state: 'DONE' })
+await late
+assert.equal(panel.data.state, 'IN_REVIEW')
+console.log('学生流程后台刷新通过，覆盖无闪动、请求失败、乱序回包及卸载')

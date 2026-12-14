@@ -127,6 +127,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { selectionApi, topicApi, topicChangeApi } from '@/api/business'
@@ -254,6 +255,9 @@ function statusClass(status: string) {
 function fmt(value?: string | null) { return (value || '—').replace('T', ' ').slice(0, 16) }
 
 onMounted(load)
+
+useWorkflowRefresh(load,
+  () => changeVisible.value || changeSaving.value)
 </script>
 
 <style scoped>

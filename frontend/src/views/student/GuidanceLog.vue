@@ -106,6 +106,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { guidanceApi } from '@/api/business'
@@ -171,6 +172,9 @@ async function submit() {
 }
 
 onMounted(load)
+
+useWorkflowRefresh(load,
+  () => dialogVisible.value || submitting.value || loading.value)
 </script>
 
 <style scoped>

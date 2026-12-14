@@ -1,23 +1,11 @@
-import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, reactive, shallowRef } from 'vue'
 import type { PageResult } from '@/types/api'
-import { workflowRevision } from '@/stores/app'
+import { useWorkflowRefresh } from './useWorkflowRefresh'
 import { usePagedList } from './usePagedList'
 
 interface ReviewSummary { all: number; by_status: Record<string, number> }
 type ReviewPage = PageResult<any> & { summary?: ReviewSummary }
 type ReviewLoader = (params: Record<string, unknown>, signal?: AbortSignal) => Promise<{ data: ReviewPage }>
-
-/** 复用通知轮询。正在写评语或勾选记录时先保留现场，结束后合并刷新。 */
-export function useReviewUpdates(refresh: () => Promise<unknown>, busy: () => boolean) {
-  const deferred = ref(false)
-  watch(workflowRevision, () => { deferred.value = true })
-  watch(() => deferred.value && !busy(), ready => {
-    if (!ready) return
-    deferred.value = false
-    void refresh().catch(() => { /* 请求层提示失败，不清空已显示的列表 */ })
-  })
-  return deferred
-}
 
 export function useReviewList(loader: ReviewLoader, busy: () => boolean, initialSize = 10) {
   const query = reactive({ keyword: '', status: '', dates: [] as string[] })
@@ -36,7 +24,7 @@ export function useReviewList(loader: ReviewLoader, busy: () => boolean, initial
   let applied: Record<string, unknown> = {}
   const list = usePagedList(loader, () => ({ ...applied, include_summary: true, pending_first: true }),
     initialSize, (data: ReviewPage) => { summary.value = data.summary })
-  const deferred = useReviewUpdates(refresh, busy)
+  const deferred = useWorkflowRefresh(refresh, busy)
   let timer: ReturnType<typeof setTimeout> | undefined
 
   function search() {

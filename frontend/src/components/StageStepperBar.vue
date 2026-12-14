@@ -3,6 +3,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import type { WorkflowAction } from '@/types/api'
 import { useRouter } from 'vue-router'
 import { progressApi } from '@/api/business'
+import { workflowRevision } from '@/stores/app'
 
 const props = defineProps<{
   status?: string
@@ -37,7 +38,7 @@ const DEFAULT_STEPS: StepItem[] = [
 const steps = ref<StepItem[]>(DEFAULT_STEPS)
 
 let request = 0
-watch(() => [props.activeKey, props.status], async () => {
+watch(() => [props.activeKey, props.status, props.status ? 0 : workflowRevision.value], async () => {
   if (props.status === 'loading') return
   const current = ++request
   try {

@@ -269,11 +269,12 @@ def _student_action(db: Session, student_id: int, steps: list[dict], completed: 
     return default
 
 
-def build_full_lifecycle(db: Session, student_id: int, *, with_action: bool = True) -> dict:
+def build_full_lifecycle(db: Session, student_id: int, *, with_action: bool = True,
+                         stage_snapshot: dict | None = None) -> dict:
     """构造学生 7 阶段全生命周期视图 + 下一步行动向导 + 毕业阻塞项."""
     cycle = get_active_cycle(db, student_id)
     snapshot = ProgressService.compute(db, student_id, cycle)
-    snap = GraduationWorkflowService.get_stage_snapshot(db, student_id)
+    snap = stage_snapshot if stage_snapshot is not None else GraduationWorkflowService.get_stage_snapshot(db, student_id)
     schedule = ProgressService.get_active_schedule(db)
     defense = formal_defense_snapshot(db, student_id)
     archive = (
