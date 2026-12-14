@@ -1,0 +1,23 @@
+<template>
+  <div class="analysis-summary" role="status">
+    <div v-if="analysis.degraded" class="notice">{{ analysis.notice }}</div>
+    <p class="ai-text">{{ analysis.summary }}</p>
+    <blockquote v-for="(item, i) in analysis.evidence" :key="i">
+      <span>{{ item.source }}</span>“{{ item.quote }}”
+    </blockquote>
+    <router-link v-if="link && analysis.teacher_action?.route" :to="analysis.teacher_action.route">
+      {{ analysis.teacher_action.cta }} →
+    </router-link>
+  </div>
+</template>
+<script setup lang="ts">
+defineProps<{ analysis: any; link?: boolean }>()
+</script>
+<style scoped>
+.analysis-summary { overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
+.ai-text { margin: 0; white-space: pre-wrap; color: #273b35; }
+.notice { color: #80520d; margin-bottom: 6px; }
+blockquote { margin: 8px 0; padding: 3px 0 3px 10px; border-left: 2px solid #91bcad; color: #425b52; }
+blockquote span { display: block; color: #186249; font-weight: 600; font-size: 12px; }
+a { display: inline-block; padding-top: 6px; font-weight: 600; color: #175942; text-underline-offset: 3px; }
+</style>

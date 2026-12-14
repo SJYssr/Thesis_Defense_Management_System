@@ -85,7 +85,14 @@ def teacher_action(db: Session, student_id: int, sender_id: int, lifecycle: dict
     last = db.scalar(select(Reminder).where(
         Reminder.sender_id == sender_id, Reminder.student_id == student_id,
     ).order_by(Reminder.id.desc()).limit(1))
+    # AI 建议引用近期周报。新交或批阅后，即使当前阶段没变，也不能复用原提醒。
+    guidance = db.execute(select(GuidanceRecord.id, GuidanceRecord.status, GuidanceRecord.updated_at).where(
+        GuidanceRecord.cycle_id == cycle.id, GuidanceRecord.student_id == student_id,
+        GuidanceRecord.status.in_(("PENDING_FEEDBACK", "CONFIRMED")),
+    ).order_by(GuidanceRecord.guidance_date.desc(), GuidanceRecord.id.desc()).limit(2)).all() if cycle else []
     context = [sender_id, student_id, cycle.id if cycle else None, kind, record_id, key,
+               [(gid, state, updated.isoformat() if updated else None) for gid, state, updated in guidance],
+               lifecycle["progress_percent"], lifecycle["risk_level"], lifecycle["risk_reason"],
                step and step["status"], step and step.get("version"), lifecycle["deadline_info"],
                title, detail, reminder, last.id if last else None]
     return {

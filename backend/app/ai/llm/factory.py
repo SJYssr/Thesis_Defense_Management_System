@@ -387,11 +387,10 @@ class MockLLM(BaseLLMService):
 
         if "recommended_reminder" in system:
             return json.dumps({
-                "risk_level": ctx.get("rule_risk", "NORMAL"),
-                "summary": f"学生当前进度由规则引擎计算为 {ctx.get('progress_percent', 0)}%, 材料完整性总体{ctx.get('materials_summary', '一般')}。",
-                "problems": ["中期报告的测试部分内容偏少", "材料中数据库设计说明不够完整"],
-                "suggestions": ["补充系统测试用例与结果说明", "完善数据库ER图与表结构说明"],
-                "recommended_reminder": "提醒: 请按计划推进当前阶段材料并尽快提交。",
+                "summary": ctx.get("teacher_step") or "请先核对学生当前进度。",
+                "problems": [], "suggestions": ["结合当前阶段与最近的指导记录核对计划执行情况。"],
+                "recommended_reminder": ctx.get("reminder_goal", "") if ctx.get("can_remind") else "",
+                "evidence": [],
             }, ensure_ascii=False)
 
         if "standalone_query" in system:

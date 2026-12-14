@@ -42,7 +42,9 @@ export interface ProgressTaskState {
   studentName: string
   streaming: boolean
   stageText: string
-  streamPreview: string
+  automatic: boolean
+  received: number
+  finishedAt: number
   snapshot: any
   data: any
   time: string
@@ -83,14 +85,16 @@ async function consumeSseResponse(
   const decoder = new TextDecoder()
   let buffer = ''
   let pendingText = ''
+  let pendingCharacters = 0
   let previewTimer: ReturnType<typeof setTimeout> | undefined
 
   function flushText() {
     clearTimeout(previewTimer)
     previewTimer = undefined
-    if (!pendingText) return
-    onEvent('delta', pendingText)
+    if (pendingCharacters) onEvent('delta', { characters: pendingCharacters })
+    if (pendingText) onEvent('delta', pendingText)
     pendingText = ''
+    pendingCharacters = 0
   }
 
   try {
@@ -117,7 +121,8 @@ async function consumeSseResponse(
           continue
         }
         if (eventType === 'delta') {
-          pendingText += typeof data === 'string' ? data : String(data?.content ?? '')
+          if (Number.isSafeInteger(data?.characters) && data.characters > 0) pendingCharacters += data.characters
+          else pendingText += typeof data === 'string' ? data : String(data?.content ?? '')
           // 合并短时间内的多个网络分片，避免长回答每收到一个词就重新解析整段 Markdown。
           previewTimer ??= setTimeout(flushText, 50)
         } else {
@@ -358,7 +363,9 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
         studentName: studentName || `学生 #${studentId}`,
         streaming: false,
         stageText: '',
-        streamPreview: '',
+        automatic: false,
+        received: 0,
+        finishedAt: 0,
         snapshot: null,
         data: null,
         time: '',
@@ -370,7 +377,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     return progressTasks[studentId]
   }
 
-  function startProgressStream(studentId: number, studentName?: string) {
+  function startProgressStream(studentId: number, studentName?: string, automatic = false) {
     const task = ensureProgressTask(studentId, studentName)
     if (task.streaming) return
 
@@ -378,7 +385,9 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     progressAborts.set(studentId, controller)
     task.streaming = true
     task.stageText = '正在核对规则引擎进度与阶段材料…'
-    task.streamPreview = ''
+    task.automatic = automatic
+    task.received = 0
+    task.finishedAt = 0
     task.snapshot = null
     task.data = null
     task.time = ''
@@ -401,7 +410,8 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
           } else if (ev === 'snapshot' && data && typeof data === 'object') {
             task.snapshot = data
           } else if (ev === 'delta') {
-            task.streamPreview += typeof data === 'string' ? data : String(data?.content ?? '')
+            task.received += Number.isSafeInteger(data?.characters) ? data.characters
+              : typeof data === 'string' ? data.length : String(data?.content ?? '').length
           } else if (ev === 'result' && data && typeof data === 'object') {
             result = data
           } else if (ev === 'done') {
@@ -416,9 +426,14 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
           task.error = '分析中断，未收到完整结果，请重试'
           return
         }
+        if (result.rule_snapshot?.student_id != null && result.rule_snapshot.student_id !== studentId) {
+          task.error = '分析对象已变化，请重新核对学生'
+          return
+        }
+        task.finishedAt = Date.now()
         task.data = result
         task.time = nowShort()
-        if (currentRoutePath.value !== '/teacher/ai-progress') {
+        if (!automatic && currentRoutePath.value !== '/teacher/ai-progress' && currentRoutePath.value !== '/teacher/students') {
           progressCompletedUnread[studentId] = true
           ElNotification({
             title: 'AI 进度分析已完成',
@@ -460,7 +475,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
       })
     }
     for (const task of Object.values(progressTasks)) {
-      if (task.streaming || progressCompletedUnread[task.studentId]) {
+      if (!task.automatic && (task.streaming || progressCompletedUnread[task.studentId])) {
         items.push({
           id: `progress-${task.studentId}`,
           kind: 'progress',

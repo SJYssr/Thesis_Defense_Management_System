@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import { createPinia, defineStore } from 'pinia'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 
 const source = readFileSync(new URL('../src/views/teacher/AiProgress.vue', import.meta.url), 'utf8')
 const setup = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
@@ -40,6 +40,30 @@ const pinia = createPinia()
 const store = createTaskStore(pinia)
 store.syncOwner(1)
 store.setCurrentRoute('/teacher/ai-progress')
+const analysisSource = readFileSync(new URL('../src/utils/useProgressAnalysis.ts', import.meta.url), 'utf8')
+const analysisSetup = stripTypeScriptTypes(analysisSource).replace(/^import .*$/gm, '').replace(/^export /gm, '')
+const preferences = reactive({ automatic: true })
+const config = ref(true)
+const enabled = ref(true)
+const disposals = []
+const calls = new Map()
+const listeners = new Set()
+let timerId = 0
+let generation = 1
+const document = { hidden: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) }
+const useProgressAnalysis = runInNewContext(analysisSetup + ';useProgressAnalysis', {
+  computed, ref, shallowRef, watch, document, onScopeDispose: fn => disposals.push(fn),
+  useUserStore: () => ({ user: { id: 1 } }), useAiTasksStore: () => store, useAiSuggestionsStore: () => preferences,
+  publicConfigLoaded: config, aiEnabled: enabled, currentSessionGeneration: () => generation, isCurrentSession: x => x === generation,
+  setTimeout(fn, delay) { assert.ok(delay >= 1200); calls.set(++timerId, fn); return timerId },
+  clearTimeout(key) { calls.delete(key) },
+})
+function fire() {
+  for (const [key, fn] of calls) {
+    calls.delete(key)
+    fn()
+  }
+}
 const dialogSource = readFileSync(new URL('../src/components/ProgressReminderDialog.vue', import.meta.url), 'utf8')
 const dialogSetup = dialogSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
 let liveAction = { context: 'current', can_remind: true, reminder: '按计划推进' }
@@ -54,10 +78,10 @@ const dialog = runInNewContext(stripTypeScriptTypes(dialogSetup) +
 })
 const view = runInNewContext(stripTypeScriptTypes(setup) + `
   ;({ students, selectedId, analyse, stopAnalyse, analysis, analysisTime, busy, suggestedReminder,
-     useSuggestion, remind, reminder })
+     useSuggestion, remind, reminder, chosen })
 `, {
   ref, computed, watch, reactive, nextTick, usePageCharts: () => () => {}, onMounted() {},
-  useAiTasksStore: () => store,
+  useAiTasksStore: () => store, useProgressAnalysis,
 })
 view.reminder.value = { open: dialog.open }
 view.students.value = [studentA, studentB]
@@ -70,8 +94,8 @@ function start(studentId) {
   return requests[count]
 }
 
-function finish(request, reminder) {
-  request.event('result', { summary: reminder, suggestions: ['模拟建议'], recommended_reminder: reminder })
+function finish(request, reminder, extra = {}) {
+  request.event('result', { summary: reminder, suggestions: ['模拟建议'], recommended_reminder: reminder, ...extra })
   request.event('done', { status: 'SUCCESS' })
   request.close()
 }
@@ -172,12 +196,12 @@ console.log('教师 AI 进度分析：真实 Pinia 与流式响应的切换、�
 const detailSource = readFileSync(new URL('../src/views/teacher/StudentProgress.vue', import.meta.url), 'utf8')
 const detailSetup = detailSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
 const details = []
-const analyses = []
+store.setCurrentRoute('/teacher/students')
 const detailPage = runInNewContext(stripTypeScriptTypes(detailSetup) +
   ';({ openDetail, analyse, detail, detailVisible, analysis, analysing })', {
   ref, computed, watch, reactive, onMounted() {}, onBeforeUnmount() {},
   progressApi: { teacherStudentDetail: () => new Promise(resolve => details.push(resolve)) },
-  aiApi: { analyseProgress: () => new Promise(resolve => analyses.push(resolve)) },
+  useProgressAnalysis, currentSessionGeneration: () => generation,
 })
 const detailA = detailPage.openDetail(studentA)
 const detailB = detailPage.openDetail(studentB)
@@ -186,17 +210,102 @@ await detailB
 details[0]({ data: studentA })
 await detailA
 assert.equal(detailPage.detail.value.student_id, 102)
-const analysingB = detailPage.analyse()
+detailPage.analyse()
+const analysingB = requests.at(-1)
 detailPage.detailVisible.value = false
 const reopenA = detailPage.openDetail(studentA)
 details[2]({ data: studentA })
 await reopenA
-const analysingA = detailPage.analyse()
-analyses[0]({ data: { summary: '乙的概览' } })
-await analysingB
+detailPage.analyse()
+const analysingA = requests.at(-1)
+finish(analysingB, '乙的概览')
+await settle()
 assert.equal(detailPage.analysing.value, true)
 assert.equal(detailPage.analysis.value, null)
-analyses[1]({ data: { summary: '甲的概览' } })
-await analysingA
+finish(analysingA, '甲的概览')
+await settle()
 assert.equal(detailPage.analysis.value.summary, '甲的概览')
 console.log('教师学生详情：连续选人、关闭重开和迟到分析回包回归通过')
+
+detailPage.detailVisible.value = false
+const openWith = async (student, context) => {
+  const pending = detailPage.openDetail(student)
+  details.at(-1)({ data: { ...student, teacher_action: { context } } })
+  await pending
+}
+const initialCount = requests.length
+config.value = false
+await openWith(studentA, 'draft')
+assert.equal(detailPage.analysis.value, null, '不得先显示旧流程的建议')
+fire()
+assert.equal(requests.length, initialCount, '公开配置未就绪不触发')
+config.value = true
+assert.equal(calls.size, 1)
+document.hidden = true
+listeners.forEach(fn => fn())
+fire()
+assert.equal(requests.length, initialCount, '后台标签页不启动')
+document.hidden = false
+listeners.forEach(fn => fn())
+await openWith(studentB, 'pending')
+fire()
+assert.equal(requests.length, initialCount + 1)
+const automaticB = requests.at(-1)
+assert.equal(automaticB.studentId, 102)
+detailPage.detailVisible.value = false
+assert.equal(automaticB.signal.aborted, true)
+finish(automaticB, '旧学生的迟到建议')
+await settle()
+assert.equal(detailPage.analysis.value, null)
+await openWith(studentA, 'current')
+fire()
+const newest = requests.at(-1)
+newest.event('delta', { characters: 82 })
+finish(newest, '当前流程分析', { teacher_action: { context: 'current' }, rule_snapshot: { student_id: 101 } })
+await settle()
+assert.equal(detailPage.analysis.value.summary, '当前流程分析')
+assert.equal(store.progressTasks[101].received, 82)
+assert.ok(!('streamPreview' in store.progressTasks[101]))
+await openWith(studentA, 'current')
+fire()
+assert.equal(requests.at(-1), newest, '短时重复打开相同进度复用结果')
+await openWith(studentA, 'newer')
+assert.equal(detailPage.analysis.value, null)
+assert.equal(calls.size, 1)
+preferences.automatic = false
+fire()
+assert.equal(requests.at(-1), newest)
+detailPage.detailVisible.value = false
+preferences.automatic = true
+view.selectedId.value = 102
+assert.equal(calls.size, 0, '只恢复上次选中不自动触发')
+view.chosen.value = 102
+fire()
+const chosenB = requests.at(-1)
+assert.notEqual(chosenB, newest)
+assert.equal(chosenB.studentId, 102, '主动选择学生自动触发')
+preferences.automatic = false
+assert.equal(chosenB.signal.aborted, true)
+finish(chosenB, '暂停后的内容')
+await settle()
+view.analyse(102)
+const manual = requests.at(-1)
+view.selectedId.value = 101
+assert.equal(manual.signal.aborted, false, '跨学生保留手动任务')
+finish(manual, '错误对象', { rule_snapshot: { student_id: 101 } })
+await settle()
+assert.equal(store.progressTasks[102].data, null)
+assert.ok(store.progressTasks[102].error)
+enabled.value = false
+preferences.automatic = true
+await openWith(studentB, 'changed')
+assert.equal(calls.size, 0, '全局关闭时不预热')
+enabled.value = true
+assert.equal(calls.size, 1)
+generation++
+fire()
+assert.equal(requests.at(-1), manual, '迟到的定时任务不能借新账号发送')
+disposals.forEach(fn => fn())
+assert.equal(listeners.size, 0)
+assert.equal(calls.size, 0)
+console.log('教师流程提示通过：停留、消抖、触发范围、自动取消、暂停、复用、失效与会话隔离')

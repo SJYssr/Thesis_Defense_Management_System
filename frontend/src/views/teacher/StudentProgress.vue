@@ -140,13 +140,13 @@
     <el-dialog v-model="detailVisible" title="学生详细信息" width="min(780px, 94vw)" append-to-body destroy-on-close class="detail-dialog">
       <template v-if="detail">
           <div class="panel-body">
-            <div v-if="detail.teacher_action" class="next-step">
+            <div v-if="action" class="next-step">
               <div>
-                <strong>{{ detail.teacher_action.title }}</strong>
-                <p>{{ detail.teacher_action.detail }}</p>
+                <strong>{{ action.title }}</strong>
+                <p>{{ action.detail }}</p>
               </div>
-              <router-link v-if="detail.teacher_action.route" :to="detail.teacher_action.route">
-                {{ detail.teacher_action.cta }} →
+              <router-link v-if="action.route" :to="action.route">
+                {{ action.cta }} →
               </router-link>
             </div>
             <div class="sec-title"><i class="sec-icon blue" />基本信息</div>
@@ -169,7 +169,35 @@
               <div class="info-row"><span class="k">进度状态</span><span class="status-tag" :class="riskClass(detail.risk_level)">{{ riskCn(detail.risk_level) }}</span></div>
             </div>
 
-            <div class="sec-title"><i class="sec-icon cyan" />7 阶段全生命周期情况</div>
+            <div v-if="enabled" class="coach">
+              <div class="sec-title">
+                <i class="sec-icon purple" />AI 指导建议
+                <el-switch v-model="preferences.automatic" size="small" class="sec-action" active-text="自动提示" />
+                <el-button v-if="analysing" link type="danger" size="small" @click="stop">停止</el-button>
+                <el-button v-else link type="primary" size="small" @click="analyse">
+                  {{ analysis ? '重新分析' : '开始分析' }}
+                </el-button>
+              </div>
+              <div v-if="analysing" class="content-block" role="status">
+                {{ currentTask?.stageText }}<span v-if="currentTask?.received"> · 已接收 {{ currentTask.received }} 字</span>
+              </div>
+              <template v-else-if="analysis">
+                <ProgressSummary :analysis="analysis" />
+                <div v-if="analysis.problems?.length" class="content-block">
+                  <strong>存在问题：</strong>
+                  <ul><li v-for="(p, i) in analysis.problems" :key="i">{{ p }}</li></ul>
+                </div>
+                <div v-if="analysis.suggestions?.length" class="content-block">
+                  <strong>改进建议：</strong>
+                  <ul><li v-for="(s, i) in analysis.suggestions" :key="i">{{ s }}</li></ul>
+                </div>
+              </template>
+              <div v-else class="content-block muted-block" role="status">
+                {{ currentTask?.error || (waiting ? '即将核对已交材料和近期周报…' : detail.completed ? '该生已完成全部流程。' : '可手动分析已交材料和近期周报。') }}
+              </div>
+            </div>
+
+            <div class="sec-title"><i class="sec-icon cyan" />七个阶段的办理进度</div>
             <div v-if="detail.blockers?.length" class="detail-blockers">
               <span>距离毕业尚缺：</span>
               <span v-for="b in detail.blockers" :key="b" class="db-chip">{{ b }}</span>
@@ -182,34 +210,10 @@
                 <span class="status-tag" :class="t.done ? 's-passed' : (t.status === 'REJECTED' || t.status === 'RESUBMIT_REQUIRED' || t.overdue) ? 's-high' : t.locked || t.status === 'NOT_SUBMITTED' ? 's-withdraw' : 's-warn'">{{ t.status_cn }}</span>
               </div>
             </div>
-
-            <div class="sec-title">
-              <i class="sec-icon purple" />AI 进度分析
-              <el-button link type="primary" size="small" class="sec-action" :loading="analysing" @click="analyse">
-                {{ analysis ? '重新分析' : '开始分析' }}
-              </el-button>
-            </div>
-            <template v-if="analysis">
-              <div class="ai-risk-row">
-                <span>AI 风险评估:</span>
-                <span class="status-tag" :class="riskClass(analysis.risk_level)">{{ riskCn(analysis.risk_level) }}</span>
-                <small class="muted-note">规则引擎: {{ riskCn(analysis.rule_snapshot?.rule_risk) }} · 进度 {{ analysis.rule_snapshot?.progress_percent }}%</small>
-              </div>
-              <div class="content-block"><strong>总体分析：</strong>{{ analysis.summary }}</div>
-              <div v-if="analysis.problems?.length" class="content-block">
-                <strong>存在问题：</strong>
-                <ul><li v-for="(p, i) in analysis.problems" :key="i">{{ p }}</li></ul>
-              </div>
-              <div v-if="analysis.suggestions?.length" class="content-block">
-                <strong>改进建议：</strong>
-                <ul><li v-for="(s, i) in analysis.suggestions" :key="i">{{ s }}</li></ul>
-              </div>
-            </template>
-            <div v-else class="content-block muted-block">点击「开始分析」获取该生的 AI 进度评估与改进建议。</div>
           </div>
           <div class="panel-footer single">
-            <el-button type="primary" class="remind-btn" @click="remind(detail)">
-              <el-icon><Promotion /></el-icon>&nbsp;{{ detail.teacher_action?.can_remind ? '编辑进度提醒' : '另写消息' }}
+            <el-button type="primary" class="remind-btn" @click="remind(detail, suggestedReminder, action?.context)">
+              <el-icon><Promotion /></el-icon>&nbsp;{{ suggestedReminder ? '编辑建议提醒' : action?.can_remind ? '编辑进度提醒' : '另写消息' }}
             </el-button>
           </div>
         </template>
@@ -221,10 +225,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useProgressAnalysis } from '@/utils/useProgressAnalysis'
+import ProgressSummary from '@/components/ProgressSummary.vue'
 import ProgressReminderDialog from '@/components/ProgressReminderDialog.vue'
 import { Search, Refresh, Promotion } from '@element-plus/icons-vue'
 import { progressApi } from '@/api/business'
-import { aiApi } from '@/api/common'
+import { currentSessionGeneration } from '@/api/session'
 
 const CAP_ICON = '<path d="M12 3 1 8l11 5 9-4.09V15h2V8L12 3zM5 12.18V16c0 1.66 3.13 3 7 3s7-1.34 7-3v-3.82l-7 3.18-7-3.18z"/>'
 const CHECK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L6.4 11.8l1.5-1.5 2.9 2.9 5.3-5.3 1.5 1.5-6.8 6.8z"/>'
@@ -309,40 +315,26 @@ function fmtDate(value?: string | null) { return (value || '—').replace('T', '
 /* ---------- 右侧详情 + AI 分析 ---------- */
 const detail = ref<any>(null)
 const detailVisible = ref(false)
-const analysis = ref<any>(null)
-const analysing = ref(false)
+const { currentTask, analysis, busy: analysing, waiting, preferences, enabled, suggestedReminder,
+  run: analyse, stop } = useProgressAnalysis(() => detailVisible.value ? detail.value : null)
+const action = computed(() => analysis.value?.teacher_action || detail.value?.teacher_action)
 let detailRequest = 0
 
 function clearDetail() {
   detailRequest++
   detail.value = null
-  analysis.value = null
-  analysing.value = false
 }
 watch(detailVisible, visible => { if (!visible) clearDetail() }, { flush: 'sync' })
 onBeforeUnmount(clearDetail)
 
 async function openDetail(row: any) {
   clearDetail()
+  const owner = currentSessionGeneration()
   const request = detailRequest
   const { data } = await progressApi.teacherStudentDetail(row.student_id)
-  if (request === detailRequest) {
+  if (request === detailRequest && owner === currentSessionGeneration() && row.student_id === data.student_id) {
     detail.value = data
     detailVisible.value = true
-  }
-}
-
-async function analyse() {
-  if (!detail.value || analysing.value) return
-  const request = detailRequest
-  analysing.value = true
-  try {
-    const { data } = await aiApi.analyseProgress(detail.value.student_id)
-    if (request === detailRequest) analysis.value = data
-  } catch {
-    /* 已提示 */
-  } finally {
-    if (request === detailRequest) analysing.value = false
   }
 }
 
@@ -548,6 +540,9 @@ onMounted(refresh)
 .sec-icon.blue { background: #1878fd; }
 .sec-icon.cyan { background: #0e7490; }
 .sec-icon.purple { background: #8b5cf6; }
+.coach { margin: 16px 0; border-block: 1px solid #e2ebe6; padding: 12px 0; }
+.coach .sec-title { flex-wrap: wrap; row-gap: 6px; }
+.coach .content-block:last-child { margin-bottom: 0; }
 .sec-action { margin-left: auto; }
 .info-rows { margin-bottom: 16px; }
 .info-row { display: flex; padding: 5px 0; font-size: 12.5px; line-height: 1.5; }
