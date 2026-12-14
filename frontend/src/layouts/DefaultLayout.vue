@@ -7,6 +7,7 @@ import { useAiTasksStore, type BackgroundTaskItem } from '@/stores/aiTasks'
 import { aiEnabled, loadPublicConfig, schoolName, systemName, workflowRevision } from '@/stores/app'
 import { notificationApi } from '@/api/common'
 import { prefetchRoute, prefetchRoleRoutes } from '@/router'
+import { isWorkflowNoticePath } from '@/utils/useReviewTarget'
 import { useMainScroll } from './useMainScroll'
 import AiCopilotDrawer from '@/components/AiCopilotDrawer.vue'
 
@@ -385,7 +386,7 @@ async function openNotice(n: Notice) {
 }
 
 function followNotice(n: Notice) {
-  if (!n.path?.startsWith(`/${userStore.role.toLowerCase()}/`)) return
+  if (!isWorkflowNoticePath(userStore.role, n.path)) return
   noticePanel.value?.hide()
   void markNoticeRead(n)
   void router.push(n.path)
@@ -650,7 +651,7 @@ onUnmounted(() => {
                 <span class="notif-content">{{ n.content }}</span>
                 <span class="notif-time">{{ (n.created_at || '').replace('T', ' ').slice(0, 16) }}</span>
                 </button>
-                <el-button v-if="n.path" link type="primary" size="small" class="notice-link"
+                <el-button v-if="isWorkflowNoticePath(userStore.role, n.path)" link type="primary" size="small" class="notice-link"
                   :aria-label="'查看相关记录 ' + n.title" @click="followNotice(n)">查看相关记录 →</el-button>
               </div>
             </div>

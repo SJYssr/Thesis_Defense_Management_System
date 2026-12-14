@@ -199,7 +199,7 @@ async function openDetail(p: any) {
 }
 
 async function grant(p: any, visibility: string) {
-  const scope = visibility === 'FULL_TEXT' ? '全文和可下载的文件' : '题目与摘要'
+  const scope = visibility === 'FULL_TEXT' ? '作者及导师信息、全文和归档包内可下载的文件' : '题目、摘要与关键词'
   try {
     await ElMessageBox.confirm(`将向系统内其他用户公开《${p.title || p.topic_title}》的${scope}。确认公开？`,
       '确认公开范围', { type: 'warning', confirmButtonText: '确认公开' })
@@ -210,7 +210,7 @@ async function grant(p: any, visibility: string) {
 }
 
 async function revoke(p: any) {
-  await ElMessageBox.confirm('撤回公开后，其他人的检索与下载将立即失效。确认撤回？', '撤回公开', { type: 'warning' })
+  await ElMessageBox.confirm('撤回后，其他用户无法再查看授权内容或下载文件。获奖课题名和奖项仍在校内展馆展示。确认撤回？', '撤回公开', { type: 'warning' })
   await archiveApi.revokeConsent(p.id)
   ElMessage.success('已撤回公开')
   load()
@@ -381,7 +381,7 @@ useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
     <p v-if="p.keywords" class="pkg-keywords">关键词：{{ p.keywords }}</p>
 
     <div v-if="!publicOnly && p.status === 'ARCHIVED' && p.visibility === 'PRIVATE'" class="consent-row">
-      <span class="hint">默认仅本人、导师与管理员可见。选择公开范围后其他人才可见：</span>
+      <span class="hint">归档默认私有。获奖作品会在校内展馆列出课题名和奖项。公开题录后可查摘要与关键词，公开全文还会展示身份并允许下载。</span>
       <el-button size="small" plain type="primary" @click="grant(p, 'METADATA')">公开题目与摘要</el-button>
       <el-button size="small" plain type="warning" @click="grant(p, 'FULL_TEXT')">公开全文</el-button>
     </div>

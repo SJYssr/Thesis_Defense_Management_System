@@ -17,6 +17,7 @@ from app.models.business import (
     TopicSelection,
 )
 from app.models.defense import ArchivePackage, DefenseDeferralRequest, ExcellenceNomination
+from app.modules.excellence.review import pending_review
 from app.shared import sysconfig
 from app.shared.cycle import academic_year_for, active_cycle_ids
 from app.shared.defense_queue import scheduling_queue, score_queue
@@ -90,12 +91,13 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
     else:
         items.extend([
             ("归档申请", "ARCHIVE_PACKAGE", ArchivePackage, "PENDING", "核对答辩结果和成果授权范围。"),
-            ("推优提名", "EXCELLENCE", ExcellenceNomination, "NOMINATED", "核对推荐依据和公开授权。"),
+            ("推优提名", "EXCELLENCE", ExcellenceNomination, "NOMINATED", "核对推荐依据与最新正式结论，处理资格变化的已评奖项。"),
         ])
     counts = {}
     queue = []
     for label, kind, model, status, tip in items:
-        filters = [model.status == status, model.cycle_id.in_(cycles if model is TopicSelection else assigned)]
+        condition = pending_review() if model is ExcellenceNomination else model.status == status
+        filters = [condition, model.cycle_id.in_(cycles if model is TopicSelection else assigned)]
         if teacher:
             filters.append(model.teacher_id == user.profile_id)
         if model is TopicSelection:

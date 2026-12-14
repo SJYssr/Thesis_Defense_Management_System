@@ -9,6 +9,15 @@ export function reviewRecordId(raw: unknown): number | null {
   return Number.isSafeInteger(id) ? id : null
 }
 
+/** 只接受流程服务生成的站内路径。共用展馆的提名入口只对导师开放。 */
+export function isWorkflowNoticePath(role: string, path: unknown): path is string {
+  if (typeof path !== 'string' || !['STUDENT', 'TEACHER', 'ADMIN'].includes(role)) return false
+  const match = /^\/(student\/[a-z0-9-]+|teacher\/[a-z0-9-]+|admin\/[a-z0-9-]+|excellence-showcase)(?:\?(review|candidate)=(\d+))?$/.exec(path)
+  if (!match || (match[2] && !reviewRecordId(match[3]))) return false
+  if (match[1] !== 'excellence-showcase') return match[1].startsWith(role.toLowerCase() + '/')
+  return role === 'TEACHER' || (role === 'STUDENT' && match[2] !== 'candidate')
+}
+
 type PageReader = (query: Record<string, unknown>, signal: AbortSignal) =>
   Promise<{ data: { items: { id: number }[] } }>
 

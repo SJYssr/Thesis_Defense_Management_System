@@ -12,7 +12,8 @@ from app.models.business import (
     OpeningReport,
     TopicSelection,
 )
-from app.models.defense import ArchivePackage
+from app.models.defense import ArchivePackage, ExcellenceNomination
+from app.modules.excellence.review import pending_review
 from app.shared.defense_queue import scheduling_queue, score_queue
 from app.shared.query import paginate
 
@@ -26,6 +27,7 @@ TASKS = {
     "schedule": ("排期核对", "DEFENSE_ELIGIBILITY"),
     "score": ("成绩核对", "DEFENSE_ASSIGNMENT"),
     "archive": ("归档审核", "ARCHIVE_PACKAGE"),
+    "excellence": ("推优核对", "EXCELLENCE"),
 }
 
 
@@ -48,6 +50,8 @@ def admin_tasks():
                               ("final", FinalDefense), ("material", GraduationMaterial))),
         project("topic", GraduationTopic, GraduationTopic.created_at, GraduationTopic.status == "DRAFT",
                 GraduationTopic.deleted_at.is_(None)),
+        project("excellence", ExcellenceNomination, func.coalesce(
+            ExcellenceNomination.updated_at, ExcellenceNomination.created_at), pending_review()),
         project("archive", ArchivePackage, func.coalesce(ArchivePackage.updated_at, ArchivePackage.created_at),
                 ArchivePackage.status == "PENDING"),
         select(literal("score"), grades.c.record_id, GraduationCycle.student_id, grades.c.since, cast(null(), String))

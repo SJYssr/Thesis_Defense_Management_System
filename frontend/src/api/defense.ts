@@ -174,23 +174,40 @@ export const statsApi = {
 }
 
 // ---------- 优秀毕业论文推优评选与展馆(G5) ----------
+export type ExcellenceCandidate = {
+  cycle_id: number
+  student_name: string
+  student_no: string
+  topic_title: string
+  final_score: number
+  plagiarism_rate: number | null
+  award_level: string | null
+  nomination_status: 'NOMINATED' | 'APPROVED' | 'REJECTED' | null
+  nomination_status_cn: string
+  previous_reason: string | null
+  review_comment: string | null
+  blocker: string
+  version_key: string
+}
+
 export const excellenceApi = {
-  eligible: (academicYear?: string) =>
-    request.get('/excellence/eligible', { params: academicYear ? { academic_year: academicYear } : {} }),
-  nominate: (data: { cycle_id: number; award_level: string; nomination_reason: string }) =>
+  eligible: (academic_year?: string, page = 1, cycle_id?: number, signal?: AbortSignal) =>
+    request.get('/excellence/eligible', { params: { academic_year, page, cycle_id }, signal }),
+  nominate: (data: { cycle_id: number; award_level: string; nomination_reason: string; expected_version: string }) =>
     request.post('/excellence/nominate', data),
-  adminList: (params?: { academic_year?: string; status?: string; award_level?: string }) =>
-    request.get('/admin/excellence', { params }),
-  adminApprove: (id: number, data?: { award_level?: string; comment?: string }) =>
-    request.post(`/admin/excellence/${id}/approve`, data || {}),
-  adminReject: (id: number, comment: string) =>
-    request.post(`/admin/excellence/${id}/reject`, { comment }),
+  adminList: (params: {
+    academic_year?: string; status?: string; award_level?: string; record_id?: number; page: number
+  }) => request.get('/admin/excellence', { params }),
+  adminApprove: (id: number, data: { award_level: string; comment: string; expected_version: string }) =>
+    request.post(`/admin/excellence/${id}/approve`, data),
+  adminReject: (id: number, comment: string, action: 'reject' | 'revoke', expected_version: string) =>
+    request.post(`/admin/excellence/${id}/reject`, { comment, action, expected_version }),
   exportXlsx: (academicYear?: string) =>
     request.get('/admin/excellence/export-xlsx', {
       params: academicYear ? { academic_year: academicYear } : {},
       responseType: 'blob',
     }),
-  showcase: (params?: { academic_year?: string; award_level?: string; keyword?: string; page?: number; page_size?: number }) =>
+  showcase: (params?: { record_id?: number; academic_year?: string; award_level?: string; keyword?: string; page?: number; page_size?: number }) =>
     request.get('/excellence/showcase', { params }),
   downloadShowcaseFile: (id: number) =>
     request.get(`/excellence/showcase/${id}/file`, { responseType: 'blob' }),

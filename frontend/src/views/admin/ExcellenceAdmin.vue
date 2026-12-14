@@ -1,96 +1,120 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { excellenceApi } from '@/api/defense'
+import { excellenceApi, type ExcellenceCandidate } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
-import { aiEnabled } from '@/stores/app'
-import { streamWorkflowAssist } from '@/utils/aiWorkflow'
+import ExcellenceNominationDialog from '@/components/ExcellenceNominationDialog.vue'
+import { useReviewTarget } from '@/utils/useReviewTarget'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { downloadBlob } from '@/utils/download'
-
-const draftingReason = ref(false)
-async function draftNominationReason() {
-  if (!nomForm.cycle_id || draftingReason.value) return
-  draftingReason.value = true
-  try {
-    const res = await streamWorkflowAssist('excellence_reason', { cycle_id: nomForm.cycle_id }, {
-      onError: (m) => ElMessage.warning(m),
-    })
-    if (res?.nomination_reason) {
-      nomForm.nomination_reason = res.nomination_reason
-      ElMessage.success('已生成规范推荐理由')
-    }
-  } catch (e: any) {
-    ElMessage.warning(e?.message || 'AI 起草推荐理由暂不可用')
-  } finally {
-    draftingReason.value = false
-  }
-}
 
 const activeTab = ref('nominations')
 const years = ref<string[]>([])
 const activeYear = ref('')
 const statusFilter = ref('')
 const levelFilter = ref('')
-
+const recordId = ref<number>()
 const loading = ref(false)
 const rows = ref<any[]>([])
+const total = ref(0)
+const page = ref(1)
 const eligibleLoading = ref(false)
-const eligibleRows = ref<any[]>([])
-const thresholds = ref({ min_score: 90, max_plagiarism: 15 })
+const eligibleRows = ref<ExcellenceCandidate[]>([])
+const eligiblePage = ref(1)
+const eligibleTotal = ref(0)
+const thresholds = ref<{ min_score: number; max_plagiarism: number }>()
 const exporting = ref(false)
-
+const reviewing = ref(false)
 const nomDialog = ref(false)
-const nomSubmitting = ref(false)
-const nomForm = reactive({ cycle_id: 0, student_name: '', topic_title: '', award_level: 'COLLEGE', nomination_reason: '' })
+const candidate = ref<ExcellenceCandidate>()
+let listRequest = 0
+let candidateRequest = 0
 
 const STATUS_TAG: Record<string, string> = { NOMINATED: 'warning', APPROVED: 'success', REJECTED: 'danger' }
 
 async function loadNominations() {
+  const request = ++listRequest
   loading.value = true
   try {
-    const res = await excellenceApi.adminList({
-      academic_year: activeYear.value || undefined,
+    const { data } = await excellenceApi.adminList({
+      record_id: recordId.value,
+      academic_year: recordId.value ? undefined : activeYear.value || undefined,
       status: statusFilter.value || undefined,
       award_level: levelFilter.value || undefined,
+      page: page.value,
     })
-    rows.value = res.data || []
-  } catch { /* 已提示 */ }
-  finally { loading.value = false }
+    if (request !== listRequest) return
+    rows.value = data.items
+    total.value = data.total
+    if (page.value > 1 && !data.items.length) {
+      page.value = 1
+      await loadNominations()
+    }
+  } catch {
+    if (request === listRequest) { rows.value = []; total.value = 0 }
+  } finally { if (request === listRequest) loading.value = false }
 }
 
 async function loadEligible() {
+  const request = ++candidateRequest
   eligibleLoading.value = true
   try {
-    const res = await excellenceApi.eligible(activeYear.value || undefined)
-    eligibleRows.value = res.data?.items || []
-    if (res.data?.thresholds) thresholds.value = res.data.thresholds
-  } catch { /* 已提示 */ }
-  finally { eligibleLoading.value = false }
+    const { data } = await excellenceApi.eligible(activeYear.value || undefined, eligiblePage.value)
+    if (request !== candidateRequest) return
+    eligibleRows.value = data.items
+    eligibleTotal.value = data.total
+    thresholds.value = data.thresholds
+  } catch {
+    if (request === candidateRequest) { eligibleRows.value = []; eligibleTotal.value = 0 }
+  } finally { if (request === candidateRequest) eligibleLoading.value = false }
 }
 
 async function reloadAll() {
   await Promise.all([loadNominations(), loadEligible()])
 }
 
-async function approve(row: any, awardLevel?: string) {
-  const targetLevel = awardLevel || row.award_level || 'COLLEGE'
-  const label = targetLevel === 'UNIVERSITY' ? '校级优秀' : '院级优秀'
-  const { value } = await ElMessageBox.prompt(`确认评定为「${label}毕业论文」？可填写教务终审评语（选填）`, `终审通过 - ${row.student_name}`, {
-    confirmButtonText: `批准为${label}`, cancelButtonText: '取消', inputValue: `同意评定为${label}毕业论文`,
-  })
-  await excellenceApi.adminApprove(row.id, { award_level: targetLevel, comment: value || '' })
-  ElMessage.success(`已批准为${label}毕业论文，已自动收录全校展馆`)
-  await reloadAll()
+function filterReviews() {
+  recordId.value = undefined
+  page.value = 1
+  void loadNominations()
 }
 
-async function rejectOrRevoke(row: any) {
-  const isRevoke = row.status === 'APPROVED'
-  const { value } = await ElMessageBox.prompt(`请填写${isRevoke ? '撤销' : '驳回'}原因（必填）`, isRevoke ? '撤销优秀评选' : '驳回推优提名', {
-    inputPattern: /\S+/, inputErrorMessage: '原因必填', confirmButtonText: '确认', cancelButtonText: '取消',
-  })
-  await excellenceApi.adminReject(row.id, value)
-  ElMessage.success(isRevoke ? '已撤销优秀评选' : '已驳回推优提名')
-  await reloadAll()
+function changeYear() {
+  eligiblePage.value = 1
+  filterReviews()
+  void loadEligible()
+}
+
+async function decide(row: any, awardLevel?: 'COLLEGE' | 'UNIVERSITY') {
+  if (reviewing.value) return
+  reviewing.value = true
+  const revoke = row.status === 'APPROVED'
+  const label = awardLevel === 'UNIVERSITY' ? '校级优秀' : '院级优秀'
+  const action = revoke ? '撤销评定' : '驳回提名'
+  try {
+    const { value } = await ElMessageBox.prompt(
+      awardLevel ? '确认评定为「' + label + '毕业论文」？可填写终审评语。' : '请填写' + action + '的原因，导师会收到该意见。',
+      (awardLevel ? '终审通过' : action) + ' · ' + row.student_name,
+      {
+        confirmButtonText: awardLevel ? '批准为' + label : '确认' + action,
+        cancelButtonText: '取消', inputType: 'textarea',
+        inputValidator: (value: string) => {
+          if (!awardLevel && !value?.trim()) return '原因必填'
+          return (value || '').length <= 500 || '请控制在 500 字内'
+        },
+      },
+    )
+    if (awardLevel) {
+      await excellenceApi.adminApprove(row.id, { award_level: awardLevel, comment: value || '', expected_version: row.version_key })
+      ElMessage.success('已批准为' + label + '毕业论文，展馆按作者授权展示')
+    } else {
+      await excellenceApi.adminReject(row.id, value, revoke ? 'revoke' : 'reject', row.version_key)
+      ElMessage.success('已' + action + '并通知导师')
+    }
+    await reloadAll()
+  } catch (error: any) {
+    if (error?.response?.status === 409) await reloadAll()
+  } finally { reviewing.value = false }
 }
 
 async function exportXlsx() {
@@ -102,39 +126,31 @@ async function exportXlsx() {
   finally { exporting.value = false }
 }
 
-function openNominate(row: any) {
-  nomForm.cycle_id = row.cycle_id
-  nomForm.student_name = row.student_name
-  nomForm.topic_title = row.topic_title
-  nomForm.award_level = 'COLLEGE'
-  nomForm.nomination_reason = ''
+function openNominate(row: ExcellenceCandidate) {
+  candidate.value = row
   nomDialog.value = true
 }
 
-async function submitNomination() {
-  if (nomForm.nomination_reason.trim().length < 5) {
-    ElMessage.warning('请填写不少于 5 个字的推荐理由')
-    return
-  }
-  nomSubmitting.value = true
-  try {
-    await excellenceApi.nominate({
-      cycle_id: nomForm.cycle_id,
-      award_level: nomForm.award_level,
-      nomination_reason: nomForm.nomination_reason.trim(),
-    })
-    ElMessage.success('已提交提名')
-    nomDialog.value = false
-    await reloadAll()
-  } catch { /* 已提示 */ }
-  finally { nomSubmitting.value = false }
-}
+const busy = () => nomDialog.value || reviewing.value
+useReviewTarget(busy, row => {
+  activeTab.value = 'nominations'
+  recordId.value = row.id
+  statusFilter.value = ''
+  levelFilter.value = ''
+  page.value = 1
+  void loadNominations()
+})
+useWorkflowRefresh(reloadAll, busy)
 
 onMounted(async () => {
-  const { data } = await academicYearApi.list()
-  years.value = data.years || []
-  activeYear.value = data.active_year || ''
-  await reloadAll()
+  try {
+    const { data } = await academicYearApi.list()
+    years.value = data.years || []
+    activeYear.value = data.active_year || ''
+  } finally {
+    if (!recordId.value) void loadNominations()
+    void loadEligible()
+  }
 })
 </script>
 
@@ -143,11 +159,11 @@ onMounted(async () => {
     <div class="table-card">
       <div class="tab-bar">
         <div class="tabs">
-          <div class="tab" :class="{ active: activeTab === 'nominations' }" @click="activeTab = 'nominations'">推优评审名单（{{ rows.length }}）</div>
-          <div class="tab" :class="{ active: activeTab === 'eligible' }" @click="activeTab = 'eligible'">达标候选学生（{{ eligibleRows.length }}）</div>
+          <div class="tab" :class="{ active: activeTab === 'nominations' }" @click="activeTab = 'nominations'">推优评审名单（{{ total }}）</div>
+          <div class="tab" :class="{ active: activeTab === 'eligible' }" @click="activeTab = 'eligible'">推优候选学生（{{ eligibleTotal }}）</div>
         </div>
         <div class="tab-actions">
-          <el-select v-model="activeYear" style="width: 140px" @change="reloadAll">
+          <el-select v-model="activeYear" style="width: 140px" @change="changeYear">
             <el-option v-for="y in years" :key="y" :label="y" :value="y" />
           </el-select>
           <el-button :loading="exporting" @click="exportXlsx">导出获奖汇总表（Excel）</el-button>
@@ -155,19 +171,20 @@ onMounted(async () => {
       </div>
 
       <template v-if="activeTab === 'nominations'">
+        <el-alert v-if="recordId" type="info" show-icon title="正在核对此条提名，关闭提示可返回学年名单。" @close="filterReviews" />
         <div class="filter-bar">
-          <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 130px" @change="loadNominations">
+          <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 130px" @change="filterReviews">
             <el-option label="待教务终审" value="NOMINATED" />
             <el-option label="已评为优秀" value="APPROVED" />
-            <el-option label="未通过" value="REJECTED" />
+            <el-option label="已退回" value="REJECTED" />
           </el-select>
-          <el-select v-model="levelFilter" placeholder="全部级别" clearable style="width: 130px" @change="loadNominations">
+          <el-select v-model="levelFilter" placeholder="全部级别" clearable style="width: 130px" @change="filterReviews">
             <el-option label="院级优秀" value="COLLEGE" />
             <el-option label="校级优秀" value="UNIVERSITY" />
           </el-select>
         </div>
         <div v-loading="loading">
-          <el-empty v-if="!rows.length" description="当前学年暂无优秀论文推优记录" />
+          <el-empty v-if="!rows.length" :description="recordId ? '未找到这条提名' : '暂无符合筛选条件的推优记录'" />
           <el-table v-else :data="rows" class="mat-table">
             <el-table-column label="学生" width="125">
               <template #default="{ row }">
@@ -186,7 +203,13 @@ onMounted(async () => {
                 <el-tag size="small" :type="row.award_level === 'UNIVERSITY' ? 'danger' : 'warning'" effect="plain">{{ row.award_level_cn }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="nomination_reason" label="推荐理由" min-width="180" show-overflow-tooltip />
+            <el-table-column label="推荐理由与审核意见" min-width="200">
+              <template #default="{ row }">
+                <div class="review-copy">{{ row.nomination_reason }}</div>
+                <div v-if="row.review_comment" class="muted review-copy">教务意见　{{ row.review_comment }}</div>
+                <div v-if="row.blocker && row.status !== 'REJECTED'" class="warning">{{ row.blocker }}</div>
+              </template>
+            </el-table-column>
             <el-table-column label="状态" width="105" align="center">
               <template #default="{ row }">
                 <el-tag size="small" :type="(STATUS_TAG[row.status] as any) || 'info'">{{ row.status_cn }}</el-tag>
@@ -194,20 +217,23 @@ onMounted(async () => {
             </el-table-column>
             <el-table-column label="操作" width="210">
               <template #default="{ row }">
-                <template v-if="row.status !== 'APPROVED'">
-                  <el-button size="small" type="success" text @click="approve(row, 'COLLEGE')">评为院优</el-button>
-                  <el-button size="small" type="primary" text @click="approve(row, 'UNIVERSITY')">评为校优</el-button>
-                  <el-button v-if="row.status === 'NOMINATED'" size="small" type="danger" text @click="rejectOrRevoke(row)">驳回</el-button>
+                <template v-if="row.status === 'NOMINATED'">
+                  <el-button size="small" type="success" text :disabled="reviewing || !!row.blocker" @click="decide(row, 'COLLEGE')">评为院优</el-button>
+                  <el-button size="small" type="primary" text :disabled="reviewing || !!row.blocker" @click="decide(row, 'UNIVERSITY')">评为校优</el-button>
+                  <el-button size="small" type="danger" text :disabled="reviewing" @click="decide(row)">驳回</el-button>
                 </template>
-                <el-button v-else size="small" type="warning" text @click="rejectOrRevoke(row)">撤销评定</el-button>
+                <el-button v-else-if="row.status === 'APPROVED'" size="small" type="warning" text :disabled="reviewing" @click="decide(row)">撤销评定</el-button>
+                <span v-else class="muted">已退回，可修改后重报</span>
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination v-if="total > 20" v-model:current-page="page" :page-size="20" :total="total"
+                         layout="prev, pager, next, total" @current-change="loadNominations" />
         </div>
       </template>
 
       <template v-else>
-        <el-alert
+        <el-alert v-if="thresholds"
           type="info"
           :closable="false"
           show-icon
@@ -240,49 +266,35 @@ onMounted(async () => {
                 <span v-else class="muted">未提名</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="100">
+            <el-table-column label="操作" width="140">
               <template #default="{ row }">
+                <span v-if="row.blocker" class="warning">{{ row.blocker }}</span>
                 <el-button
-                  v-if="!row.nomination_status || row.nomination_status === 'REJECTED'"
+                  v-else-if="!row.nomination_status || row.nomination_status === 'REJECTED'"
                   size="small"
                   type="primary"
                   text
                   :disabled="!row.plagiarism_ok"
                   @click="openNominate(row)"
-                >直接提名</el-button>
+                >{{ row.previous_reason ? '修改后重报' : '直接提名' }}</el-button>
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination v-if="eligibleTotal > 20" v-model:current-page="eligiblePage" :page-size="20" :total="eligibleTotal"
+                         layout="prev, pager, next, total" @current-change="loadEligible" />
         </div>
       </template>
     </div>
 
-    <el-dialog v-model="nomDialog" title="教务直接提名优秀毕业论文" width="500px">
-      <el-form label-width="85px">
-        <el-form-item label="学生">{{ nomForm.student_name }}</el-form-item>
-        <el-form-item label="课题">{{ nomForm.topic_title }}</el-form-item>
-        <el-form-item label="推荐级别">
-          <el-radio-group v-model="nomForm.award_level">
-            <el-radio value="COLLEGE">院级优秀</el-radio>
-            <el-radio value="UNIVERSITY">校级优秀</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="推荐理由">
-          <div v-if="aiEnabled" style="width:100%;display:flex;justify-content:flex-end;margin-bottom:4px">
-            <el-button link type="primary" size="small" :loading="draftingReason" @click="draftNominationReason">AI 起草规范推荐理由</el-button>
-          </div>
-          <el-input v-model="nomForm.nomination_reason" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="填写推优说明与亮点摘要" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="nomDialog = false">取消</el-button>
-        <el-button type="primary" :loading="nomSubmitting" @click="submitNomination">提交提名</el-button>
-      </template>
-    </el-dialog>
+    <ExcellenceNominationDialog v-if="nomDialog && candidate" v-model="nomDialog" :student="candidate"
+                                @saved="reloadAll" @stale="reloadAll" />
   </div>
 </template>
 
 <style scoped>
-.filter-bar { display: flex; gap: 10px; margin-bottom: 14px; }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+.review-copy { white-space: pre-wrap; overflow-wrap: anywhere; }
+.warning { color: #a84908; font-size: 13px; }
+.el-pagination { margin-top: 16px; flex-wrap: wrap; }
 .muted { color: #909399; font-size: 12px; }
 </style>

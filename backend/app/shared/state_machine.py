@@ -237,7 +237,7 @@ _RULES = _RULES + (  # noqa: RUF005 - 转移表分段追加, 保留元组拼接�
     Rule(DEFENSE_DEFERRAL, "cancel", frozenset({"PENDING_TEACHER", "PENDING_ADMIN"}), "CANCELLED", _STUDENT),
     # --- 优秀毕业论文(设计)推优评选(G5) ---
     Rule(EXCELLENCE, "resubmit", frozenset({"REJECTED"}), "NOMINATED", _REVIEWER),
-    Rule(EXCELLENCE, "approve", frozenset({"NOMINATED", "REJECTED"}), "APPROVED", _ADMIN),
+    Rule(EXCELLENCE, "approve", frozenset({"NOMINATED"}), "APPROVED", _ADMIN),
     Rule(EXCELLENCE, "reject", frozenset({"NOMINATED"}), "REJECTED", _ADMIN, require_comment=True),
     Rule(EXCELLENCE, "revoke", frozenset({"APPROVED"}), "REJECTED", _ADMIN, require_comment=True),
 )
@@ -396,6 +396,7 @@ def _apply_status(db: Session, obj: Any, rule: Rule, current: str | None) -> Non
 
 _RECORD_ACTIONS = {
     "submit": "SUBMIT",
+    "resubmit": "RESUBMIT",
     "approve": "APPROVE",
     "reject": "REJECT",
     "request_revision": "RETURN",

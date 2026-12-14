@@ -11,8 +11,8 @@ const route = reactive({ path: '/teacher/guidance', fullPath: '/teacher/guidance
 const router = { replace(to) { route.query = to.query; route.fullPath = route.path } }
 const notices = []
 let owner = 1
-const { reviewRecordId, useReviewTarget } = runInNewContext(
-  stripTypeScriptTypes(body) + '\n;({reviewRecordId,useReviewTarget})', {
+const { reviewRecordId, useReviewTarget, isWorkflowNoticePath } = runInNewContext(
+  stripTypeScriptTypes(body) + '\n;({reviewRecordId,useReviewTarget,isWorkflowNoticePath})', {
     useRoute: () => route, useRouter: () => router, onScopeDispose, watch, AbortController,
     currentSessionGeneration: () => owner, ElMessage: { info: message => notices.push(message) },
   },
@@ -20,6 +20,17 @@ const { reviewRecordId, useReviewTarget } = runInNewContext(
 for (const invalid of [null, undefined, [], ['1'], '1.5', '0', '-2', ' 9', '1e4', '12/34', '9007199254740992'])
   assert.equal(reviewRecordId(invalid), null)
 assert.equal(reviewRecordId('723'), 723)
+assert.ok(isWorkflowNoticePath('ADMIN', '/admin/excellence?review=2'))
+assert.ok(isWorkflowNoticePath('ADMIN', '/admin/defense-schedule?candidate=3'))
+assert.ok(isWorkflowNoticePath('TEACHER', '/excellence-showcase?candidate=5'))
+assert.ok(isWorkflowNoticePath('TEACHER', '/teacher/review-workbench?review=8'))
+assert.ok(isWorkflowNoticePath('STUDENT', '/excellence-showcase?review=7'))
+assert.ok(isWorkflowNoticePath('STUDENT', '/student/my-archive'))
+for (const path of ['/teacher/selections', '/admin/excellence', '/excellence-showcase?candidate=7',
+                    '/excellence-showcase?review=0', '/excellence-showcase?review=7&next=x', '//example.org',
+                    '/student/../admin/settings', '/student/selection?review=9007199254740992']) {
+  assert.equal(isWorkflowNoticePath('STUDENT', path), false)
+}
 const scope = effectScope()
 const opens = []
 const requests = []
