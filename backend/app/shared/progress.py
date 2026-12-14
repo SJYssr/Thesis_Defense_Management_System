@@ -3,7 +3,7 @@
 进度百分比与"是否完成"只有一个真源: `ProgressService.compute()`(docs/refactor-plan.md §7).
 AI 只负责解释风险, 不负责编造进度。
 
-完成判定(D3): 材料 APPROVED 且正式结论 PUBLISHED+decision=PASS 且归档 APPROVED;
+完成判定(D3)要求材料 APPROVED、正式结论 PUBLISHED 且 decision=PASS、归档 ARCHIVED。
 材料齐全但答辩未过时 percent 封顶 90 且 blockers 含"答辩未通过"。
 """
 from dataclasses import dataclass, field
