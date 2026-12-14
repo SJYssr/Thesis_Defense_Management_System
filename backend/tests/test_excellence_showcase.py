@@ -254,6 +254,70 @@ class ExcellenceShowcaseTests(unittest.TestCase):
         self.assertEqual(self._page("RAG")["total"], 0)
         self.assertFalse(self._page("多智能体")["items"][0]["full_text_allowed"])
 
+    def test_targeted_candidate_and_review_survive_rejection_resubmission_and_stale_tabs(self):
+        self.current_user = self.t1
+        choices = "/api/v1/excellence/eligible"
+        target = {"cycle_id": self.c1_id, "page": 1, "page_size": 1}
+        limited = self.client.get(choices, params={**target, "cycle_id": self.c2_id}).json()["data"]
+        self.assertEqual(limited["total"], 1)
+        self.assertIn("超过", limited["items"][0]["blocker"])
+        first = self.client.get(choices, params=target).json()["data"]["items"][0]
+        req = {"cycle_id": self.c1_id, "expected_version": first["version_key"], "nomination_reason": "量化验证学生申请流程"}
+        create = "/api/v1/excellence/nominate"
+        submitted = self.client.post(create, json=req).json()["data"]
+        self.assertEqual(self.client.post(create, json=req).status_code, 409)
+        self.current_user = self.admin
+        root = "/api/v1/admin/excellence"
+        review = f"{root}/{submitted['id']}"
+        filtered = self.client.get(root, params={"page": 1, "record_id": submitted["id"]}).json()["data"]
+        self.assertEqual(filtered["total"], 1)
+        previous = {"expected_version": filtered["items"][0]["version_key"]}
+        feedback = {"comment": "需补充实测结果"}
+        self.assertEqual(self.client.post(review + "/reject", json={**previous, **feedback}).status_code, 200)
+        self.assertEqual(self.client.post(review + "/approve", json={}).status_code, 409)
+        self.current_user = self.t1
+        now = self.client.get(choices, params=target).json()["data"]["items"][0]
+        self.assertEqual(now["previous_reason"], req["nomination_reason"])
+        self.assertEqual(now["review_comment"], feedback["comment"])
+        revised = {**req, "nomination_reason": "补充实测前后用时变化", "expected_version": now["version_key"]}
+        second = self.client.post(create, json=revised).json()["data"]
+        self.assertEqual(second["id"], submitted["id"])
+        self.assertIsNone(second["reviewed_at"])
+        self.assertIsNone(second["review_comment"])
+        self.current_user = self.admin
+        self.assertEqual(self.client.post(review + "/approve", json=previous).status_code, 409)
+        publish = {"expected_version": second["version_key"]}
+        approved = self.client.post(review + "/approve", json=publish).json()["data"]
+        self.assertEqual(approved["status"], "APPROVED")
+        # 旧客户端未带版本的驳回也不能误撤销奖项。
+        self.assertEqual(self.client.post(review + "/reject", json=feedback).status_code, 409)
+        self.assertEqual(self._page("多智能体")["total"], 1)
+        revoke = {**feedback, "action": "revoke", "expected_version": approved["version_key"]}
+        self.assertEqual(self.client.post(review + "/reject", json=revoke).status_code, 200)
+        self.assertEqual(self._page("多智能体")["total"], 0)
+
+    def test_review_rechecks_rules_and_original_score_even_without_version(self):
+        from app.models.system import SystemConfig
+
+        self.current_user = self.t1
+        req = {"cycle_id": self.c1_id, "nomination_reason": "以测试记录作为依据"}
+        nom = self.client.post("/api/v1/excellence/nominate", json=req).json()["data"]
+        self.current_user = self.admin
+        approve = f"/api/v1/admin/excellence/{nom['id']}/approve"
+        with self.SessionLocal() as db:
+            db.add(SystemConfig(key="excellence_min_score", value="96"))
+            db.commit()
+        self.assertEqual(self.client.post(approve, json={}).status_code, 409)
+        with self.SessionLocal() as db:
+            db.scalar(select(SystemConfig).where(SystemConfig.key == "excellence_min_score")).value = "91"
+            db.commit()
+        self.assertEqual(self.client.post(approve, json={"expected_version": nom["version_key"]}).status_code, 409)
+        with self.SessionLocal() as db:
+            db.scalar(select(DefenseResult).where(DefenseResult.cycle_id == self.c1_id)).score = 93
+            db.commit()
+        self.assertEqual(self.client.post(approve, json={}).status_code, 409)
+        self.assertEqual(self._page("多智能体")["total"], 0)
+
     def _page(self, keyword):
         r = self.client.get("/api/v1/excellence/showcase", params={"keyword": keyword, "page": 1, "page_size": 1})
         self.assertEqual(r.status_code, 200)
@@ -310,6 +374,11 @@ class ExcellenceShowcaseTests(unittest.TestCase):
         self.current_user = self.t1
         rows = self.client.get("/api/v1/excellence/eligible").json()["data"]["items"]
         self.assertNotIn(self.c1_id, [r["cycle_id"] for r in rows])
+        from app.shared.admin_queue import task_page
+        with self.SessionLocal() as db:
+            _, queued, total = task_page(db, "excellence", 1, 10)
+            self.assertEqual(total, 1)
+            self.assertEqual(queued[0].record_id, nom_id)
 
 
 if __name__ == "__main__":

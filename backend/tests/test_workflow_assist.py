@@ -366,6 +366,38 @@ class WorkflowAssistTests(unittest.TestCase):
             self.assertNotIn("result", events)
             self.assertNotIn("meta", events)
 
+    def test_nomination_suggestion_uses_returned_comment_and_expires_when_resubmitted(self):
+        from app.modules.excellence.review import record_for, thresholds, version
+        from app.shared import state_machine as sm
+
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as factory:
+            svc = WorkflowAssistService(db)
+            payload = {"cycle_id": self.cycle_id}
+            args = dict(scene="excellence_reason", user=self.t1, payload=payload)
+            with self.assertRaises(ConflictException):
+                svc.preflight(**args)
+            nom = db.get(ExcellenceNomination, self.nom_id)
+            sm.transition(db, sm.EXCELLENCE, nom, "revoke", self.admin, comment="补实测依据")
+            nom.review_comment = "补实测依据"
+            db.commit()
+            payload["expected_version"] = version(record_for(db, self.cycle_id), thresholds(db))
+            prepared = svc.preflight(**args)
+            prompt = json.loads(prepared[1])
+            self.assertEqual(prompt["review_comment"], "补实测依据")
+            self.assertEqual(prompt["previous_reason"], nom.nomination_reason)
+            llm = factory.return_value
+            llm.name = "test-structured"
+            llm.stream.return_value = ["{}"]
+            broken = {e["event"] for e in svc.stream(**args)}
+            self.assertIn("error", broken)
+            self.assertNotIn("result", broken)
+            sm.transition(db, sm.EXCELLENCE, nom, "resubmit", self.t1)
+            db.commit()
+            factory.return_value = MockLLM()
+            events = {e["event"]: e["data"] for e in svc.stream(**args, prepared=prepared)}
+            self.assertEqual(events["error"]["code"], "STALE_CONTEXT")
+            self.assertNotIn("result", events)
+
     def test_broken_model_output_does_not_supply_demo_feedback_and_stream_can_close(self):
         with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as factory:
             llm = factory.return_value
@@ -376,7 +408,6 @@ class WorkflowAssistTests(unittest.TestCase):
                 ("guidance_feedback", {"record_id": self.gr_id}, self.t1),
                 ("guidance_polish", {"student_summary": "本周设计数据表"}, self.s1),
                 ("opening_assist", {"title": "毕业设计选题"}, self.s1),
-                ("excellence_reason", {"cycle_id": self.cycle_id}, self.t1),
                 ("showcase_digest", {"nomination_id": self.nom_id}, self.s1),
                 ("stage_review_assist", {"stage": "opening", "report_id": self.op_id}, self.t1),
                 ("task_book_draft", {"cycle_id": self.cycle_id}, self.t1),

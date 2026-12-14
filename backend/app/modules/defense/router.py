@@ -91,6 +91,7 @@ from app.modules.defense.service import (
 from app.modules.defense.service import (
     withdraw_result as withdraw_result_flow,
 )
+from app.modules.excellence.review import notify_candidate
 from app.shared import state_machine as sm
 from app.shared.cycle import active_cycle_ids, attendance_phase
 from app.shared.defense_queue import scheduling_queue
@@ -1250,6 +1251,7 @@ def _finish_publication(db: Session, result_id: int, user: CurrentUser, reviewed
     notify_workflow(db, student_id=cycle.student_id, category="REVIEW_RESULT", title=f"{label}结论已发布",
                     content=f"您的{label}结论已发布，请在我的答辩查看正式结果和后续安排。",
                     business_type="DEFENSE_RESULT", business_id=r.id)
+    notify_candidate(db, r)
     db.commit()
     return ResponseUtil.success({"id": r.id, "score": r.score, "decision": r.decision, "status": r.status},
                                 message="正式结论已发布")

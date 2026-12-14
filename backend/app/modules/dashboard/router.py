@@ -447,6 +447,7 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
             "archive": f"{who}的毕业成果归档待确认",
             "schedule": f"{who}的毕业材料已通过，待核对答辩资格",
             "score": f"{who}的答辩评分已齐，待核对",
+            "excellence": f"{who}的推优资格与评选结果待核对",
         }.get(row.kind, f"{who}的{label}待处理")
         todos.append({"text": text, "cat": label, "date": row.since.date().isoformat() if row.since else "",
                       "kind": row.kind, "path": workflow_path(user.role, business, row.record_id)})
@@ -455,9 +456,9 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
         "TOPIC_SELECTION": "选题申请", "OPENING_REPORT": "开题报告",
         "MIDTERM_REPORT": "中期材料", "FINAL_DEFENSE": "终期材料",
         "GRADUATION_MATERIAL": "毕业材料", "TASK_BOOK": "任务书",
-        "GUIDANCE": "过程指导周报", "ARCHIVE": "成果归档",
+        "GUIDANCE": "过程指导周报", "ARCHIVE": "成果归档", "EXCELLENCE": "优秀论文提名",
     }
-    status_cn = {"PENDING": "待审核", "SUBMITTED": "待审核", "APPROVED": "已通过",
+    status_cn = {"NOMINATED": "待终审", "PENDING": "待审核", "SUBMITTED": "待审核", "APPROVED": "已通过",
                  "REJECTED": "未通过", "RESUBMIT_REQUIRED": "已退回", "CANCELLED": "已撤销",
                  "DRAFT": "已撤回", "ARCHIVED": "已归档", "REVOKED": "已退回"}
     submissions = [{

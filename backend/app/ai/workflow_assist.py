@@ -44,12 +44,13 @@ from app.models.defense import (
     DefenseExaminer,
     DefenseSession,
 )
-from app.models.enums import ResultStatus, SessionStatus
+from app.models.enums import SessionStatus
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.defense.service import is_blind_viewer
+from app.modules.excellence.review import blocker, record_for, thresholds, verify_version
 from app.modules.excellence.showcase import AWARD_LEVEL_CN, showcase_rows
 from app.modules.taskbook.version import task_book_version
-from app.shared.cycle import get_active_cycle, latest_final_result
+from app.shared.cycle import get_active_cycle
 from app.shared.terminology import (
     DEFAULT_TASK_BOOK_SCHEDULE_ITEMS,
     lint_terminology,
@@ -800,19 +801,29 @@ class WorkflowAssistService:
             raise ResourceNotFoundException("毕业流程记录不存在")
         if user.role == "TEACHER" and cycle.teacher_id != user.profile_id:
             raise PermissionDeniedException("仅可为本人指导的学生起草推荐理由")
-        topic = self.db.get(GraduationTopic, cycle.topic_id) if cycle.topic_id else None
-        fin = self.db.scalar(select(FinalDefense).where(FinalDefense.cycle_id == cycle.id))
-        res = latest_final_result(self.db, cycle.id)
-        if not res or res.status != ResultStatus.PUBLISHED.value or res.decision != "PASS" or res.score is None:
-            raise ConflictException("当前没有已发布且通过的终期结论，请重新核对推优资格")
-        title = topic.title if topic else "毕业论文（设计）"
-        score = res.score
+        row = record_for(self.db, cycle.id)
+        if not row or row.status in ("NOMINATED", "APPROVED"):
+            raise ConflictException("提名已处理，请刷新后核对")
+        limits = thresholds(self.db)
+        verify_version(row, limits, payload.get("expected_version"))
+        why = blocker(row, limits)
+        if why:
+            raise ConflictException(why)
+        fin = self.db.scalar(select(FinalDefense).where(FinalDefense.cycle_id == cycle.id,
+                                                         FinalDefense.student_id == row.student_id,
+                                                         FinalDefense.topic_id == row.topic_id))
+        title = row.topic_title or "毕业论文（设计）"
+        score = row.score
+        reuse = row.status == "REJECTED" and row.teacher_id == row.nominated_teacher and row.student_id == row.nominated_student
         system = (
             "你是高校优秀毕业论文评审推荐助手。请依据学生课题、创新点与终期答辩成绩，起草 120-220 字规范、庄重的中文推荐理由，"
+            "若有教务意见，结合原稿回应意见。仅引用已有材料，缺少证据时不要编造数据、奖项、引用或结论。"
             f"输出 JSON: {{\"nomination_reason\": \"推荐理由正文\"}}。\n{term_clause}"
         )
         user_p = json.dumps({
             "topic_title": title, "final_score": score,
+            "previous_reason": row.nomination_reason if reuse else "",
+            "review_comment": row.review_comment if reuse else "",
             "summary": (fin.summary or "")[:600] if fin else "",
             "innovation": (fin.innovation or "")[:400] if fin else "",
         }, ensure_ascii=False)

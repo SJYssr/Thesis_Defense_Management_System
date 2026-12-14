@@ -9,7 +9,7 @@ _PAGES = {
     "STUDENT": {
         **_STAGES, "TOPIC_FULL": "topics", "TOPIC_PROPOSAL": "topics", "TOPIC_SELECTION": "selection", "TOPIC_CHANGE": "selection",
         "GRADUATION_MATERIAL": "material", "MATERIAL_APPROVED": "progress", "TASK_BOOK": "task-book", "GUIDANCE_RECORD": "guidance",
-        "STAGE_TASK": "my-tasks", "DEFENSE_SESSION": "my-defense", "DEFENSE_ASSIGNMENT": "my-defense", "DEFENSE_RESULT": "my-defense",
+        "EXCELLENCE_REVOKED": "my-archive", "STAGE_TASK": "my-tasks", "DEFENSE_SESSION": "my-defense", "DEFENSE_ASSIGNMENT": "my-defense", "DEFENSE_RESULT": "my-defense",
         "DEFENSE_DEFERRAL": "my-defense", "ARCHIVE_PACKAGE": "my-archive",
     },
     "TEACHER": {
@@ -27,6 +27,11 @@ _PAGES = {
 
 def workflow_path(role: str, business_type: str | None, record_id: int | None = None) -> str | None:
     """仅拼接正整数 ID。详情仍按登录人权限重新读取，不以通知或链接作为授权。"""
+    if role in ("TEACHER", "STUDENT") and (business_type == "EXCELLENCE"
+                                           or (role == "TEACHER" and business_type == "EXCELLENCE_CANDIDATE")):
+        key = "candidate" if business_type == "EXCELLENCE_CANDIDATE" else "review"
+        suffix = f"?{key}={record_id}" if type(record_id) is int and 0 < record_id < 2**53 else ""
+        return "/excellence-showcase" + suffix
     page = _PAGES.get(role, {}).get(business_type)
     if not page:
         return None
@@ -35,7 +40,7 @@ def workflow_path(role: str, business_type: str | None, record_id: int | None = 
         return f"{path}?candidate={record_id}"
     detail = (business_type in _STAGES or business_type == "DEFENSE_ASSIGNMENT"
               or (role == "TEACHER" and business_type in ("GUIDANCE_RECORD", "TASK_BOOK_CYCLE", "TOPIC_PROPOSAL"))
-              or (role == "ADMIN" and business_type in ("ARCHIVE_PACKAGE", "DEFENSE_SESSION", "TOPIC")))
+              or (role == "ADMIN" and business_type in ("ARCHIVE_PACKAGE", "DEFENSE_SESSION", "TOPIC", "EXCELLENCE")))
     if type(record_id) is int and 0 < record_id < 2**53 and (
         (role != "STUDENT" and detail) or (role == "STUDENT" and business_type == "TOPIC_PROPOSAL")
     ):

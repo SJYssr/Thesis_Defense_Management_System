@@ -1250,11 +1250,43 @@ check("复核发布使用新评分并恢复毕业", progress["formal_defense"]["
 for task in final_tasks:
     workflow_call("PUT", f"/stage-tasks/{task['id']}", admin, json=task)
 
-# 由另一位学生真实验证展馆授权变化。公开论文绝不能替换成同包源码。
-nominate_body = {"cycle_id": cycle_id, "award_level": "COLLEGE", "nomination_reason": "量化了复核前后差异，有完整证据。"}
+# 复核后成绩越过推优线，自动通知导师。退回重报与撤销评定是不同的操作。
+candidate_link = f"/excellence-showcase?candidate={cycle_id}"
+teacher_notes = workflow_call("GET", "/notifications", t1)["items"]
+check("符合推优条件后通知当前导师", any(n["path"] == candidate_link for n in teacher_notes))
+check("其他评委不能读取该候选的推荐信息",
+      client.get(BASE + "/excellence/eligible", headers=auth(t2), params={"cycle_id": cycle_id}).status_code == 404)
+candidate = workflow_call("GET", "/excellence/eligible", t1, params={"cycle_id": cycle_id})["items"][0]
+nominate_body = {"cycle_id": cycle_id, "award_level": "COLLEGE", "nomination_reason": "实际验证了学生操作流程。",
+                 "expected_version": candidate["version_key"]}
 award = workflow_call("POST", "/excellence/nominate", t1, json=nominate_body)
 award_path = f"/admin/excellence/{award['id']}"
-workflow_call("POST", award_path + "/approve", admin, json={"award_level": "UNIVERSITY", "comment": "教务内部核实通过"})
+award_link = f"/admin/excellence?review={award['id']}"
+award_tasks = workflow_call("GET", "/dashboard/admin-activity", admin, params={"kind": "excellence"})
+check("教务推优待办与通知定位同一提名", any(r["path"] == award_link for r in award_tasks["todos"])
+      and any(n["path"] == award_link for n in workflow_call("GET", "/notifications", admin)["items"]))
+award_review = workflow_call("GET", "/admin/excellence", admin, params={"record_id": award["id"], "page": 1})
+check("终审只定位本次版本", award_review["total"] == 1 and award_review["items"][0]["version_key"] == award["version_key"])
+feedback = {"comment": "请补充前后对比证据", "action": "reject", "expected_version": award["version_key"]}
+workflow_call("POST", award_path + "/reject", admin, json=feedback)
+returned_nom = workflow_call("GET", "/excellence/eligible", t1, params={"cycle_id": cycle_id})["items"][0]
+check("退回意见与原稿一并返回", returned_nom["previous_reason"] == nominate_body["nomination_reason"]
+      and returned_nom["review_comment"] == feedback["comment"]
+      and any(n["path"] == candidate_link and n["title"] == "推优提名已退回"
+              for n in workflow_call("GET", "/notifications", t1)["items"]))
+revised_nom = workflow_call("POST", "/excellence/nominate", t1, json={
+    **nominate_body, "nomination_reason": "量化了复核前后差异，有完整证据。", "expected_version": returned_nom["version_key"]})
+old_confirm = client.post(BASE + award_path + "/approve", headers=auth(admin), json={"expected_version": award["version_key"]})
+check("重报后旧终审窗口不能误批", old_confirm.status_code == 409)
+workflow_call("POST", award_path + "/approve", admin, json={"award_level": "UNIVERSITY", "comment": "教务内部核实通过",
+                                                           "expected_version": revised_nom["version_key"]})
+old_refusal = client.post(BASE + award_path + "/reject", headers=auth(admin), json={"comment": "旧页面的驳回", "action": "reject"})
+check("旧驳回操作不能悄悄变成撤奖", old_refusal.status_code == 409)
+check("完成评选时待办自动消失并通知作者", all(r["path"] != award_link for r in workflow_call(
+    "GET", "/dashboard/admin-activity", admin, params={"kind": "excellence"})["todos"])
+    and any(n["path"] == f"/excellence-showcase?review={award['id']}" for n in workflow_call("GET", "/notifications", s7)["items"]))
+
+# 由另一位学生真实验证展馆授权变化。公开论文绝不能替换成同包源码。
 showcase_file = f"{BASE}/excellence/showcase/{award['id']}/file"
 consent_path = f"/archive-packages/{package}/consent"
 
