@@ -7,7 +7,7 @@ P1-A 改造点:
 - 审核读接口区分"可写视图"与"评委只读视图", 响应新增 `can_edit` / `is_examiner` 两个可选字段(§8)。
 """
 import io
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
@@ -89,6 +89,7 @@ REVIEW_DECISION = Literal["approve", "reject", "request_revision"]
 
 
 class SaveRequest(BaseModel):
+    expected_draft: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     content: dict[str, str] = Field(default_factory=dict, description="字段→内容")
 
 
@@ -107,20 +108,23 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
     @router.get("")
     def view(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
         data = engine.student_view(db, user.profile_id)
-        data["review_history"] = engine.review_history(db, user.profile_id)
+        data["review_history"] = engine.review_history(db, user.profile_id, data["id"]) if data.get("id") else []
         return ResponseUtil.success(data)
 
     @router.post("")
     def save(body: SaveRequest, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-        return ResponseUtil.success(engine.student_save(db, user.profile_id, body.content))
+        return ResponseUtil.success(engine.student_save(db, user.profile_id, body.content, expected_draft=body.expected_draft))
 
     @router.post("/submit")
-    def submit(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-        return ResponseUtil.success(engine.student_submit(db, user.profile_id, user.id))
+    def submit(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
+               expected_draft: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
+        return ResponseUtil.success(engine.student_submit(db, user.profile_id, user.id, expected_draft=expected_draft))
 
     @router.post("/withdraw")
-    def withdraw(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-        return ResponseUtil.success(engine.student_withdraw(db, user.profile_id, user.id), message="已撤回为草稿，可修改后重新提交")
+    def withdraw(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
+                 expected_draft: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
+        info = engine.student_withdraw(db, user.profile_id, user.id, expected_draft=expected_draft)
+        return ResponseUtil.success(info, message="已撤回为草稿，可修改后重新提交")
 
     @router.get("/versions")
     def versions(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):

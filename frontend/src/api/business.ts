@@ -117,9 +117,12 @@ export type StageDecision = 'approve' | 'reject' | 'request_revision'
 
 export const stageApi = {
   view: (stage: string) => request.get(STAGE_API[stage].studentBase),
-  save: (stage: string, content: Record<string, string>) => request.post(STAGE_API[stage].studentBase, { content }),
-  submit: (stage: string) => request.post(`${STAGE_API[stage].studentBase}/submit`),
-  withdraw: (stage: string) => request.post(`${STAGE_API[stage].studentBase}/withdraw`),
+  save: (stage: string, content: Record<string, string>, expected: string) =>
+    request.post(STAGE_API[stage].studentBase, { content, expected_draft: expected }),
+  submit: (stage: string, expected: string) =>
+    request.post(`${STAGE_API[stage].studentBase}/submit`, undefined, { params: { expected_draft: expected } }),
+  withdraw: (stage: string, expected: string) =>
+    request.post(`${STAGE_API[stage].studentBase}/withdraw`, undefined, { params: { expected_draft: expected } }),
   versions: (stage: string) => request.get(`${STAGE_API[stage].studentBase}/versions`),
   studentDiff: (stage: string, from_v: number, to_v: number) =>
     request.get(`${STAGE_API[stage].studentBase}/diff`, { params: { from_v, to_v } }),

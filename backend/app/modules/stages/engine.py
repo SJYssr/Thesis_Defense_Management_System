@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -160,17 +161,49 @@ class StageEngine:
             raise BusinessException("当前没有进行中的毕业设计流程实例, 请先完成选题")
         return cycle
 
-    def get_report(self, db: Session, student_id: int):
-        """按学生当前学年流程实例(cycle)取阶段材料, 支持跨学年重做."""
+    def _cycle_report(self, db: Session, student_id: int, *, lock: bool = False):
+        if lock:
+            # 首次保存尚无材料行可锁。先按学生串行化，再读取当前学年和最新材料。
+            db.scalar(select(StudentProfile.id).where(StudentProfile.id == student_id).with_for_update())
         cycle = self._active_cycle(db, student_id)
         if cycle is None:
-            return None
-        return db.execute(
-            select(self.cfg.model).where(self.cfg.model.cycle_id == cycle.id)
-        ).scalar_one_or_none()
+            return None, None
+        stmt = select(self.cfg.model).where(self.cfg.model.cycle_id == cycle.id)
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        report = db.execute(stmt).scalar_one_or_none()
+        if report is not None and report.student_id != student_id:
+            raise ConflictException("阶段材料与当前学生不一致，请联系管理员核对")
+        return cycle, report
+
+    def get_report(self, db: Session, student_id: int):
+        return self._cycle_report(db, student_id)[1]
+
+    def _draft_key(self, student_id: int, cycle, report) -> str:
+        """版本号只在提交时增长。草稿内容、归属和状态也参与校验，覆盖首次保存和撤回。"""
+        data = [
+            student_id, self.cfg.stage.value,
+            (cycle.id, cycle.teacher_id, cycle.topic_id) if cycle else None,
+            (report.id, report.status, report.current_version, report.teacher_id, report.topic_id,
+             [getattr(report, key) for key in self.cfg.fields]) if report else None,
+        ]
+        return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+    def _student_write(self, db: Session, student_id: int, expected_draft: str | None):
+        cycle, report = self._cycle_report(db, student_id, lock=True)
+        if expected_draft is not None and self._draft_key(student_id, cycle, report) != expected_draft:
+            raise ConflictException("阶段材料已发生变化，本次操作未生效。请核对最新内容。")
+        return cycle, report
+
+    def _save_result(self, db: Session, student_id: int) -> dict:
+        # 仍持锁时读取本次实际写入的内容，防止相邻窗口的草稿混入随后提交的校验值。
+        db.flush()
+        result = self.student_view(db, student_id)
+        db.commit()
+        return result
 
     def student_view(self, db: Session, student_id: int) -> dict:
-        report = self.get_report(db, student_id)
+        cycle, report = self._cycle_report(db, student_id)
         status = report.status if report is not None else "NOT_SUBMITTED"
         editable = status in EDITABLE_STATUSES
         access = GraduationWorkflowService.stage_access(db, student_id, self.cfg.stage) if editable else {}
@@ -178,9 +211,9 @@ class StageEngine:
         actions = [] if reason else sm.allowed_actions(self.entity, status)
         if access.get("submission_block"):
             actions = [action for action in actions if action != "submit"]
-        cycle = self._active_cycle(db, student_id) if report is None else None
         permissions = {
             **access,
+            "draft_key": self._draft_key(student_id, cycle, report),
             "cycle_id": report.cycle_id if report is not None else (cycle.id if cycle else None),
             "can_edit": editable and reason is None,
             "can_withdraw": status == "SUBMITTED",
@@ -209,11 +242,13 @@ class StageEngine:
         if report is not None and report.status not in EDITABLE_STATUSES:
             raise BusinessException(f"当前状态为「{STATUS_CN.get(report.status)}」, 不允许编辑")
 
-    def student_save(self, db: Session, student_id: int, payload: dict, as_draft: bool = True):
+    def student_save(self, db: Session, student_id: int, payload: dict, as_draft: bool = True,
+                     *, expected_draft: str | None = None):
         """保存草稿. 阶段前置校验在后端强制执行, 状态变更一律走 transition()."""
+        cycle, report = self._student_write(db, student_id, expected_draft)
         self.cfg.require_check(db, student_id)
-        cycle = self.require_cycle(db, student_id)
-        report = self.get_report(db, student_id)
+        if cycle is None:
+            raise ConflictException("毕业流程已切换，请核对当前学年的阶段材料")
         self._ensure_editable(report)
         clean = {k: v for k, v in payload.items() if k in self.cfg.fields and v is not None}
         actor = Actor.student(student_id)
@@ -231,8 +266,7 @@ class StageEngine:
                 setattr(report, k, v)
         if as_draft:
             sm.transition(db, self.entity, report, "save", actor)
-        db.commit()
-        return self.student_view(db, student_id)
+        return self._save_result(db, student_id)
 
     def submission_version(self, report):
         """已提交报告的版本快照。正常提交与初始化演示历史均使用该阶段的字段清单。"""
@@ -246,14 +280,15 @@ class StageEngine:
             submitted_at=report.submitted_at,
         )
 
-    def student_submit(self, db: Session, student_id: int, user_id: int):
+    def student_submit(self, db: Session, student_id: int, user_id: int, *, expected_draft: str | None = None):
         from app.shared.events import push_notification
         from app.shared.task_policy import ensure_task_submission_open
 
+        cycle, report = self._student_write(db, student_id, expected_draft)
         self.cfg.require_check(db, student_id)
         ensure_task_submission_open(db, student_id, self.cfg.stage.value)
-        self.require_cycle(db, student_id)
-        report = self.get_report(db, student_id)
+        if cycle is None:
+            raise ConflictException("毕业流程已切换，请核对当前学年的阶段材料")
         if report is None:
             raise StageValidationException(f"请先填写{self.cfg.label}内容")
         self._ensure_editable(report)
@@ -280,19 +315,17 @@ class StageEngine:
                           title=f"{self.cfg.label}待审核: {student_name}",
                           content=f"学生 {student_name} 提交了{self.cfg.label} v{report.current_version}, 请及时审核",
                           business_type=self.cfg.business_type.value, business_id=report.id)
-        db.commit()
-        return self.student_view(db, student_id)
+        return self._save_result(db, student_id)
 
-    def student_withdraw(self, db: Session, student_id: int, user_id: int):
+    def student_withdraw(self, db: Session, student_id: int, user_id: int, *, expected_draft: str | None = None):
         """学生撤回待审核的阶段材料为草稿，便于修改后重新提交."""
 
-        report = self.get_report(db, student_id)
+        _, report = self._student_write(db, student_id, expected_draft)
         if report is None:
             raise BusinessException(f"尚未提交{self.cfg.label}，无需撤回")
         sm.transition(db, self.entity, report, "withdraw", Actor.student(student_id, user_id))
         ProgressService.recompute(db, student_id, cycle_id=getattr(report, "cycle_id", None))
-        db.commit()
-        return self.student_view(db, student_id)
+        return self._save_result(db, student_id)
 
     def student_versions(self, db: Session, student_id: int) -> list[dict]:
         report = self.get_report(db, student_id)
@@ -520,6 +553,8 @@ class StageEngine:
         report = view.report
         if expected_version is not None and report.current_version != expected_version:
             raise ConflictException("学生已提交新版本，请核对修改后再审核")
+        if expected_version is not None and report.status != "SUBMITTED":
+            raise ConflictException("材料已撤回或已完成审核，请核对最新状态")
         if score is not None:
             log.debug("%s 审核忽略 score 参数(分数唯一真源 DefenseResult.score)", self.cfg.label)
 
@@ -555,17 +590,13 @@ class StageEngine:
                 return []
             target_id = report.id
         rows = db.execute(
-            select(ReviewRecord).where(
+            select(ReviewRecord, SysUser.real_name).outerjoin(SysUser, SysUser.id == ReviewRecord.reviewer_id).where(
                 ReviewRecord.business_type == self.cfg.business_type.value,
-                ReviewRecord.business_id == target_id,
+                ReviewRecord.business_id == target_id, ReviewRecord.student_id == student_id,
             ).order_by(ReviewRecord.id)
-        ).scalars().all()
+        ).all()
         items = []
-        for r in rows:
-            reviewer_name = None
-            if r.reviewer_id:
-                reviewer = db.get(SysUser, r.reviewer_id)
-                reviewer_name = reviewer.real_name if reviewer else None
+        for r, reviewer_name in rows:
             items.append({
                 "action": r.action, "comment": r.comment,
                 "before_status": r.before_status, "after_status": r.after_status,

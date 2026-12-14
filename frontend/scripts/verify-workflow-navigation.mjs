@@ -137,3 +137,18 @@ changes.value++
 await nextTick()
 assert.equal(reads.length, 5)
 console.log('审核列表通过，涵盖快速筛选、消息合并、选中保护、分页收缩与迟到响应')
+
+const compareDrafts = loadHook('stageDraft', 'compareDrafts')
+const keys = ['method', 'plan', 'title', 'background']
+const baseline = { method: '观察法', plan: '第七周', title: '原题', background: '原文' }
+const local = { ...baseline, method: '对照实验', title: '', background: '已修改' }
+const remote = { ...baseline, method: '问卷调研', plan: '第八周', background: '已修改' }
+const merged = compareDrafts(keys, baseline, local, remote, true)
+assert.deepEqual({ ...merged.values }, { method: '对照实验', plan: '第八周', title: '', background: '已修改' })
+assert.equal(merged.differences.length, 1)
+assert.deepEqual({ ...merged.differences[0] }, { key: 'method', local: '对照实验', saved: '问卷调研' })
+const detached = compareDrafts(keys, baseline, local, remote, false)
+assert.deepEqual({ ...detached.values }, remote)
+assert.equal(detached.differences.length, 2)
+assert.deepEqual({ ...detached.differences[1] }, { key: 'title', local: '', saved: '原题' })
+console.log('阶段草稿通过，涵盖独立字段、同字段冲突、清空字段、相同修改及跨学年隔离')
