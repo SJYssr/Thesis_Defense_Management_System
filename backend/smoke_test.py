@@ -97,7 +97,17 @@ if target:
           f"status={r.status_code} {r.text[:250]}")
 
 r = client.get(f"{BASE}/teacher/students/progress", headers=auth(t2))
-check("教师2进度列表只含自己学生", r.json()["code"] == 0)
+guided = r.json()["data"]["items"]
+check("教师2进度列表只含自己已选题的学生", {s["student_no"] for s in guided} == {"20230004"})
+for row in guided:
+    detail = client.get(f"{BASE}/teacher/students/{row['student_id']}/progress", headers=auth(t2)).json()["data"]
+    check("演示中期学生实际通过开题，列表与详情一致", detail["current_stage"] == "MIDTERM"
+          and detail["full_lifecycle"][1]["done"] and row["progress_percent"] == detail["progress_percent"]
+          and row["risk_level"] == detail["risk_level"])
+for path in ("opening-report", "midterm", "final-defense"):
+    versions = client.get(f"{BASE}/student/{path}/versions", headers=auth(s1)).json()["data"]
+    check(f"演示材料 {path} 版本可追溯", len(versions) == 1 and versions[0]["version_no"] == 1
+          and any(versions[0]["content"].values()))
 
 print("== 5. 审核流程推进 ==")
 # 教师1 审核 学生6 的选题(通过)
@@ -118,10 +128,18 @@ check("选题待审核期间首页不再要求选题", awaiting["next_action"]["
 r = client.post(f"{BASE}/teacher/selections/{sel6['id']}/approve", headers=auth(approver), json={"comment": "同意"})
 check("选题审核通过", r.json()["code"] == 0, r.text)
 
-# 名额限制: 该题 max_students=1, 学生5 再申请应被名额挡住
-r = client.post(f"{BASE}/student/selections", headers=auth(login("20230005", "123456")),
+# 待审申请与满额关闭是两个不同的分支，使用不同学生检查，防止任意非零错误码蒙混过关。
+s5 = login("20230005", "123456")
+work5 = client.get(f"{BASE}/dashboard/home", headers=auth(s5)).json()["data"]
+check("演示待审选题已归属当前学年", "等待审核" in work5["next_action"]["title"]
+      and any(item["student_no"] == "20230005" for item in t2_items))
+s7 = login("20230007", "123456")
+closed = client.get(f"{BASE}/teacher/topics", params={"status": "CLOSED"}, headers=auth(approver)).json()["data"]["items"]
+check("最后一个名额通过后题目已关闭", any(item["id"] == selection_topic["id"]
+      and item["approved_count"] == item["max_students"] == 1 for item in closed))
+r = client.post(f"{BASE}/student/selections", headers=auth(s7),
                 json={"topic_id": selection_topic["id"], "reason": "测试名额已满的题目。" * 3})
-check("名额已满被拒", r.json()["code"] != 0, r.text)
+check("未选题学生申请满额关闭题目被拒", r.json()["code"] == 40400 and "未发布" in r.json()["message"], r.text)
 
 r = client.get(f"{BASE}/student/progress", headers=auth(s6))
 check("学生6进度进入开题阶段", r.json()["data"]["current_stage"] == "OPENING", r.text[:300])
@@ -507,7 +525,6 @@ r = client.get(f"{BASE}/academic-schedule/years", headers=auth(t1))
 year_options = r.json()["data"]
 check("教师可获取服务端动态学年选项", r.json()["code"] == 0 and year_options["active_year"] == "2099-2100")
 check("学年选项保留历史业务学年", origin["academic_year"] in year_options["years"])
-s7 = login("20230007", "123456")
 r = client.post(f"{BASE}/student/selections", headers=auth(s7),
                 json={"topic_id": 1, "reason": "时间窗校验冒烟测试: 我对RAG方向有浓厚兴趣。"})
 check("选题窗口外提交被拒(40003)", r.json()["code"] == 40003, r.text[:150])
