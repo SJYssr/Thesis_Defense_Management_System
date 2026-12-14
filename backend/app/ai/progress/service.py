@@ -19,6 +19,13 @@ from app.shared.teacher_action import teacher_action
 from app.shared.workflow import GraduationWorkflowService
 
 logger = logging.getLogger(__name__)
+_FALLBACK_NOTICE = {
+    "FLOW_CHANGED": "进度已变化，已显示最新流程。",
+    "MODEL_UNAVAILABLE": "模型暂未返回内容，已显示当前流程。",
+    "INVALID_FORMAT": "模型返回的格式无法识别，已显示当前流程。",
+    "INVALID_SUMMARY": "模型摘要未通过校验，已显示当前流程。",
+    "NO_SUGGESTION": "本次分析没有可用的指导建议，已显示当前流程。",
+}
 _REPORTS = (
     ("opening", "开题报告", "OPENING_REPORT", ("research_content", "research_method", "schedule_plan")),
     ("midterm", "中期检查", "MIDTERM_REPORT", ("completed_content", "existing_problems", "next_plan")),
@@ -74,7 +81,18 @@ class _Context:
                 break
         summary = clean(data.get("summary"), 300)
         suggestions = points("suggestions")
-        reliable = bool(summary and suggestions)
+        reason = None
+        if changed:
+            reason = "FLOW_CHANGED"
+        elif not raw.strip():
+            reason = "MODEL_UNAVAILABLE"
+        elif not data:
+            reason = "INVALID_FORMAT"
+        elif not summary:
+            reason = "INVALID_SUMMARY"
+        elif not suggestions:
+            reason = "NO_SUGGESTION"
+        reliable = reason is None
         reminder = clean(data.get("recommended_reminder"), 300) if reliable and self.facts["can_remind"] else ""
         if reminder and (re.search(r"\d{1,4}\s*[年月日号周天点:]|[0-9０-９]+分|[0-9０-９]+%", reminder)
                          or self.action["business_type"] in ("TASK_BOOK", "GUIDANCE_RECORD", "ARCHIVE_PACKAGE")):
@@ -87,7 +105,7 @@ class _Context:
             "suggestions": suggestions if reliable else [self.action["detail"]],
             "recommended_reminder": reminder, "evidence": evidence if reliable else [],
             "degraded": not reliable, "source": "model" if reliable else "rules",
-            "notice": "" if reliable else "进度已变化，已显示最新流程。" if changed else "暂未取得可靠分析，已显示当前流程。",
+            "fallback_reason": reason, "notice": _FALLBACK_NOTICE[reason] if reason else "",
         }
 
 

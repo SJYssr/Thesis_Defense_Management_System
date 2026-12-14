@@ -157,6 +157,7 @@ class ProgressAnalysisTest(unittest.TestCase):
         llm = Model(callback=lambda: self.stage.student_submit(self.db, 1, STUDENT.id))
         result = self.streamed(llm)["result"]
         self.assertEqual(result["source"], "rules")
+        self.assertEqual(result["fallback_reason"], "FLOW_CHANGED")
         self.assertIn("进度已变化", result["notice"])
         self.assertIn("待审核", result["summary"])
         self.assertEqual(result["recommended_reminder"], "")
@@ -171,6 +172,24 @@ class ProgressAnalysisTest(unittest.TestCase):
         self.assertGreater(result["delta"]["characters"], 0)
         self.assertNotIn(QUOTE, str(result))
 
+    def test_degradation_identifies_unusable_fields_without_raw_model_content(self):
+        for raw, reason in (
+            ("未解析的私有错误", "INVALID_FORMAT"),
+            (json.dumps({"summary": "审核通过", "suggestions": ["请检查取样方法"]}), "INVALID_SUMMARY"),
+            (json.dumps({"summary": "请核对研究问题", "suggestions": ["https://invalid.example/"]}), "NO_SUGGESTION"),
+        ):
+            with self.subTest(reason=reason):
+                result = self.streamed(Model(raw))["result"]
+                self.assertTrue(result["degraded"])
+                self.assertEqual(result["fallback_reason"], reason)
+                self.assertEqual(result["summary"], result["teacher_action"]["title"])
+                self.assertEqual(result["recommended_reminder"], "")
+                self.assertNotIn("私有错误", str(result))
+                self.assertNotIn("invalid.example", str(result))
+        normal = self.analyse(Model())
+        self.assertIsNone(normal["fallback_reason"])
+        self.assertEqual(normal["notice"], "")
+
     def test_bad_output_or_model_outage_keeps_action_without_raw_error(self):
         for text in ("私有错误信息", "[]", '{"summary":112,"suggestions":{}}'):
             result = self.analyse(Model(text))
@@ -180,4 +199,5 @@ class ProgressAnalysisTest(unittest.TestCase):
         with patch.object(LLMFactory, "get", side_effect=AIServiceUnavailable("私有错误信息")):
             result = self.service.analyse(1, TEACHER.id)
         self.assertTrue(result["degraded"])
+        self.assertEqual(result["fallback_reason"], "MODEL_UNAVAILABLE")
         self.assertNotIn("私有错误信息", str(result))

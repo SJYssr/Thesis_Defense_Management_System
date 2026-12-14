@@ -62,6 +62,7 @@ def list_prompts(_: CurrentUser = Depends(require_admin), db: Session = Depends(
             "name": (row.name if customized and row.name else spec.name),
             "description": spec.description,
             "untrusted": spec.untrusted,
+            "output_contract": spec.output_contract,
             "customized": customized,
             "enabled": enabled,
             "version": row.version if customized else 0,

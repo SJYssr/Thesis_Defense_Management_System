@@ -9,6 +9,7 @@ interface PromptRow {
   name: string
   description: string
   untrusted: boolean
+  output_contract?: string
   customized: boolean
   enabled: boolean
   version: number
@@ -164,6 +165,10 @@ onMounted(load)
         :description="editing?.untrusted
           ? '该场景运行时会自动追加防注入安全声明（不可通过编辑移除）。'
           : '该场景不涉及检索上下文，无附加安全声明。'" />
+      <details v-if="editing?.output_contract" :key="editing.code" class="output-contract">
+        <summary>系统会自动附加以下输出要求，优先于模板中的格式说明</summary>
+        <pre>{{ editing.output_contract }}</pre>
+      </details>
       <el-input v-model="editContent" type="textarea" :rows="14" maxlength="8000" show-word-limit
         class="prompt-input" spellcheck="false" />
       <div class="length-hint">{{ editContent.trim().length }} / 20~8000 字符</div>
@@ -204,6 +209,12 @@ onMounted(load)
 .safe-tag { margin-left: 6px; }
 .scene-code { font-size: 12px; color: #93a1b4; margin-top: 2px; }
 .dialog-tip { margin-bottom: 14px; }
+.output-contract { margin-bottom: 14px; color: var(--el-text-color-regular); font-size: 13px; }
+.output-contract summary { cursor: pointer; line-height: 1.6; color: var(--el-color-primary); }
+.output-contract pre {
+  font: inherit; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere;
+  margin: 8px 0 0; padding: 10px 14px; border-radius: 6px; background: var(--el-fill-color-light);
+}
 .prompt-input :deep(textarea) { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.7; }
 .length-hint { text-align: right; font-size: 12px; color: #93a1b4; margin-top: 6px; }
 .history-list { max-height: 56vh; overflow-y: auto; }

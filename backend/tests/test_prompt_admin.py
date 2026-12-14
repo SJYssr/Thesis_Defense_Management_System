@@ -98,6 +98,41 @@ class PromptAdminTest(unittest.TestCase):
         toggle_status("RAG_ANSWER", type("B", (), {"enabled": True})(), _FakeUser(), self.db)
         self.assertIn(CUSTOM, resolve_system_prompt(self.db, "RAG_ANSWER"), "重新启用恢复自定义")
 
+    def test_legacy_progress_template_gets_current_format_without_writing_admin_content(self):
+        code = "PROGRESS_ANALYSIS"
+        legacy = '旧版进度模板，分析课题方法并输出 {"risk_level":"HIGH","recommended_reminder":"..."}'
+        update_prompt(code, type("B", (), {"system_prompt": legacy, "name": None})(), _FakeUser(), self.db)
+        before = self.db.scalar(select(AIPromptTemplate).where(AIPromptTemplate.code == code))
+        version = before.version
+        resolved = resolve_system_prompt(self.db, code)
+        listing = json.loads(list_prompts(_FakeUser(), self.db).body)["data"]
+        row = next(item for item in listing if item["code"] == code)
+        self.assertEqual(row["system_prompt"], legacy)
+        requirements = row["output_contract"]
+        self.assertIn('"evidence"', requirements)
+        self.assertIn("can_remind", requirements)
+        self.assertTrue(resolved.startswith(legacy))
+        self.assertTrue(resolved.endswith(requirements + "\n\n" + UNTRUSTED_NOTE))
+        self.assertEqual(resolved.count(UNTRUSTED_NOTE), 1)
+        self.assertEqual(resolved.count(requirements), 1)
+        self.db.refresh(before)
+        self.assertEqual((before.version, before.system_prompt), (version, legacy))
+        self.assertEqual(len(self.db.scalars(select(AIPromptTemplateVersion)).all()), 1)
+        self.assertTrue(all(not item.get("output_contract") for item in listing if item["code"] != code))
+
+    def test_progress_contract_once_after_admin_paste_or_fallback(self):
+        code = "PROGRESS_ANALYSIS"
+        system = resolve_system_prompt(self.db, code)
+        contract = PROMPT_SPECS[code].output_contract
+        self.assertTrue(contract)
+        self.assertEqual(system.count(contract), 1)
+        pasted = system + "\n请结合指导记录复核具体工作。"
+        update_prompt(code, type("B", (), {"system_prompt": pasted, "name": None})(), _FakeUser(), self.db)
+        resolved = resolve_system_prompt(self.db, code)
+        self.assertEqual(resolved.count(contract), 1)
+        self.assertIn("请结合指导记录复核具体工作。", resolved)
+        self.assertTrue(resolved.endswith(contract + "\n\n" + UNTRUSTED_NOTE))
+
     def test_reset_restores_default_with_new_version(self):
         update_prompt("PROGRESS_ANALYSIS", type("B", (), {"system_prompt": CUSTOM, "name": None})(),
                       _FakeUser(), self.db)
