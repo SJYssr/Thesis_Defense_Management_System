@@ -41,6 +41,7 @@ export interface AiDocument {
   chunk_count?: number
   practice_upload?: boolean
   practice_eligible?: boolean
+  practice_state?: 'READY' | 'PENDING' | 'FAILED' | null
   version?: number
   error_message?: string | null
   file_size?: number

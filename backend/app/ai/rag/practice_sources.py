@@ -1,5 +1,5 @@
 """Authoritative evidence for a student's current defense practice."""
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, aliased, defer
 
 from app.models.ai import AIDocument, AIDocumentChunk
@@ -130,17 +130,41 @@ def practice_documents(db: Session, student_id: int) -> list[AIDocument]:
     return cycle_documents(db, cycle) if cycle else []
 
 
+def _indexed():
+    """已就绪必须有本人、本类型的实际片段，不能只信文档状态或计数。"""
+    return and_(AIDocument.index_status == "SUCCESS", AIDocument.chunk_count > 0,
+                select(AIDocumentChunk.id).where(
+                    AIDocumentChunk.document_id == AIDocument.id,
+                    AIDocumentChunk.student_id == AIDocument.student_id, AIDocumentChunk.scope == "STUDENT",
+                    AIDocumentChunk.document_type == AIDocument.document_type).exists())
+
+
 def cycle_documents(db: Session, cycle: GraduationCycle) -> list[AIDocument]:
+    return _current_sources(db, cycle, _indexed())
+
+
+def practice_states(db: Session, student_id: int, document_ids: list[int]) -> dict[int, str]:
+    """仅追踪本页、本期且符合练习来源要求的材料。待索引的材料永远不能作为出题依据。"""
+    cycle = practice_cycle(db, student_id)
+    if not cycle or not document_ids:
+        return {}
+    track = AIDocument.index_status.in_(("WAITING", "PROCESSING", "PARTIAL", "FAILED"))
+    scope = and_(AIDocument.id.in_(document_ids), or_(_indexed(), track))
+    return {
+        doc.id: ("READY" if doc.index_status == "SUCCESS" else
+                 "FAILED" if doc.index_status == "FAILED" and not doc.index_retry_at else "PENDING")
+        for doc in _current_sources(db, cycle, scope, refresh=True)
+    }
+
+
+def _current_sources(db: Session, cycle: GraduationCycle, condition, *, refresh: bool = False) -> list[AIDocument]:
     student_id = cycle.student_id
     files, practice_files = authorized_files(db, cycle)
-    docs = db.scalars(select(AIDocument).options(defer(AIDocument.content_text))
+    # 列表读取和判定之间可能恰好完成索引，按本次查询刷新会话中的旧文档。
+    docs = db.scalars(select(AIDocument).execution_options(populate_existing=refresh)
+                      .options(defer(AIDocument.content_text))
                       .where(AIDocument.student_id == student_id, AIDocument.scope == "STUDENT",
-                             AIDocument.cycle_id == cycle.id, AIDocument.topic_id == cycle.topic_id,
-                             AIDocument.index_status == "SUCCESS", AIDocument.chunk_count > 0,
-                             select(AIDocumentChunk.id).where(
-                                 AIDocumentChunk.document_id == AIDocument.id,
-                                 AIDocumentChunk.student_id == student_id, AIDocumentChunk.scope == "STUDENT",
-                                 AIDocumentChunk.document_type == AIDocument.document_type).exists())
+                             AIDocument.cycle_id == cycle.id, AIDocument.topic_id == cycle.topic_id, condition)
                       .order_by(AIDocument.id)).all()
     valid = []
     for doc in docs:

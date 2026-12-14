@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { Check, Close, Document, Microphone, VideoCamera, VideoPlay } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
-import { aiApi, listKnowledgeMaterials } from '@/api/common'
+import { aiApi } from '@/api/common'
 import { createObservationRecorder, syncObservations, type ObservationSignal } from '@/api/practiceObservations'
 import PracticeMedia from '@/components/PracticeMedia.vue'
 import SectionContent from '@/components/SectionContent.vue'
@@ -10,17 +10,18 @@ import { useUserStore } from '@/stores/user'
 import type { PracticeSession, PracticeSpeechCapabilities, PracticeTurn } from '@/types/api'
 import { speakLocally, primePracticeVoice, releasePracticeVoice } from '@/utils/practiceVoice'
 import { usePageSection } from '@/utils/usePageSection'
+import { usePracticeMaterials } from '@/utils/usePracticeMaterials'
 
 const router = useRouter()
 const route = useRoute()
 const user = useUserStore()
-const readyDocs = usePageSection(async () => (await listKnowledgeMaterials()).filter(d => d.practice_eligible))
-const readyCount = computed(() => readyDocs.data?.length ?? 0)
 const history = usePageSection<PracticeSession[]>(async () => (await aiApi.sessions()).data)
 const deviceError = ref('')
 const observe = ref(false)
 const dialog = ref<HTMLDialogElement | null>(null)
 const room = ref(false)
+const { ready, pending, failed, status: materialStatus, problem, load: loadMaterials } =
+  usePracticeMaterials('lobby', () => room.value)
 const paused = ref(false)
 const finished = ref(false)
 const stream = shallowRef<MediaStream | null>(null)
@@ -270,16 +271,24 @@ onBeforeUnmount(() => {
     <div class="lobby-icon" aria-hidden="true"><el-icon><VideoCamera /></el-icon></div>
     <h2>视频答辩</h2>
     <p>听完老师提问就可以回答。讲完后停顿两到三秒，系统会自动转写并继续。</p>
-    <SectionContent :status="readyDocs.status" label="练习材料" :rows="1" @retry="readyDocs.load">
-      <template v-if="readyCount">
-        <p>已就绪 <strong>{{ readyCount }}</strong> 份本人材料（严格按个人隔离，仅使用下方本人已索引材料出题与评分）：</p>
+    <SectionContent :status="materialStatus" label="练习材料" :rows="1" @retry="loadMaterials">
+      <p v-if="problem" role="status">
+        材料状态更新失败，当前显示上次结果。
+        <el-button link type="primary" @click="loadMaterials">重新读取</el-button>
+      </p>
+      <p v-else-if="pending" role="status" aria-live="polite">
+        正在准备 {{ pending }} 份材料，就绪后自动更新。{{ ready.length ? '现在开始仅使用已就绪的材料。' : '' }}
+      </p>
+      <p v-if="failed" role="status">{{ failed }} 份材料未能完成索引，请在「AI 知识准备」查看原因。</p>
+      <template v-if="ready.length">
+        <p aria-live="polite">已就绪 <strong>{{ ready.length }}</strong> 份本期材料，出题和评分只使用下方材料。</p>
         <div class="ready-doc-list">
-          <span v-for="doc in readyDocs.data" :key="doc.id" class="ready-doc-chip">
+          <span v-for="doc in ready" :key="doc.id" class="ready-doc-chip">
             {{ doc.document_name }}<small>（{{ doc.chunk_count }} 片段）</small>
           </span>
         </div>
       </template>
-      <p v-else>请先在「AI 知识准备」上传本人的报告或源码并等待索引完成。<el-button link type="primary" @click="readyDocs.load">刷新材料</el-button></p>
+      <p v-else-if="!pending && !failed && !problem">请先在「AI 知识准备」上传本人的报告或源码。</p>
     </SectionContent>
     <details class="environment">
       <summary>设备与数据使用</summary>
@@ -290,7 +299,7 @@ onBeforeUnmount(() => {
     <div class="lobby-actions">
       <el-button v-if="requestedSession?.status === 'FINISHED'" type="primary" @click="openReport(requestedSession.id)">查看练习报告</el-button>
       <el-button v-else-if="requestedSession" type="primary" @click="enter(requestedSession.id)">继续视频答辩</el-button>
-      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="readyDocs.status !== 'ready' || !readyCount" @click="enter()">开始视频答辩</el-button>
+      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="materialStatus !== 'ready' || problem || !ready.length" @click="enter()">开始视频答辩</el-button>
       <el-button v-else-if="unavailable" type="primary" @click="router.replace({ query: {} })">返回练习列表</el-button>
       <el-button @click="router.push('/student/ai-knowledge')">管理练习材料</el-button>
     </div>

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { aiApi, listKnowledgeMaterials, uploadApi } from '@/api/common'
+import { useRouter } from 'vue-router'
+import { usePracticeMaterials } from '@/utils/usePracticeMaterials'
+import { aiApi, uploadApi } from '@/api/common'
 import type { AiDocument, PracticeMaterialKind, UploadPolicy } from '@/types/api'
 import StatusTag from '@/components/StatusTag.vue'
 
@@ -43,13 +45,14 @@ async function upload(kind: PracticeMaterialKind, file: File) {
   return false
 }
 
-const docs = shallowRef<AiDocument[] | null>(null)
-const documentsFailed = ref(false)
+const router = useRouter()
+const { documents: docs, ready, pending, problem: documentsFailed, load: loadDocuments } =
+  usePracticeMaterials('knowledge')
 const config = ref<any>(null)
 const configFailed = ref(false)
 const indexing = ref<number | 'all' | null>(null)
 const deletingId = ref<number | null>(null)
-const busy = computed(() => indexing.value !== null || deletingId.value !== null)
+const busy = computed(() => !!uploading.value || indexing.value !== null || deletingId.value !== null)
 const chunkDrawerVisible = ref(false)
 const chunkLoading = ref(false)
 const chunkDoc = ref<AiDocument | null>(null)
@@ -80,8 +83,6 @@ function openChunks(row: AiDocument) {
   chunkDrawerVisible.value = true
   void loadChunks()
 }
-let timer: ReturnType<typeof setTimeout> | undefined
-let documentRequest: AbortController | undefined
 let disposed = false
 
 const indexedCount = computed(() => docs.value?.filter(d => d.index_status === 'SUCCESS').length ?? 0)
@@ -98,26 +99,6 @@ async function loadConfig() {
   try { config.value = (await aiApi.ragConfig()).data } catch { configFailed.value = true }
 }
 
-async function loadDocuments() {
-  if (disposed) return
-  clearTimeout(timer)
-  documentRequest?.abort()
-  const controller = new AbortController()
-  documentRequest = controller
-  documentsFailed.value = false
-  try {
-    const items = await listKnowledgeMaterials(controller.signal)
-    if (controller.signal.aborted) return
-    docs.value = items
-    if (items.some(d => ['WAITING', 'PROCESSING', 'PARTIAL'].includes(d.index_status) || d.index_retry_at)) {
-      timer = setTimeout(loadDocuments, 5000)
-    }
-  } catch {
-    if (!controller.signal.aborted) documentsFailed.value = true
-  } finally {
-    if (documentRequest === controller) documentRequest = undefined
-  }
-}
 async function index(id?: number) {
   if (busy.value) return
   indexing.value = id ?? 'all'
@@ -163,13 +144,8 @@ async function removeDoc(row: AiDocument) {
 onMounted(() => {
   void loadPolicy()
   void loadConfig()
-  void loadDocuments()
 })
-onBeforeUnmount(() => {
-  disposed = true
-  clearTimeout(timer)
-  documentRequest?.abort()
-})
+onBeforeUnmount(() => { disposed = true })
 </script>
 <template>
   <header class="student-heading"><h1>AI 知识准备</h1><p>查看毕业论文、阶段报告和源码的索引。已有材料可在此补建索引。</p></header>
@@ -178,7 +154,7 @@ onBeforeUnmount(() => {
     <p>上传本人的报告或源码后，系统会为当前毕业课题建立索引，供视频答辩自动取用。</p>
     <div class="practice-uploads">
       <el-upload v-for="item in kinds" :key="item.kind" :show-file-list="false"
-                 :accept="policy?.practice?.[item.kind]?.join(',')" :disabled="!policy?.practice?.[item.kind]?.length || !!uploading"
+                 :accept="policy?.practice?.[item.kind]?.join(',')" :disabled="!policy?.practice?.[item.kind]?.length || busy"
                  :before-upload="(file: File) => upload(item.kind, file)">
         <el-button :loading="uploading === item.kind" :disabled="!policy?.practice?.[item.kind]?.length || !!uploading">{{ item.label }}</el-button>
       </el-upload>
@@ -188,6 +164,13 @@ onBeforeUnmount(() => {
     <div v-if="documentsFailed" class="load-status" role="status">
       {{ docs ? '材料列表刷新失败，当前显示上次读取的结果。' : '材料列表读取失败。' }}
       <el-button link type="primary" @click="loadDocuments">重新读取材料</el-button>
+    </div>
+    <div v-if="!documentsFailed && (pending || ready.length)" class="load-status" role="status" aria-live="polite">
+      <span v-if="pending">正在准备 {{ pending }} 份材料，就绪后自动更新。</span>
+      <span v-if="ready.length">本期已有 {{ ready.length }} 份材料可用于模拟答辩。</span>
+      <el-button v-if="ready.length" link type="primary" :disabled="busy" @click="router.push('/student/ai-defense')">
+        前往模拟答辩
+      </el-button>
     </div>
     <el-table v-if="docs" :data="docs" row-key="id" empty-text="暂无材料">
       <el-table-column prop="document_name" label="文档" min-width="220" />
@@ -203,7 +186,7 @@ onBeforeUnmount(() => {
       <el-table-column label="操作" width="210">
         <template #default="{ row }">
           <el-button link type="primary" :disabled="!row.chunk_count" @click="openChunks(row)">查看切片</el-button>
-          <el-button link type="primary" :loading="indexing === row.id" :disabled="busy" @click="index(row.id)">重建索引</el-button>
+          <el-button link type="primary" :loading="indexing === row.id" :disabled="busy || row.index_status === 'PROCESSING'" @click="index(row.id)">重建索引</el-button>
           <el-button
             link
             type="danger"
@@ -273,7 +256,7 @@ onBeforeUnmount(() => {
 </template>
 <style scoped>
 .practice-uploads { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0 18px; }
-.load-status { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+.load-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
 .knowledge-panel { min-height: 620px; }
 .knowledge-info { margin-top: 36px; }
 .knowledge-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
