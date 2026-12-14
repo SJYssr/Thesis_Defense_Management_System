@@ -19,6 +19,7 @@ from app.models.business import (
 from app.models.defense import ArchivePackage, DefenseDeferralRequest, ExcellenceNomination
 from app.shared import sysconfig
 from app.shared.cycle import academic_year_for, active_cycle_ids
+from app.shared.defense_queue import score_queue
 from app.shared.task_book_queue import task_book_queue
 from app.shared.topic_proposals import pending_proposals
 from app.shared.workflow_links import workflow_path
@@ -34,6 +35,8 @@ _WEEKLY_REVIEW = ("指导周报", "GUIDANCE_RECORD", GuidanceRecord, "PENDING_FE
 
 
 def _submitted(model):
+    if model is ArchivePackage:
+        return func.coalesce(model.updated_at, model.created_at)
     submitted = getattr(model, "submitted_at", None)
     return func.coalesce(submitted, model.created_at) if submitted is not None else model.created_at
 
@@ -139,6 +142,22 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
                 "route": workflow_path("TEACHER", "TASK_BOOK_CYCLE", first.cycle_id),
                 "cta": "填写任务书", "level": "high",
             }))
+
+    # 评委授权来自场次分配，有可能与指导关系完全不同。只把类别和数量交给模型。
+    grades = score_queue(examiner_id=user.profile_id if teacher else None).subquery()
+    grade = db.execute(select(grades.c.record_id, grades.c.since, func.count().over().label("total"))
+                       .where(grades.c.cycle_id.in_(cycles))
+                       .order_by(grades.c.since, grades.c.record_id).limit(1)).first()
+    if grade:
+        label = "答辩评分" if teacher else "成绩核对"
+        counts[label] = grade.total
+        queue.append((grade.since.isoformat() if grade.since else "", {
+            "title": f"{label}待处理 · {grade.total} 项",
+            "detail": "已有学生到场，请按评分表核对并提交个人意见。" if teacher
+                      else "评委评分已齐，请检查发布条件、复核记录和汇总预览。",
+            "route": workflow_path(user.role, "DEFENSE_ASSIGNMENT", grade.record_id),
+            "cta": "进入评分" if teacher else "核对成绩", "level": "high",
+        }))
 
     high = db.scalar(select(func.count()).select_from(GraduationProcess).where(
         GraduationProcess.cycle_id.in_(assigned), GraduationProcess.risk_level == "HIGH",

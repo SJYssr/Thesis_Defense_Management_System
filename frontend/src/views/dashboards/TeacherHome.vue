@@ -173,6 +173,11 @@ watch(workflowRevision, () => { void Promise.all([home.load(), activity.load()])
         <div class="card-head">
           <span class="card-title"><i class="head-ic"><svg viewBox="0 0 24 24" fill="currentColor" v-html="ICON_PATHS.clipboard" /></i>我的任务</span>
         </div>
+        <router-link v-if="activity.data?.pending_breakdown?.scores" class="score-link"
+          :to="activity.data.tasks.pending[0].path">
+          {{ activity.data.pending_breakdown.scores }} 个已到场席位待本人评分，进入评阅
+          <el-icon :size="12"><ArrowRight /></el-icon>
+        </router-link>
         <div ref="taskTabsElement" class="task-tabs">
           <button
             v-for="t in TASK_TABS" :key="t.key"
@@ -186,8 +191,8 @@ watch(workflowRevision, () => { void Promise.all([home.load(), activity.load()])
           <el-table :data="taskRows" class="task-table" empty-text="暂无此类任务">
             <el-table-column type="index" label="序号" min-width="46" align="center" />
             <el-table-column prop="type" label="任务类型" min-width="100" />
-            <el-table-column prop="student" label="学生姓名" min-width="86" />
-            <el-table-column prop="topic" label="题目名称" min-width="200">
+            <el-table-column prop="student" label="学生 / 席位" min-width="86" />
+            <el-table-column prop="topic" label="题目 / 事项" min-width="200">
               <template #default="{ row }">
                 <span class="topic-text">{{ row.topic }}</span>
               </template>
@@ -195,7 +200,7 @@ watch(workflowRevision, () => { void Promise.all([home.load(), activity.load()])
             <el-table-column label="时间" min-width="130"><template #default="{ row }">{{ row.time ? row.time.replace('T', ' ').slice(0, 16) : '—' }}</template></el-table-column>
             <el-table-column label="状态" min-width="78" align="center">
               <template #default="{ row }">
-                <span class="status-tag" :class="row.status === '待审核' ? 's-pending' : row.status === '进行中' ? 's-doing' : 's-done'">{{ row.status }}</span>
+                <span class="status-tag" :class="row.status.startsWith('待') ? 's-pending' : row.status === '进行中' ? 's-doing' : 's-done'">{{ row.status }}</span>
               </template>
             </el-table-column>
             <el-table-column label="操作" min-width="66" align="center">
@@ -207,7 +212,7 @@ watch(workflowRevision, () => { void Promise.all([home.load(), activity.load()])
           <div class="task-mobile-list">
             <div v-if="!taskRows.length" class="home-empty">暂无此类任务</div>
             <article v-for="(row, index) in taskRows" :key="`${taskTab}-${index}`" class="task-mobile-item">
-              <div class="task-mobile-top"><strong>{{ row.type }}</strong><span class="status-tag" :class="row.status === '待审核' ? 's-pending' : row.status === '进行中' ? 's-doing' : 's-done'">{{ row.status }}</span></div>
+              <div class="task-mobile-top"><strong>{{ row.type }}</strong><span class="status-tag" :class="row.status.startsWith('待') ? 's-pending' : row.status === '进行中' ? 's-doing' : 's-done'">{{ row.status }}</span></div>
               <p>{{ row.student }} · {{ row.topic }}</p>
               <div class="task-mobile-bottom"><time>{{ row.time ? row.time.replace('T', ' ').slice(0, 16) : '—' }}</time><el-button link type="primary" @click="router.push(row.path)">查看</el-button></div>
             </article>
@@ -496,6 +501,7 @@ watch(workflowRevision, () => { void Promise.all([home.load(), activity.load()])
   line-height: 18px;
   font-weight: 500;
 }
+.score-link { display: inline-flex; gap: 4px; align-items: center; color: #1b5e4a; margin-bottom: 12px; font-size: 13px; }
 .s-pending { color: #925b0a; background: #fdf6e7; }
 .s-doing { color: #3b5e73; background: #eef2f4; }
 .s-done { color: #1b5e4a; background: #edf5f1; }

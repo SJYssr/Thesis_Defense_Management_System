@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { STAT_ICONS } from '@/components/statIcons'
@@ -13,7 +13,7 @@ const router = useRouter()
 
 /* ================= 实时业务数据 ================= */
 interface NamedValue { name: string; value: number }
-interface Todo { text: string; cat: string; date: string; kind: string; path?: string; dot: string }
+interface Todo { text: string; cat: string; date: string; kind: string; path: string; dot: string }
 interface Submission { name: string; content: string; time: string; status: string }
 const cards = reactive({ student_count: 0, teacher_count: 0, topic_count: 0,
   selected_count: 0, completed_count: 0, pending_count: 0 })
@@ -35,11 +35,11 @@ const chartScope = computed(() => ({
 const announcements = ref<{ tag: string; title: string; date: string }[]>([])
 const todos = ref<Todo[]>([])
 const submissions = ref<Submission[]>([])
-const pendingCounts = ref<{ label: string; count: number }[]>([])
+const pendingCounts = ref<{ kind: string; label: string; count: number }[]>([])
 const palette = ['#a1a1aa', '#1b5e4a', '#4a6b82', '#c08a34', '#9e474e', '#71717a']
 const dotColors: Record<string, string> = {
   选题审核: '#c08a34', 开题审核: '#4a6b82', 中期审核: '#1b5e4a',
-  终期审核: '#71717a', 毕业材料: '#9e474e', 题目审核: '#1b5e4a', 归档审核: '#3b5e73',
+  终期审核: '#71717a', 毕业材料: '#9e474e', 题目审核: '#1b5e4a', 归档审核: '#3b5e73', 成绩核对: '#925b0a',
 }
 function pct(value: number, total: number) { return total ? Math.round(value / total * 100) : 0 }
 /**
@@ -59,7 +59,7 @@ const statCards = computed(() => [
   { label: '已完成', value: cards.completed_count, icon: 'cap', color: '#1b5e4a', bg: '#edf5f1',
     ring: pct(cards.completed_count, cards.student_count), ringColor: '#1b5e4a',
     scope: scopeLabel(analyticsMeta.value, 'cards.completed_count') },
-  { label: '待审核事项', value: cards.pending_count, icon: 'bars', color: '#9f2831', bg: '#fceef0',
+  { label: '待处理事项', value: pendingCounts.value.length ? todoChips.value[0].count : cards.pending_count, icon: 'bars', color: '#9f2831', bg: '#fceef0',
     scope: scopeLabel(analyticsMeta.value, 'cards.pending_count') },
 ])
 const barRef = ref<HTMLElement>()
@@ -132,12 +132,20 @@ const STATUS_PILL: Record<string, { color: string; bg: string }> = {
   已通过: { color: '#1b5e4a', bg: '#edf5f1' },
   已退回: { color: '#9f2831', bg: '#fceef0' },
 }
-const todoChips = computed(() => [{ label: '全部', count: pendingCounts.value.reduce((sum, item) => sum + item.count, 0) },
+const todoChips = computed(() => [{ kind: '', label: '全部', count: pendingCounts.value.reduce((sum, item) => sum + item.count, 0) },
   ...pendingCounts.value])
-const activeChip = ref('全部')
-const filteredTodos = computed(() => activeChip.value === '全部' ? todos.value :
-  todos.value.filter(todo => todo.cat === activeChip.value))
-function pickChip(label: string) { activeChip.value = label }
+const activeChip = ref('')
+const todoPage = ref(1)
+const todoSize = 6
+const todoTotal = ref(0)
+const todoLoading = ref(false)
+const todoFailed = ref(false)
+let activityRequest: AbortController | undefined
+function pickChip(kind: string) {
+  if (activeChip.value === kind && !todoFailed.value) return
+  activeChip.value = kind
+  void loadActivity(1, true)
+}
 
 async function loadStatistics() {
   const [analytics, distribution] = await Promise.all([dashboardApi.analytics(), dashboardApi.stats()])
@@ -164,12 +172,38 @@ async function loadAnnouncements() {
   }))
 }
 
-async function loadActivity() {
-  const activity = await dashboardApi.adminActivity()
-  pendingCounts.value = activity.data.counts
-  todos.value = activity.data.todos.map((item: Todo) => ({ ...item, dot: dotColors[item.cat] || '#8b5cf6' }))
-  submissions.value = activity.data.submissions
+async function loadActivity(page = todoPage.value, reset = false) {
+  activityRequest?.abort()
+  const request = new AbortController()
+  activityRequest = request
+  todoLoading.value = true
+  todoFailed.value = false
+  if (reset || page !== todoPage.value) {
+    todos.value = []
+    if (reset) todoTotal.value = 0
+  }
+  todoPage.value = page
+  try {
+    const { data } = await dashboardApi.adminActivity({
+      kind: activeChip.value || undefined, page, page_size: todoSize,
+    }, request.signal)
+    if (request.signal.aborted) return
+    const lastPage = Math.max(1, Math.ceil(data.total / todoSize))
+    if (page > lastPage) {
+      await loadActivity(lastPage)
+      return
+    }
+    pendingCounts.value = data.counts
+    todoTotal.value = data.total
+    todos.value = data.todos.map((item: Todo) => ({ ...item, dot: dotColors[item.cat] || '#8b5cf6' }))
+    submissions.value = data.submissions
+  } catch {
+    if (!request.signal.aborted) todoFailed.value = true
+  } finally {
+    if (activityRequest === request) todoLoading.value = false
+  }
 }
+onScopeDispose(() => activityRequest?.abort())
 
 onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadActivity()]))
 watch(workflowRevision, () => { void Promise.allSettled([loadStatistics(), loadActivity()]) })
@@ -275,36 +309,43 @@ watch(workflowRevision, () => { void Promise.allSettled([loadStatistics(), loadA
               </svg>
               待办事项
             </div>
-            <a class="more" @click="router.push('/admin/selections')">更多 ></a>
+            <small v-if="!todoFailed && !todoLoading" class="todo-count">共 {{ todoTotal }} 条</small>
           </div>
-          <div class="todo-chips">
-            <span
+          <div class="todo-chips" role="group" aria-label="按待办类型筛选">
+            <button
               v-for="chip in todoChips"
-              :key="chip.label"
+              :key="chip.kind"
+              type="button"
               class="chip"
-              :class="{ active: activeChip === chip.label }"
-              @click="pickChip(chip.label)"
+              :aria-pressed="activeChip === chip.kind"
+              :class="{ active: activeChip === chip.kind }"
+              @click="pickChip(chip.kind)"
             >
-              {{ chip.label }}({{ chip.count }})
-            </span>
+              {{ chip.label }} ({{ chip.count }})
+            </button>
           </div>
-          <div
-            v-for="(t, i) in filteredTodos"
-            :key="i"
-            class="todo-item"
-            style="cursor: pointer"
-            @click="t.path && router.push(t.path)"
-          >
-            <div class="todo-main">
-              <span class="todo-dot" :style="{ background: t.dot }" />
-              <span class="todo-text">{{ t.text }}</span>
+          <div v-loading="todoLoading" class="todo-list" :aria-busy="todoLoading">
+            <div v-if="todoFailed" role="status">
+              待办加载失败
+              <el-button link type="primary" @click="loadActivity()">重试</el-button>
             </div>
-            <div class="todo-meta">
-              <span class="todo-cat">{{ t.cat }}</span>
-              <span class="todo-date">{{ t.date }}</span>
-            </div>
+            <template v-else>
+              <router-link v-for="t in todos" :key="t.path" :to="t.path" class="todo-item">
+                <div class="todo-main">
+                  <span class="todo-dot" :style="{ background: t.dot }" />
+                  <span class="todo-text">{{ t.text }}</span>
+                </div>
+                <div class="todo-meta">
+                  <span class="todo-cat">{{ t.cat }}</span>
+                  <span class="todo-date">{{ t.date }}</span>
+                </div>
+              </router-link>
+              <el-empty v-if="!todoLoading && !todos.length" description="暂无待办" :image-size="60" />
+            </template>
           </div>
-          <el-empty v-if="!filteredTodos.length" description="暂无待办" :image-size="60" />
+          <el-pagination v-if="todoTotal > todoSize" :page-size="todoSize" :total="todoTotal"
+            :current-page="todoPage" :pager-count="5" layout="prev, pager, next" size="small"
+            @current-change="loadActivity($event)" />
         </div>
       </el-col>
 
@@ -332,7 +373,7 @@ watch(workflowRevision, () => { void Promise.allSettled([loadStatistics(), loadA
               <span class="col-content">{{ r.content }}</span>
               <span class="col-time" :title="r.time">{{ r.time ? r.time.slice(5, 16) : '—' }}</span>
               <span class="col-status">
-                <span class="status-pill" :style="{ color: (STATUS_PILL[r.status] || STATUS_PILL.待审核).color, background: (STATUS_PILL[r.status] || STATUS_PILL.待审核).bg }">{{ r.status }}</span>
+                <span class="status-pill" :style="{ color: (STATUS_PILL[r.status] || { color: '#52525b', bg: '#f3f3ef' }).color, background: (STATUS_PILL[r.status] || { color: '#52525b', bg: '#f3f3ef' }).bg }">{{ r.status }}</span>
               </span>
             </div>
           </div>
@@ -612,6 +653,7 @@ watch(workflowRevision, () => { void Promise.allSettled([loadStatistics(), loadA
 }
 
 .chip {
+  border: 0;
   font-size: 11.5px;
   line-height: 1;
   padding: 5px 10px;
@@ -632,7 +674,12 @@ watch(workflowRevision, () => { void Promise.allSettled([loadStatistics(), loadA
   color: #ffffff;
 }
 
+.todo-count { font-size: 12px; color: #71717a; }
+.todo-list { min-height: 76px; }
+.todo-item:hover .todo-text { color: #1b5e4a; text-decoration: underline; }
 .todo-item {
+  text-decoration: none;
+  color: inherit;
   display: flex;
   flex-direction: column;
   gap: 4px;

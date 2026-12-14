@@ -1,6 +1,6 @@
 """正式答辩服务: 排期冲突校验/发布/改期 + 评委评分 + 成绩汇总发布.
 
-状态域分离(docs §1.2):
+状态域分离(docs `1.2):
 - 材料通过 ≠ 场次安排 ≠ 正式结论; 三者只能按各自状态机流转
 - 正式成绩仅由本服务按启用评分表与有效评委评分在服务端复算, AI 分数永不进入
 - 已发布场次改期必须留痕(DefenseScheduleChange)并通知学生与评委
@@ -32,6 +32,7 @@ from app.models.enums import (
     SessionStatus,
 )
 from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.shared.defense_queue import SCORING_SESSION_STATES, pending_recheck
 from app.shared.events import push_notification
 from app.shared.state_machine import RESULT, SEAT, SESSION, allowed_actions, transition
 
@@ -206,7 +207,6 @@ def assignment_rubric(db: Session, assignment: DefenseAssignment, session: Defen
     return pinned or get_rubric_for(db, session, db.get(GraduationCycle, assignment.cycle_id))
 
 
-SCORING_SESSION_STATES = (SessionStatus.IN_PROGRESS.value, SessionStatus.FINISHED.value)
 
 
 # ============ D35 评分复算: 单轨 / 可复现 / 舍入确定 ============
@@ -799,8 +799,7 @@ def pending_rechecks(db: Session, assignment_id: int) -> list[int]:
     """管理员已指定复核的评委必须重交。即使其余评分已达最低份数，也不能跳过复核。"""
     return list(db.scalars(select(ExaminerScore.examiner_id).where(
         ExaminerScore.assignment_id == assignment_id,
-        (ExaminerScore.status == ScoreStatus.REOPENED.value) |
-        ((ExaminerScore.version > 1) & (ExaminerScore.status == ScoreStatus.DRAFT.value)),
+        pending_recheck(),
     ).order_by(ExaminerScore.examiner_id)))
 
 
