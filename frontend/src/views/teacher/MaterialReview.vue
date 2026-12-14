@@ -32,7 +32,7 @@
                 <el-option label="全部状态" value="" />
                 <el-option label="待审核" value="SUBMITTED" />
                 <el-option label="已通过" value="APPROVED" />
-                <el-option label="未通过" value="REJECTED" />
+                <el-option label="未通过" value="REJECTED,RESUBMIT_REQUIRED" />
               </el-select>
             </div>
           </div>
@@ -56,13 +56,13 @@
         <div class="table-card">
           <div class="table-toolbar">
             <div class="toolbar-left">
-              <el-button class="pass-btn" @click="onBatch(true)"><el-icon><Select /></el-icon>&nbsp;批量通过</el-button>
-              <el-button class="reject-btn" @click="onBatch(false)"><el-icon><CloseBold /></el-icon>&nbsp;批量驳回</el-button>
+              <el-button class="pass-btn" :loading="batching" @click="batch(selected, true)"><el-icon><Select /></el-icon>&nbsp;批量通过</el-button>
+              <el-button class="reject-btn" :loading="batching" @click="batch(selected, false)"><el-icon><CloseBold /></el-icon>&nbsp;批量驳回</el-button>
             </div>
           </div>
 
           <el-table v-loading="loading" :data="items" class="mat-table" element-loading-text="加载中…" empty-text="暂无符合条件的毕业材料" @selection-change="onSelectionChange">
-            <el-table-column type="selection" width="40" />
+            <el-table-column type="selection" width="40" :selectable="(row: MaterialSubmission) => row.status === 'SUBMITTED' && !batching" />
             <el-table-column prop="index" label="序号" width="48" align="center" />
             <el-table-column label="学生姓名" width="90" align="center">
               <template #default="{ row }"><span class="stu-name">{{ row.student_name || '—' }}</span></template>
@@ -119,6 +119,8 @@
       <el-skeleton v-else-if="!current" :rows="4" aria-label="正在加载审核详情" aria-busy="true" />
       <template v-else>
           <div class="panel-body">
+            <SubmissionChanged :draft="previous" :can-restore="!comment && current.status === 'SUBMITTED' && !reviewing"
+              @restore="comment = previous || ''" />
             <div class="sec-title"><i class="sec-icon blue" />基本信息</div>
             <div class="info-rows">
               <div class="info-row"><span class="k">学生姓名</span><span class="v">{{ current.student_name || '—' }}</span></div>
@@ -163,14 +165,15 @@
             <ReviewHistory :records="current?.review_history || []" />
 
             <template v-if="current.status === 'SUBMITTED'">
-              <div class="sec-title"><i class="sec-icon green" />指导意见（驳回时必填）</div>
-              <el-input v-model="comment" type="textarea" :rows="4" maxlength="500" show-word-limit placeholder="请输入审核意见" />
+              <div class="sec-title"><i class="sec-icon green" />指导意见（退回或驳回时必填）</div>
+              <el-input v-model="comment" :disabled="reviewing" type="textarea" :rows="4" maxlength="500" show-word-limit placeholder="请输入审核意见" />
             </template>
           </div>
           <div v-if="current.status === 'SUBMITTED'" class="panel-footer">
             <el-button @click="detailVisible = false">取消</el-button>
-            <el-button type="danger" :loading="reviewing" @click="review(false)">不通过</el-button>
-            <el-button type="primary" :loading="reviewing" @click="review(true)">通过</el-button>
+            <el-button type="danger" :loading="reviewing" @click="review('reject')">不通过</el-button>
+            <el-button type="warning" plain :loading="reviewing" @click="review('request_revision')">退回修改</el-button>
+            <el-button type="primary" :loading="reviewing" @click="review('approve')">通过</el-button>
           </div>
         </template>
     </el-dialog>
@@ -182,9 +185,9 @@ import { useReviewTarget } from '@/utils/useReviewTarget'
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import FileDownload from '@/components/FileDownload.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import SubmissionChanged from '@/components/SubmissionChanged.vue'
 import { Search, Refresh, Select, CloseBold, Download } from '@element-plus/icons-vue'
-import { useReviewDetail } from '@/utils/useReviewDetail'
+import { useMaterialReview, type MaterialSubmission } from '@/utils/useMaterialReview'
 import { useReviewList } from '@/utils/reviewList'
 import { materialApi } from '@/api/business'
 import ReviewHistory from '@/components/ReviewHistory.vue'
@@ -229,7 +232,7 @@ const items = computed(() => rows.value.map((row, index) => ({
 })))
 
 async function loadSummary() {
-  const statuses = ['', 'APPROVED', 'SUBMITTED', 'REJECTED']
+  const statuses = ['', 'APPROVED', 'SUBMITTED', 'REJECTED,RESUBMIT_REQUIRED']
   const results = await Promise.all(statuses.map(s => materialApi.teacherList({ status: s || undefined, page: 1, page_size: 1 })))
   counts.all = results[0].data.total
   counts.approved = results[1].data.total
@@ -239,25 +242,19 @@ async function loadSummary() {
 
 async function refresh() { await Promise.all([reload(), loadSummary()]) }
 
-const comment = ref('')
-const reviewing = ref(false)
-const selected = ref<any[]>([])
+const selected = ref<MaterialSubmission[]>([])
 
-function onSelectionChange(sel: any[]) { selected.value = sel }
+function onSelectionChange(sel: MaterialSubmission[]) { selected.value = sel }
 
-const { visible: detailVisible, detail: current, failed: detailFailed, open, retry } = useReviewDetail(async (id, signal) => {
-  const res = await (materialApi.teacherDetail(id, signal))
+const { visible: detailVisible, detail: current, failed: detailFailed, openReview: openDetail,
+  retry, comment, previous, reviewing, review, batching, batch } = useMaterialReview('teacher', async (id, signal) => {
+  const res = await materialApi.teacherDetail(id, signal)
   return {
     ...res.data,
     statusCn: STATUS_CN[res.data.status] || res.data.status,
     statusClass: STATUS_CLASS[res.data.status] || 's-withdraw',
   }
-})
-
-function openDetail(row: any) {
-  comment.value = ''
-  return open(row.id)
-}
+}, refresh)
 
 function fmt(value?: string | null) { return (value || '—').replace('T', ' ').slice(0, 16) }
 function fmtSize(size?: number) {
@@ -274,51 +271,9 @@ function fileBadgeClass(f: any) {
   return 'fb-other'
 }
 
-async function review(approve: boolean) {
-  const record = current.value
-  if (reviewing.value || !record) return
-  if (!approve && !comment.value.trim()) { ElMessage.warning('请填写审核意见'); return }
-  reviewing.value = true
-  try {
-    if (approve) await materialApi.approve(record.id, comment.value || undefined)
-    else await materialApi.reject(record.id, comment.value || undefined)
-    ElMessage.success(approve ? '已通过' : '已驳回')
-    if (current.value === record) detailVisible.value = false
-    await refresh()
-  } catch {
-    /* 已提示 */
-  } finally {
-    reviewing.value = false
-  }
-}
-
-async function onBatch(approve: boolean) {
-  const pending = selected.value.filter(s => s.status === 'SUBMITTED')
-  if (!pending.length) { ElMessage.warning('请先勾选待审核的材料'); return }
-  let commentText: string | undefined
-  if (!approve) {
-    const { value } = await ElMessageBox.prompt(
-      `将为 ${pending.length} 份材料统一填写驳回意见（必填）`, '批量驳回',
-      { inputPlaceholder: '请输入驳回意见', inputValidator: (v: string) => Boolean(v?.trim()) || '请输入驳回意见' },
-    )
-    commentText = value.trim()
-  }
-  await ElMessageBox.confirm(
-    approve ? `确定批量通过选中的 ${pending.length} 份材料吗？` : `确定批量驳回选中的 ${pending.length} 份材料吗？`,
-    approve ? '批量通过' : '批量驳回',
-    { type: approve ? 'success' : 'warning' },
-  )
-  const results = await Promise.allSettled(pending.map(s =>
-    approve ? materialApi.approve(s.id, commentText) : materialApi.reject(s.id, commentText)))
-  const success = results.filter(r => r.status === 'fulfilled').length
-  ElMessage[success === pending.length ? 'success' : 'warning'](
-    `成功${approve ? '通过' : '驳回'} ${success}/${pending.length} 份材料`)
-  await refresh()
-}
-
 onMounted(refresh)
 
-useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
+useReviewTarget(() => detailVisible.value || reviewing.value || batching.value, openDetail)
 </script>
 
 <style scoped>
@@ -531,7 +486,7 @@ useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
 .file-meta { font-size: 11px; color: #8a97ad; margin-top: 2px; }
 .file-dl { flex-shrink: 0; font-size: 12px; }
 
-.panel-footer {
+.panel-footer { flex-wrap: wrap;
   display: flex;
   justify-content: flex-end;
   gap: 10px;
@@ -558,7 +513,7 @@ useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
   .filter-actions { flex-basis: 100%; }
   .pagination-bar { flex-wrap: wrap; gap: 10px; }
   .pager { margin-left: 0; max-width: 100%; overflow-x: auto; }
-  .panel-footer { flex-wrap: wrap; }
+  .panel-footer { flex-wrap: wrap; flex-wrap: wrap; }
 }
 
 /* 详情弹窗: 内容区自管滚动, 去掉 el-dialog 默认内边距 */

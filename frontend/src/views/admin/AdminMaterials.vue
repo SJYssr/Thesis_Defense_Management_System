@@ -4,12 +4,18 @@ import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vu
 import FileDownload from '@/components/FileDownload.vue'
 import { downloadBlob } from '@/utils/download'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import SubmissionChanged from '@/components/SubmissionChanged.vue'
+import { useMaterialReview, type MaterialSubmission } from '@/utils/useMaterialReview'
 import { materialApi } from '@/api/business'
 import { STAT_ICONS } from '@/components/statIcons'
 
 interface MaterialFile { id: number; file_id: number; material_type: string; material_type_cn: string; original_name: string; size: number; url: string }
-interface MaterialRow { id: number; student_name: string; student_no: string; college_name: string | null; major_name: string | null; teacher_name: string | null; academic_year: string | null; status: string; status_cn: string; review_comment: string | null; submitted_at: string | null; files: MaterialFile[] }
+interface MaterialRow extends MaterialSubmission {
+  plagiarism_rate: number | null
+  plagiarism_source: string | null
+  plagiarism_report_file_id: number | null
+  plagiarism_report_name: string | null
+  student_name: string; student_no: string; college_name: string | null; major_name: string | null; teacher_name: string | null; academic_year: string | null; status_cn: string; review_comment: string | null; submitted_at: string | null; files: MaterialFile[] }
 interface Option { id: number; name: string; college_id?: number }
 
 const loading = ref(false)
@@ -40,10 +46,16 @@ const statCards = computed(() => [
 const majorOptions = computed(() => filters.value.majors.filter(m => !query.collegeId || m.college_id === query.collegeId))
 const detailVisible = ref(false)
 const detail = ref<MaterialRow | null>(null)
-const reviewVisible = ref(false)
-const reviewRow = ref<MaterialRow | null>(null)
-const comment = ref('')
-const reviewing = ref(false)
+const { visible: reviewVisible, detail: reviewRow, failed: reviewFailed, openReview,
+  retry, comment, previous, reviewing, review, batching, batch } = useMaterialReview<MaterialRow>('admin', async (id, signal) => {
+  const { data } = await materialApi.adminList({ record_id: id, page: 1, page_size: 1 }, signal)
+  const record = data.items.find((item: MaterialRow) => item.id === id)
+  if (!record) throw new Error('毕业材料不存在')
+  return record
+}, async () => {
+  selected.value = []
+  await Promise.all([load(), loadStats()])
+})
 
 function params(extra: Record<string, unknown> = {}) {
   return { page: page.value, page_size: pageSize.value, status: applied.value.status || undefined,
@@ -92,35 +104,9 @@ watch(pageSize, () => {
 })
 watch(page, () => { load() })
 watch(() => query.collegeId, () => { query.majorId = undefined })
-function openReview(row: MaterialRow) { reviewRow.value = row; comment.value = ''; reviewVisible.value = true }
 function selectMobile(row: MaterialRow, checked: boolean) {
   selected.value = checked ? [...selected.value.filter(item => item.id !== row.id), row]
     : selected.value.filter(item => item.id !== row.id)
-}
-async function review(approve: boolean) {
-  if (!reviewRow.value) return
-  if (!approve && !comment.value.trim()) { ElMessage.warning('驳回时请填写审核意见'); return }
-  reviewing.value = true
-  try {
-    if (approve) await materialApi.adminApprove(reviewRow.value.id, comment.value || undefined)
-    else await materialApi.adminReject(reviewRow.value.id, comment.value)
-    ElMessage.success(approve ? '审核通过' : '已驳回')
-    reviewVisible.value = false
-    await Promise.all([load(), loadStats()])
-  } finally { reviewing.value = false }
-}
-async function batchApprove() {
-  const pending = selected.value.filter(r => r.status === 'SUBMITTED')
-  if (!pending.length) { ElMessage.warning('请先勾选待审核的材料'); return }
-  try {
-    await ElMessageBox.confirm(`确认通过选中的 ${pending.length} 份待审核材料？`, '批量审核', { type: 'warning' })
-  } catch {
-    return
-  }
-  for (const row of pending) await materialApi.adminApprove(row.id)
-  ElMessage.success(`已审核 ${pending.length} 份材料`)
-  selected.value = []
-  await Promise.all([load(), loadStats()])
 }
 function csvCell(value: unknown) { return `"${String(value ?? '').replaceAll('"', '""')}"` }
 async function exportCsv() {
@@ -139,7 +125,7 @@ async function exportCsv() {
 }
 onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStats()]) })
 
-useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.value, row => {
+useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.value || batching.value, row => {
   detail.value = row as MaterialRow
   detailVisible.value = true
 }, materialApi.adminList)
@@ -167,9 +153,9 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
       <div class="filter-actions"><el-button type="primary" @click="search">查询</el-button><el-button @click="reset">重置</el-button></div>
     </div>
     <div class="table-card">
-      <div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button @click="exportCsv">导出数据</el-button><el-button @click="batchApprove">批量审核</el-button></div></div>
+      <div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button @click="exportCsv">导出数据</el-button><el-button :loading="batching" @click="batch(selected, true)">批量通过</el-button></div></div>
       <el-table v-loading="loading" :data="rows" class="mat-table" @selection-change="(value: MaterialRow[]) => selected = value" empty-text="暂无符合条件的材料记录">
-        <el-table-column type="selection" width="38" />
+        <el-table-column type="selection" width="38" :selectable="(row: MaterialRow) => row.status === 'SUBMITTED' && !batching" />
         <el-table-column type="index" label="序号" width="44" align="center" :index="(i: number) => (page - 1) * pageSize + i + 1" />
         <el-table-column label="学生" min-width="102">
           <template #default="{ row }"><div class="cell-stack"><strong>{{ row.student_name }}</strong><small>{{ row.student_no }}</small></div></template>
@@ -189,7 +175,7 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
       <div class="material-mobile-list">
         <div v-if="!rows.length" class="mobile-empty">暂无符合条件的材料记录</div>
         <article v-for="row in rows" :key="row.id" class="material-mobile-item">
-          <div class="mobile-top"><el-checkbox :model-value="selected.some(item => item.id === row.id)" :disabled="row.status !== 'SUBMITTED'" @change="(checked: string | number | boolean) => selectMobile(row, Boolean(checked))" /><strong>{{ row.student_name }} <small>{{ row.student_no }}</small></strong><span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending' : row.status === 'DRAFT' ? 's-missing' : 's-failed'">{{ row.status_cn }}</span></div>
+          <div class="mobile-top"><el-checkbox :model-value="selected.some(item => item.id === row.id)" :disabled="batching || row.status !== 'SUBMITTED'" @change="(checked: string | number | boolean) => selectMobile(row, Boolean(checked))" /><strong>{{ row.student_name }} <small>{{ row.student_no }}</small></strong><span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending' : row.status === 'DRAFT' ? 's-missing' : 's-failed'">{{ row.status_cn }}</span></div>
           <p class="mobile-meta">{{ row.college_name || '学院未设置' }} · {{ row.major_name || '专业未设置' }} · {{ row.academic_year || '学年未设置' }}</p>
           <p class="mobile-files">{{ row.files.map(f => f.original_name).join('、') || '暂无文件' }}</p>
           <p class="mobile-meta">提交：{{ row.submitted_at?.replace('T', ' ').slice(0, 16) || '未提交' }}</p>
@@ -206,7 +192,33 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
         <el-button v-if="detail?.status === 'SUBMITTED'" type="primary" @click="openReview(detail); detailVisible = false">审核材料</el-button>
       </template>
     </el-dialog>
-    <el-dialog v-model="reviewVisible" :title="`审核 ${reviewRow?.student_name || ''} 的毕业材料`" width="520px"><el-input v-model="comment" type="textarea" :rows="4" placeholder="审核意见（驳回时必填）" /><template #footer><el-button :loading="reviewing" @click="review(false)">驳回</el-button><el-button type="primary" :loading="reviewing" @click="review(true)">通过</el-button></template></el-dialog>
+    <el-dialog v-model="reviewVisible" :title="`审核 ${reviewRow?.student_name || ''} 的毕业材料`" width="580px" destroy-on-close>
+      <div v-if="reviewFailed" role="status">详情加载失败。<el-button link type="primary" @click="retry">重试</el-button></div>
+      <el-skeleton v-else-if="!reviewRow" :rows="4" aria-label="正在读取毕业材料" aria-busy="true" />
+      <template v-else>
+        <SubmissionChanged :draft="previous" :can-restore="!comment && reviewRow.status === 'SUBMITTED' && !reviewing"
+          @restore="comment = previous || ''" />
+        <p>{{ reviewRow.student_no }} · {{ reviewRow.status_cn }} · {{ reviewRow.submitted_at?.replace('T', ' ').slice(0, 19) || '暂无提交时间' }}</p>
+        <p v-if="reviewRow.plagiarism_rate != null">查重率 {{ reviewRow.plagiarism_rate }}% · {{ reviewRow.plagiarism_source || '未注明平台' }}</p>
+        <FileDownload v-if="reviewRow.plagiarism_report_file_id" :file-id="reviewRow.plagiarism_report_file_id"
+          :filename="reviewRow.plagiarism_report_name || '查重报告'">下载查重报告</FileDownload>
+        <div v-for="file in reviewRow.files" :key="file.id" class="detail-file">
+          <span>{{ file.material_type_cn }} · {{ file.original_name }}</span>
+          <FileDownload :file-id="file.file_id" :filename="file.original_name" />
+        </div>
+        <el-input v-if="reviewRow.status === 'SUBMITTED'" v-model="comment" :disabled="reviewing" type="textarea"
+          :rows="4" maxlength="500" show-word-limit placeholder="审核意见（退回或驳回时必填）" />
+        <p v-else-if="reviewRow.review_comment">{{ reviewRow.review_comment }}</p>
+      </template>
+      <template #footer>
+        <template v-if="reviewRow?.status === 'SUBMITTED'">
+          <el-button :loading="reviewing" @click="review('reject')">驳回</el-button>
+          <el-button type="warning" plain :loading="reviewing" @click="review('request_revision')">退回修改</el-button>
+          <el-button type="primary" :loading="reviewing" @click="review('approve')">通过</el-button>
+        </template>
+        <el-button v-else @click="reviewVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 

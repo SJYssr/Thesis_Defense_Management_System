@@ -15,7 +15,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.ai.vector.store import vector_store
-from app.core.exceptions import BusinessException, ResourceNotFoundException, register_exception_handlers
+from app.core.exceptions import (
+    BusinessException,
+    ConflictException,
+    ResourceNotFoundException,
+    register_exception_handlers,
+)
 from app.core.permissions import CurrentUser, require_teacher
 from app.db.base import Base
 from app.db.session import get_db
@@ -235,6 +240,51 @@ class ThesisVersionTest(unittest.TestCase):
         self.db.expire_all()
         records = self.db.execute(select(ReviewRecord)).scalars().all()
         self.assertEqual([r.action for r in records], ["SUBMIT"], "提交留痕只能一条")
+
+    def test_same_files_resubmitted_at_same_time_still_require_a_new_review(self):
+        draft = json.loads(self._upload().body)["data"]
+        with patch.object(material_router.sm, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 6, 1, 12, 0)
+            first = json.loads(material_router.submit_material(
+                STUDENT, self.db, expected_submission=draft["submission_key"]).body)["data"]
+            withdrawn = json.loads(material_router.withdraw_material(
+                STUDENT, self.db, expected_submission=first["submission_key"]).body)["data"]
+            second = json.loads(material_router.submit_material(
+                STUDENT, self.db, expected_submission=withdrawn["submission_key"]).body)["data"]
+        self.assertEqual(first["submitted_at"], second["submitted_at"])
+        self.assertEqual(first["files"], second["files"])
+        self.assertNotEqual(first["submission_key"], second["submission_key"])
+        for decision in ("approve", "reject", "request_revision"):
+            with self.assertRaises(ConflictException):
+                _review_material(self.db, first["id"], TEACHER, decision, "旧意见", first["submission_key"])
+            self.db.rollback()
+        with self.assertRaises(ConflictException):
+            material_router.withdraw_material(STUDENT, self.db, expected_submission=first["submission_key"])
+        self.db.rollback()
+        self.assertEqual(self.db.get(GraduationMaterial, first["id"]).status, "SUBMITTED")
+        self.assertIsNone(self.db.scalar(select(ReviewRecord).where(ReviewRecord.comment == "旧意见")))
+        result = _review_material(self.db, second["id"], TEACHER, "approve", "核对完毕", second["submission_key"])
+        self.assertEqual(result["status"], "APPROVED")
+        with self.assertRaises(ConflictException):
+            _review_material(self.db, second["id"], TEACHER, "reject", "重复操作", second["submission_key"])
+
+    def test_student_rechecks_attachments_and_plagiarism_before_submitting(self):
+        draft = json.loads(self._upload().body)["data"]
+        changed = json.loads(self._upload("修改稿.pdf").body)["data"]
+        with self.assertRaises(ConflictException):
+            material_router.submit_material(STUDENT, self.db, expected_submission=draft["submission_key"])
+        self.db.rollback()
+        updated = json.loads(material_router.update_plagiarism(
+            material_router.PlagiarismUpdateRequest(plagiarism_rate=7.25), STUDENT, self.db).body)["data"]
+        with self.assertRaises(ConflictException):
+            material_router.submit_material(STUDENT, self.db, expected_submission=changed["submission_key"])
+        self.db.rollback()
+        submitted = json.loads(material_router.submit_material(
+            STUDENT, self.db, expected_submission=updated["submission_key"]).body)["data"]
+        self.assertEqual(submitted["status"], "SUBMITTED")
+        outsider = CurrentUser(id=3, username="other", real_name="导师乙", role="TEACHER", profile_id=99)
+        with self.assertRaises(ResourceNotFoundException):
+            _review_material(self.db, submitted["id"], outsider, "approve", None, draft["submission_key"])
 
     def test_non_thesis_upload_does_not_touch_thesis_documents(self):
         self._upload("v1.pdf")
