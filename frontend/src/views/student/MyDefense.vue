@@ -86,7 +86,7 @@ function seatTagType(status: string): 'warning' | 'success' | 'danger' | 'info' 
 const STEP_CN = ['材料审核', '已排期', '已答辩', '评审中', '结论已发布']
 function currentStep(s: any) {
   if (s.result?.status === 'PUBLISHED') return 4
-  if (s.result) return 3
+  if (s.result || s.phase === 'SCORES_SUBMITTED') return 3
   if (s.assignment.seat_status === 'ATTENDED') return 2
   return 1
 }
@@ -200,6 +200,11 @@ useWorkflowRefresh(() => Promise.all([section.refresh(), loadDeferrals()]),
         <template v-else-if="['WITHDRAWN', 'UNDER_REVIEW'].includes(s.result?.status)">
           <strong>成绩复核中</strong><span class="muted">评审结论正在复核，复核完成后将重新发布。</span>
         </template>
+        <template v-else-if="s.phase === 'SCORES_SUBMITTED'">
+          <strong>待学院核对</strong><span class="muted">评委评分已齐备，正式结论发布后将在此显示。</span>
+        </template>
+        <template v-else-if="s.phase === 'CHECK_IN'"><strong>答辩已开始，请按安排到场</strong></template>
+        <template v-else-if="s.phase === 'AWAITING_ATTENDANCE'"><strong>请联系学院核对出席记录</strong></template>
         <template v-else-if="s.assignment.seat_status === 'ATTENDED'">
           <strong>评审中</strong><span class="muted">结论尚未发布，发布后将在此显示成绩与决定。</span>
         </template>
@@ -212,7 +217,7 @@ useWorkflowRefresh(() => Promise.all([section.refresh(), loadDeferrals()]),
         <el-button type="primary" size="small" :disabled="ackingId !== null" :loading="ackingId === s.assignment.id" @click="ack(s)">确认已读</el-button>
       </div>
       <div class="card-foot acknowledged" v-else-if="s.assignment.acknowledged_at">
-        <el-button v-if="s.assignment.seat_status === 'SCHEDULED'" size="small" text type="warning" style="margin-right:10px" @click="openDeferralDialog(s)">申请缓答辩</el-button>
+        <el-button v-if="['PUBLISHED', 'IN_PROGRESS'].includes(s.status) && s.assignment.seat_status === 'SCHEDULED'" size="small" text type="warning" style="margin-right:10px" @click="openDeferralDialog(s)">申请缓答辩</el-button>
         已于 {{ s.assignment.acknowledged_at.replace('T', ' ').slice(0, 16) }} 确认
       </div>
     </div>

@@ -11,7 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.business import GraduationCycle, GraduationSchedule
-from app.models.defense import DefenseAssignment, DefenseResult, DefenseSession
+from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseResult, DefenseSession, ExaminerScore
 
 log = logging.getLogger("app.cycle")
 
@@ -112,6 +112,36 @@ def list_cycles(db: Session, student_id: int) -> list[GraduationCycle]:
     ).scalars().all())
 
 
+def latest_final_result(db: Session, cycle_id: int, *, lock: bool = False) -> DefenseResult | None:
+    """按流程取最新正式终期结论。先取最新再判断是否已发布，避免撤回后复活旧成绩。"""
+    stmt = select(DefenseResult).where(
+        DefenseResult.cycle_id == cycle_id, DefenseResult.stage == "FINAL",
+    ).order_by(DefenseResult.id.desc()).limit(1)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(stmt)
+
+
+def attendance_phase(db: Session, seat: DefenseAssignment, session: DefenseSession) -> str:
+    """对学生只展示当前阶段，未发布的评委分、姓名与评语均不进入快照。"""
+    if seat.seat_status in {"ABSENT", "POSTPONED", "RETAKE"}:
+        return seat.seat_status
+    if session.status == "PUBLISHED":
+        return "SCHEDULED"
+    if seat.seat_status == "ATTENDED":
+        submitted = select(ExaminerScore.examiner_id).where(
+            ExaminerScore.assignment_id == seat.id, ExaminerScore.status == "SUBMITTED",
+        )
+        total, received = db.execute(select(
+            func.count(DefenseExaminer.id),
+            func.count(DefenseExaminer.id).filter(DefenseExaminer.teacher_id.in_(submitted)),
+        ).where(DefenseExaminer.session_id == session.id)).one()
+        if total and total == received:
+            return "SCORES_SUBMITTED"
+        return "SCORING"
+    return "CHECK_IN" if session.status == "IN_PROGRESS" else "AWAITING_ATTENDANCE"
+
+
 def formal_defense_snapshot(db: Session, student_id: int, academic_year: str | None = None) -> dict:
     """学生正式终期答辩结论快照(仅 PUBLISHED 的结论对外可见分数与决定).
 
@@ -120,35 +150,32 @@ def formal_defense_snapshot(db: Session, student_id: int, academic_year: str | N
     """
     cycle = get_active_cycle(db, student_id)
     result = None
-    pending_status = "NOT_SCHEDULED"
+    phase = "NOT_SCHEDULED"
+    acknowledged_at = None
     if cycle is not None:
-        result = db.execute(
-            select(DefenseResult)
-            .where(
-                DefenseResult.cycle_id == cycle.id,
-                DefenseResult.stage == "FINAL",
-                DefenseResult.status == "PUBLISHED",
-            )
-            .order_by(DefenseResult.id.desc())
-        ).scalars().first()
-        if result is None:
-            result = db.execute(select(DefenseResult).where(
-                DefenseResult.cycle_id == cycle.id, DefenseResult.stage == "FINAL"
-            ).order_by(DefenseResult.id.desc())).scalars().first()
-        if result is None:
-            session = db.execute(select(DefenseSession)
-                                 .join(DefenseAssignment, DefenseAssignment.session_id == DefenseSession.id)
-                                 .where(DefenseAssignment.cycle_id == cycle.id,
-                                        DefenseSession.stage == "FINAL",
-                                        DefenseSession.status.notin_(["DRAFT", "CANCELLED"]))
-                                 .order_by(DefenseSession.starts_at.desc())).scalars().first()
-            if session is not None:
-                pending_status = "SCHEDULED" if session.status == "PUBLISHED" else "UNDER_REVIEW"
+        result = latest_final_result(db, cycle.id)
+        # 补答辩另有席位。排期公开前保留历史结论，公开后首页优先提示新场次。
+        latest = db.execute(select(DefenseAssignment, DefenseSession)
+                            .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+                            .where(DefenseAssignment.cycle_id == cycle.id, DefenseSession.stage == "FINAL",
+                                   DefenseSession.status.in_(["PUBLISHED", "IN_PROGRESS", "FINISHED"]))
+                            .order_by(DefenseAssignment.id.desc()).limit(1)).first()
+        if latest is not None:
+            seat, session = latest
+            if (result and seat.id > result.assignment_id and seat.is_retake
+                    and not (result.status == "PUBLISHED" and result.decision == "PASS")):
+                result = None
+            if result is None or result.assignment_id == seat.id:
+                acknowledged_at = seat.acknowledged_at
+                phase = attendance_phase(db, seat, session)
+        if result is not None:
+            phase = result.status
     published = result is not None and result.status == "PUBLISHED"
     return {
         "academic_year": cycle.academic_year if cycle is not None else (academic_year or academic_year_for(db)),
         "cycle_id": cycle.id if cycle is not None else None,
-        "status": result.status if result else pending_status,
+        "status": phase,
+        "acknowledged_at": acknowledged_at.isoformat() if acknowledged_at else None,
         "decision": result.decision if published else None,
         "score": result.score if published else None,
         "published_at": result.published_at.isoformat() if published and result.published_at else None,
