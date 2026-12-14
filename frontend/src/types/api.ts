@@ -270,6 +270,8 @@ export interface ArchiveEligibleFile {
  * 不要自己另拼一套条件文案 —— 判定口径只由后端 progress/material 汇总给出。
  */
 export interface ArchiveEligibility {
+  review_version: number
+  suggested: { title: string | null; files: ArchiveSuggestedFile[] } | null
   eligible: boolean
   reason: string | null
   cycle_id: number | null
@@ -282,8 +284,24 @@ export interface ArchiveEligibility {
   files: ArchiveEligibleFile[]
 }
 
+export interface ArchiveSuggestedFile extends ArchiveEligibleFile {
+  file_role: ArchiveFileRole
+}
+
+export interface ArchiveCandidate {
+  cycle_id: number
+  academic_year: string
+  student_name: string
+  student_no: string
+  topic_title: string | null
+  review_version: number
+  files: ArchiveSuggestedFile[]
+}
+
 /** P9: POST /student/archive/packages 请求体(至少 1 个文件, 由后端 min_length=1 兜底) */
 export interface ArchiveSubmitPayload {
+  expected_cycle_id: number
+  expected_review: number
   title?: string
   abstract?: string
   keywords?: string

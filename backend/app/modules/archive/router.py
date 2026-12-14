@@ -24,9 +24,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
+from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin, require_student
-from app.core.response import ResponseUtil
+from app.core.response import ResponseUtil, page_dict
 from app.db.session import get_db
 from app.models.ai import AIDocument
 from app.models.business import (
@@ -47,10 +47,12 @@ from app.models.defense import (
 from app.models.enums import ArchiveStatus, BusinessType, ConsentVisibility, ResultStatus
 from app.models.system import OperationLog, ReviewRecord, SysFile, TopicAttachment
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+from app.modules.archive.workflow import approved_files, candidates, package_versions, verify_package
 from app.shared import state_machine as sm
 from app.shared.cycle import get_active_cycle
 from app.shared.query import paginate
 from app.shared.storage import storage
+from app.shared.workflow_notifications import notify_workflow
 
 router = APIRouter(tags=["Archive"])
 
@@ -211,12 +213,18 @@ def archive_transition(db: Session, pkg: ArchivePackage, action: str, actor: Cur
     return sm.transition(db, sm.ARCHIVE, pkg, action, actor, comment=comment)
 
 
+class StudentArchiveFile(BaseModel):
+    file_id: int
+    file_role: str = Field(default="OTHER", max_length=32)
+
+
 class ArchiveCreate(BaseModel):
     cycle_id: int
+    expected_review: int | None = Field(default=None, ge=0)
     title: str | None = Field(default=None, max_length=255)
     abstract: str | None = None
     keywords: str | None = Field(default=None, max_length=500)
-    files: list[dict] = Field(min_length=1, description='[{"file_id":1,"file_role":"THESIS"}]')
+    files: list[StudentArchiveFile] = Field(min_length=1, description='[{"file_id":1,"file_role":"THESIS"}]')
 
 
 def _validate_archive_eligible(
@@ -245,6 +253,23 @@ def _validate_archive_eligible(
     return cycle, row
 
 
+@router.get("/admin/archive-candidates")
+def archive_candidates(academic_year: str | None = None, keyword: str | None = None,
+                       page: Annotated[int, Query(ge=1)] = 1, page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+                       user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    rows, total = candidates(db, academic_year, keyword, page, page_size)
+    return ResponseUtil.page(rows, total, page, page_size)
+
+
+def _notify_student(db: Session, pkg: ArchivePackage, title: str, content: str) -> None:
+    notify_workflow(db, student_id=pkg.student_id, title=title, content=content,
+                    business_type=BusinessType.ARCHIVE_PACKAGE.value, business_id=pkg.id)
+
+
+def _notify_archived(db: Session, pkg: ArchivePackage) -> None:
+    _notify_student(db, pkg, "毕业成果已归档", "学院已确认归档。可查看成果文件与公开范围，默认保持私有。")
+
+
 @router.post("/archive-packages")
 def create_archive(body: ArchiveCreate, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     """提交归档(幂等): 按 cycle_id 取既有记录, 按状态决定复用还是明确报错(D28).
@@ -256,6 +281,7 @@ def create_archive(body: ArchiveCreate, user: CurrentUser = Depends(require_admi
     pkg = db.execute(
         select(ArchivePackage).where(ArchivePackage.cycle_id == body.cycle_id).with_for_update()
     ).scalars().first()
+    verify_package(db, pkg, body.expected_review)
     if pkg is not None:
         if pkg.status == ArchiveStatus.ARCHIVED.value:
             raise BusinessException("该流程已存在有效归档包")
@@ -263,6 +289,8 @@ def create_archive(body: ArchiveCreate, user: CurrentUser = Depends(require_admi
             raise BusinessException("该流程归档正在处理中, 请勿重复提交")
         if pkg.status != ArchiveStatus.REVOKED.value:  # 未知状态不猜, 交给数据修复
             raise BusinessException(f"归档包状态异常({pkg.status}), 无法重新提交")
+    files = _resolve_files(db, cycle, body.files)
+    if pkg is not None:
         # REVOKED → 复用同一条记录重新提交(文件快照整体替换)
         db.execute(delete(ArchiveFile).where(ArchiveFile.package_id == pkg.id))
     else:
@@ -282,18 +310,13 @@ def create_archive(body: ArchiveCreate, user: CurrentUser = Depends(require_admi
     pkg.teacher_id = pkg.teacher_id or cycle.teacher_id
     archive_transition(db, pkg, "submit", user)  # REVOKED → PENDING(新建对象则保持 PENDING)
 
-    for f in body.files:
-        file_id = f.get("file_id")
-        role = f.get("file_role") or "OTHER"
-        sf = db.get(SysFile, file_id)
-        if sf is None or sf.deleted_at is not None:
-            raise ResourceNotFoundException(f"文件#{file_id}不存在")
-        db.add(ArchiveFile(package_id=pkg.id, file_id=file_id, file_role=role,
-                           version=1, sha256=sf.sha256))
+    for sf, role in files:
+        db.add(ArchiveFile(package_id=pkg.id, file_id=sf.id, file_role=role, version=1, sha256=sf.sha256))
     # 归档由管理员一次性提交并批准: 接口本身即 require_admin, 且归档前置条件(结论已发布且通过、
     # 材料已通过)已在 _validate_archive_eligible 中校验, 故同一事务内完成 approve → ARCHIVED。
     archive_transition(db, pkg, "approve", user)
     _recompute_progress(db, cycle.id)
+    _notify_archived(db, pkg)
     db.add(OperationLog(user_id=user.id, module="ARCHIVE", action="CREATE_PACKAGE",
                         detail=f"归档流程#{body.cycle_id}, 文件数{len(body.files)}"))
     db.commit()
@@ -307,12 +330,9 @@ def create_archive(body: ArchiveCreate, user: CurrentUser = Depends(require_admi
 _STUDENT_FILE_LIMIT = 50
 
 
-class StudentArchiveFile(BaseModel):
-    file_id: int
-    file_role: str = Field(default="OTHER", max_length=32)
-
-
 class StudentArchiveSubmit(BaseModel):
+    expected_cycle_id: int | None = Field(default=None, gt=0)
+    expected_review: int | None = Field(default=None, ge=0)
     title: str | None = Field(default=None, max_length=255)
     abstract: str | None = None
     keywords: str | None = Field(default=None, max_length=500)
@@ -344,6 +364,28 @@ def _cycle_archive_file_ids(cycle_id: int):
 def _eligible_file_condition(cycle_id: int | None):
     free = _unreferenced_condition()
     return free if cycle_id is None else free | SysFile.id.in_(_cycle_archive_file_ids(cycle_id))
+
+
+def _resolve_files(db: Session, cycle: GraduationCycle, files: list[StudentArchiveFile]) -> list[tuple[SysFile, str]]:
+    """学生和管理员代办使用同一文件归属校验。替换旧快照、落库前先验证整组文件。"""
+    ids = [item.file_id for item in files]
+    if len(set(ids)) != len(ids):
+        raise BusinessException("同一文件不能重复归档")
+    owner = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id))
+    actual = {f.id: f for f in db.scalars(select(SysFile).where(SysFile.id.in_(ids)).order_by(SysFile.id)
+                                          .with_for_update().execution_options(populate_existing=True))}
+    eligible = set(db.scalars(select(SysFile.id).where(SysFile.id.in_(ids), _eligible_file_condition(cycle.id))))
+    result = []
+    for item in files:
+        sf = actual.get(item.file_id)
+        if sf is None or sf.deleted_at is not None:
+            raise ResourceNotFoundException(f"文件#{item.file_id}不存在")
+        if not owner or sf.uploader_id != owner:
+            raise PermissionDeniedException(f"文件#{item.file_id}不是本人上传，不能用于归档")
+        if sf.id not in eligible:
+            raise BusinessException(f"文件#{sf.id}已关联其他业务，请选择当前毕业流程的归档文件")
+        result.append((sf, item.file_role or "OTHER"))
+    return result
 
 
 @router.get("/student/archive/eligibility")
@@ -379,6 +421,11 @@ def student_archive_eligibility(user: CurrentUser = Depends(require_student), db
     )
     return ResponseUtil.success({
         "eligible": eligible,
+        "review_version": package_versions(db, [pkg.id]).get(pkg.id, 0) if pkg else 0,
+        "suggested": {
+            "title": db.scalar(select(GraduationTopic.title).where(GraduationTopic.id == cycle.topic_id)),
+            "files": approved_files(db, [cycle.id]).get(cycle.id, []),
+        } if eligible and cycle and not pkg else None,
         "reason": reason,
         "cycle_id": cycle.id if cycle is not None else None,
         "academic_year": cycle.academic_year if cycle is not None else None,
@@ -413,11 +460,14 @@ def submit_archive_package(body: StudentArchiveSubmit, user: CurrentUser = Depen
         raise BusinessException("当前没有进行中的毕业流程实例, 无法提交归档")
     if cycle.student_id != user.profile_id:
         raise PermissionDeniedException("只能提交本人的归档")
+    if body.expected_cycle_id is not None and cycle.id != body.expected_cycle_id:
+        raise ConflictException("毕业流程已切换，请重新核对归档材料")
     cycle, result = _validate_archive_eligible(db, cycle.id, lock=True)
 
     pkg = db.execute(
         select(ArchivePackage).where(ArchivePackage.cycle_id == cycle.id).with_for_update()
     ).scalars().first()
+    verify_package(db, pkg, body.expected_review)
     if pkg is not None:
         if pkg.status == ArchiveStatus.ARCHIVED.value:
             raise BusinessException("该流程已完成归档")
@@ -425,23 +475,7 @@ def submit_archive_package(body: StudentArchiveSubmit, user: CurrentUser = Depen
             raise BusinessException("归档申请审核中, 请勿重复提交")
         if pkg.status != ArchiveStatus.REVOKED.value:  # 未知状态不猜, 交给数据修复
             raise BusinessException(f"归档包状态异常({pkg.status}), 无法重新提交")
-    file_ids = [item.file_id for item in body.files]
-    if len(set(file_ids)) != len(file_ids):
-        raise BusinessException("同一文件不能重复归档")
-    eligible_ids = set(db.scalars(select(SysFile.id).where(
-        SysFile.id.in_(file_ids),
-        _eligible_file_condition(cycle.id),
-    )))
-    resolved: list[tuple[SysFile, str]] = []
-    for item in body.files:
-        sf = db.get(SysFile, item.file_id)
-        if sf is None or sf.deleted_at is not None:
-            raise ResourceNotFoundException(f"文件#{item.file_id}不存在")
-        if sf.uploader_id != user.id:
-            raise PermissionDeniedException(f"文件#{item.file_id}不是本人上传, 不能用于归档")
-        if sf.id not in eligible_ids:
-            raise BusinessException(f"文件#{sf.id}已关联其他业务，请选择当前毕业流程的归档文件")
-        resolved.append((sf, item.file_role or "OTHER"))
+    resolved = _resolve_files(db, cycle, body.files)
 
     if pkg is None:
         # 新建推迟到文件校验之后: 否则校验失败会在 session 里留下一个空 PENDING 包
@@ -470,6 +504,8 @@ def submit_archive_package(body: StudentArchiveSubmit, user: CurrentUser = Depen
                            version=1, sha256=sf.sha256))
     db.add(OperationLog(user_id=user.id, username=user.username, module="ARCHIVE", action="SUBMIT_PACKAGE",
                         detail=f"归档流程#{cycle.id}, 文件数{len(resolved)}"))
+    notify_workflow(db, admins=True, title="有新的归档申请", content=f"{cycle.academic_year} 学年有一份毕业成果待确认。",
+                    business_type=BusinessType.ARCHIVE_PACKAGE.value, business_id=pkg.id)
     db.commit()
     return ResponseUtil.success(_package_item(db, pkg, viewer=user), message="归档申请已提交, 等待学院确认")
 
@@ -497,6 +533,7 @@ def _keyword_condition(keyword: str, identity_visible):
 def search_packages(academic_year: str | None = None, college_id: int | None = None, major_id: int | None = None,
                     teacher_id: int | None = None, keyword: str | None = None,
                     status: Literal["PENDING", "ARCHIVED", "REVOKED"] | None = None,
+                    mine: bool = False, public_only: bool = False, include_summary: bool = False,
                     page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                     user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     """检索归档: 权限过滤 + 条件筛选全部在 SQL 层完成, 之后才分页(docs §1.2/§5, D33).
@@ -516,7 +553,13 @@ def search_packages(academic_year: str | None = None, college_id: int | None = N
         # 本人全部 + 已公开(任意明)他人
         public_ids = select(ArchiveConsent.package_id).where(ArchiveConsent.revoked_at.is_(None))
         own_ids = select(GraduationCycle.id).where(GraduationCycle.student_id == user.profile_id)
-        conds.append(ArchivePackage.cycle_id.in_(own_ids) | ArchivePackage.id.in_(public_ids))
+        own = ArchivePackage.cycle_id.in_(own_ids)
+        if mine:
+            conds.append(own)
+        elif public_only:
+            conds.extend([~own, ArchivePackage.id.in_(public_ids), ArchivePackage.status == ArchiveStatus.ARCHIVED.value])
+        else:
+            conds.append(own | ArchivePackage.id.in_(public_ids))
         identity_visible = ArchivePackage.cycle_id.in_(own_ids) | ArchivePackage.id.in_(full_text_ids)
     else:  # TEACHER: 本人指导学生 + 本人任评委的场次 + 已公开
         public_ids = select(ArchiveConsent.package_id).where(ArchiveConsent.revoked_at.is_(None))
@@ -547,24 +590,39 @@ def search_packages(academic_year: str | None = None, college_id: int | None = N
         ))
     if teacher_id:
         conds.append(GraduationCycle.teacher_id == teacher_id)
-    if status:
-        # 下推 SQL: total 与 items 同口径, 不在内存里筛状态
-        conds.append(ArchivePackage.status == status)
-
     text = (keyword or "").strip()
     if text:
         conds.append(_keyword_condition(text, identity_visible))
 
-    stmt = (select(ArchivePackage)
+    stmt = (select(ArchivePackage.id)
             .join(GraduationCycle, GraduationCycle.id == ArchivePackage.cycle_id)
             .order_by(ArchivePackage.id.desc()))
-    rows, total = paginate(db, stmt, page=page, size=page_size, filters=conds)
-    return ResponseUtil.page([_package_item(db, pkg, viewer=user) for pkg in rows], total, page, page_size)
+    filters = [*conds, ArchivePackage.status == status] if status else conds
+    ids, total = paginate(db, stmt, page=page, size=page_size, filters=filters)
+    # 先取所展示版本，再取快照。两次读取之间如发生重交，写入只能因版本过期而被拒。
+    admin = user.role == "ADMIN"
+    versions = package_versions(db, ids) if admin else {}
+    rows = db.scalars(select(ArchivePackage).where(ArchivePackage.id.in_(ids))
+                      .order_by(ArchivePackage.id.desc()).execution_options(populate_existing=True)) if ids else []
+    items = []
+    for pkg in rows:
+        item = _package_item(db, pkg, viewer=user)
+        if admin:
+            item["review_version"] = versions.get(pkg.id, 0)
+        items.append(item)
+    data = page_dict(items, total, page, page_size)
+    if admin and include_summary:
+        data["pending_total"] = total if status == ArchiveStatus.PENDING.value else db.scalar(
+            select(func.count()).select_from(ArchivePackage)
+            .join(GraduationCycle, GraduationCycle.id == ArchivePackage.cycle_id)
+            .where(*conds, ArchivePackage.status == ArchiveStatus.PENDING.value))
+    return ResponseUtil.success(data)
 
 
 @router.get("/archive-packages/{package_id}")
 def package_detail(package_id: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    pkg = db.get(ArchivePackage, package_id)
+    version = package_versions(db, [package_id]).get(package_id, 0) if user and user.role == "ADMIN" else None
+    pkg = db.get(ArchivePackage, package_id, populate_existing=True)
     if pkg is None:
         raise ResourceNotFoundException("归档包不存在")
     cycle = db.get(GraduationCycle, pkg.cycle_id)
@@ -575,6 +633,8 @@ def package_detail(package_id: int, user: CurrentUser = Depends(get_current_user
         .where(ArchiveFile.package_id == package_id)
     ).all()
     # 文件清单与敏感字段同一口径: 有权者(本人/导师/评委/管理员)或作者已授权公开全文
+    if version is not None:
+        item["review_version"] = version
     item["can_download"] = view.can_download(pkg.status)
     item["files"] = [{
         "id": af.id, "file_id": f.id, "file_role": af.file_role, "sha256": af.sha256,
@@ -810,11 +870,10 @@ def _recompute_progress(db: Session, cycle_id: int | None) -> None:
 
 
 @router.post("/archive-packages/{package_id}/revoke")
-def revoke_package(package_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+def revoke_package(package_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db),
+                   expected_review: int | None = None):
     """管理员撤回归档: 归档记录保留, 撤回公开授权(roadmap P3: 保留下载审计和撤回公开入口)."""
-    pkg = db.get(ArchivePackage, package_id)
-    if pkg is None:
-        raise ResourceNotFoundException("归档包不存在")
+    pkg = _locked_package(db, package_id, expected_review)
     if pkg.status != ArchiveStatus.ARCHIVED.value:
         raise BusinessException("仅已归档状态可撤回")
     archive_transition(db, pkg, "revoke", user, comment="管理员撤回归档")
@@ -824,11 +883,21 @@ def revoke_package(package_id: int, user: CurrentUser = Depends(require_admin), 
     db.add(OperationLog(user_id=user.id, module="ARCHIVE", action="REVOKE_PACKAGE", detail=f"撤回归档包#{package_id}"))
     # D74: 归档是"是否毕业"的第三个判定输入, 撤回后必须重算(否则 completed_at 残留)
     _recompute_progress(db, pkg.cycle_id)
+    _notify_student(db, pkg, "毕业成果归档已撤回", "原公开授权已失效，请核对归档材料，并与学院确认重新提交的要求。")
     db.commit()
     return ResponseUtil.success(message="归档已撤回, 公开授权同步失效")
 
 
+def _locked_package(db: Session, package_id: int, expected_review: int | None) -> ArchivePackage:
+    pkg = db.get(ArchivePackage, package_id, with_for_update=True, populate_existing=True)
+    if pkg is None:
+        raise ResourceNotFoundException("归档包不存在")
+    verify_package(db, pkg, expected_review)
+    return pkg
+
+
 class ArchiveReturn(BaseModel):
+    expected_review: int | None = Field(default=None, ge=0)
     comment: str = Field(min_length=1, max_length=1000)
 
 
@@ -836,23 +905,41 @@ class ArchiveReturn(BaseModel):
 def return_package(package_id: int, body: ArchiveReturn, user: CurrentUser = Depends(require_admin),
                    db: Session = Depends(get_db)):
     """待确认申请退回后，学生可在同一归档包上修改并重新提交。"""
-    pkg = db.get(ArchivePackage, package_id, with_for_update=True)
-    if pkg is None:
-        raise ResourceNotFoundException("归档包不存在")
+    pkg = _locked_package(db, package_id, body.expected_review)
+    if not body.comment.strip():
+        raise BusinessException("请填写具体的退回意见")
     if pkg.status != ArchiveStatus.PENDING.value:
         raise BusinessException("仅待确认的申请可退回修改")
     archive_transition(db, pkg, "revoke", user, comment=body.comment.strip())
+    _notify_student(db, pkg, "归档申请已退回", "请按学院意见修改后重新提交。 " + body.comment.strip()[:200])
     db.commit()
     return ResponseUtil.success(message="归档申请已退回修改")
 
 
 class ArchiveApprove(BaseModel):
+    expected_review: int | None = Field(default=None, ge=0)
     comment: str | None = Field(default=None, max_length=1000, description="确认意见(纯文本)")
 
 
 class BatchArchiveApprove(BaseModel):
+    expected_reviews: dict[int, int] | None = None
     package_ids: list[int] = Field(min_length=1, max_length=100)
     comment: str | None = Field(default=None, max_length=1000)
+
+
+def _approve(db: Session, package_id: int, user: CurrentUser, comment: str | None,
+             expected_review: int | None) -> ArchivePackage:
+    cycle_id = db.scalar(select(ArchivePackage.cycle_id).where(ArchivePackage.id == package_id))
+    if cycle_id is None:
+        raise ResourceNotFoundException("归档包不存在")
+    # 与学生重交保持相同加锁顺序，资格和包版本均在锁内复核。
+    _, result = _validate_archive_eligible(db, cycle_id, lock=True)
+    pkg = _locked_package(db, package_id, expected_review)
+    pkg.result_id = result.id
+    archive_transition(db, pkg, "approve", user, comment=comment)
+    _recompute_progress(db, pkg.cycle_id)
+    _notify_archived(db, pkg)
+    return pkg
 
 
 @router.post("/archive-packages/batch-approve")
@@ -864,18 +951,19 @@ def batch_approve_packages(
     """教务批量确认归档包(逐条复核归档资格、走状态机并重算毕业进度)."""
     succeeded: list[int] = []
     errors: list[dict] = []
-    for pid in dict.fromkeys(body.package_ids):
+    for pid in sorted(set(body.package_ids)):
         try:
-            pkg = db.get(ArchivePackage, pid)
-            if pkg is None:
-                raise ResourceNotFoundException("归档包不存在")
-            _, result = _validate_archive_eligible(db, pkg.cycle_id, lock=True)
-            pkg.result_id = result.id
-            archive_transition(db, pkg, "approve", user, comment=body.comment)
-            _recompute_progress(db, pkg.cycle_id)
+            with db.begin_nested():
+                if body.expected_reviews is not None and pid not in body.expected_reviews:
+                    raise ConflictException("请重新查看归档申请后再确认")
+                expected = body.expected_reviews[pid] if body.expected_reviews is not None else None
+                _approve(db, pid, user, body.comment, expected)
             succeeded.append(pid)
-        except Exception as exc:  # noqa: BLE001
-            errors.append({"id": pid, "reason": getattr(exc, "message", None) or str(exc)})
+        except BusinessException as exc:
+            errors.append({"id": pid, "reason": exc.message})
+        except Exception as exc:
+            logger.error("归档确认失败 id=%s error=%s", pid, type(exc).__name__)
+            errors.append({"id": pid, "reason": "归档确认失败，请稍后重试"})
     if succeeded:
         db.add(OperationLog(
             user_id=user.id, username=user.username, module="ARCHIVE", action="BATCH_APPROVE_PACKAGE",
@@ -896,13 +984,7 @@ def approve_package(package_id: int, body: ArchiveApprove | None = None,
     非法源状态交给状态机抛 40003(不在这里另写 if); 归档是"是否毕业"的判定输入之一,
     确认后必须重算进度, 否则 GraduationProcess.completed_at 不会落值(D74)。
     """
-    pkg = db.get(ArchivePackage, package_id)
-    if pkg is None:
-        raise ResourceNotFoundException("归档包不存在")
-    _, result = _validate_archive_eligible(db, pkg.cycle_id, lock=True)
-    pkg.result_id = result.id
-    archive_transition(db, pkg, "approve", user, comment=body.comment if body else None)
-    _recompute_progress(db, pkg.cycle_id)
+    pkg = _approve(db, package_id, user, body.comment if body else None, body.expected_review if body else None)
     db.add(OperationLog(user_id=user.id, username=user.username, module="ARCHIVE", action="APPROVE_PACKAGE",
                         detail=f"确认归档包#{package_id}"))
     db.commit()
