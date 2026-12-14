@@ -188,13 +188,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { useProgressAnalysis } from '@/utils/useProgressAnalysis'
 import ProgressSummary from '@/components/ProgressSummary.vue'
 import ProgressReminderDialog from '@/components/ProgressReminderDialog.vue'
 import { Loading, MagicStick, Promotion } from '@element-plus/icons-vue'
-import { progressApi } from '@/api/business'
+import { loadProgressRoster } from '@/utils/progressRoster'
+import { workflowRevision } from '@/stores/app'
 import { useAiTasksStore } from '@/stores/aiTasks'
 
 const USERS_ICON = '<path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm7 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20c0-3 3.2-5 7-5s7 2 7 5v1H2v-1zm15.5-3.6c2.1.5 4.5 1.9 4.5 3.6v1h-4.2c.1-.3.2-.7.2-1v-1c0-.9-.2-1.8-.5-2.6z"/>'
@@ -218,7 +219,7 @@ function pctOf(value: number | null | undefined, all: number | null | undefined)
 }
 
 const STAGE_CN: Record<string, string> = {
-  SELECTION: '选题', OPENING: '开题报告', MIDTERM: '中期答辩', FINAL: '终期答辩', MATERIAL: '毕业材料', COMPLETED: '已完成',
+  SELECTION: '选题', OPENING: '开题报告', MIDTERM: '中期检查', FINAL: '终期材料', MATERIAL: '毕业材料', COMPLETED: '已完成',
 }
 const STAGE_COLORS = ['#a1a1aa', '#1b5e4a', '#4a6b82', '#c08a34', '#9e474e', '#71717a']
 
@@ -297,10 +298,20 @@ const renderCharts = usePageCharts(chartOn => {
 })
 
 /* ---------- 数据加载 ---------- */
+let reading: AbortController | undefined
 async function load() {
-  const res = await progressApi.teacherStudents({ page: 1, page_size: 100 })
-  students.value = res.data.items
-  counts.all = res.data.total
+  reading?.abort()
+  const controller = new AbortController()
+  reading = controller
+  try {
+    const roster = await loadProgressRoster(controller.signal)
+    if (controller.signal.aborted) return
+    students.value = roster
+  } catch (error) {
+    if (controller.signal.aborted) return
+    throw error
+  }
+  counts.all = students.value.length
   counts.normal = students.value.filter(s => s.risk_level === 'NORMAL').length
   counts.warning = students.value.filter(s => s.risk_level === 'WARNING').length
   counts.high = students.value.filter(s => s.risk_level === 'HIGH').length
@@ -338,6 +349,8 @@ function remind(row: any, preset?: string, expected?: string) {
   return reminder.value?.open(row, preset, expected)
 }
 
+watch(workflowRevision, load)
+onBeforeUnmount(() => reading?.abort())
 onMounted(load)
 </script>
 

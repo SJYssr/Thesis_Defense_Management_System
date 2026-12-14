@@ -855,6 +855,14 @@ for student_path, teacher_path, fields in [
           and not any(item["path"] == pending_home["next_action"]["route"] for item in pending_home["todo_items"]))
     if student_path == "opening-report":
         teacher_path_link = f"/teacher/opening?review={saved['id']}"
+        waiting = workflow_call("GET", "/teacher/students/progress", t1, params={
+            "include_summary": True, "awaiting_feedback": True, "keyword": "20230007", "page_size": 1,
+        })
+        check("按学生筛选的待批阅清单直达开题审核", waiting["total"] == 1 and waiting["summary"]["awaiting"] >= 1
+              and waiting["items"][0]["review_target"]["route"] == teacher_path_link)
+        roster = workflow_call("GET", "/teacher/students/progress", t1, params={"compact": True, "keyword": "20230007"})
+        check("图表使用轻量名单且不遗漏新指导学生", roster["total"] == 1 and
+              roster["items"][0]["student_no"] == "20230007" and "lifecycle_steps" not in roster["items"][0])
         teacher_pending = workflow_call("GET", "/dashboard/teacher-activity", t1)
         teacher_notes = workflow_call("GET", "/notifications", t1)
         check("教师首页和新提交通知直达同一开题审核记录",

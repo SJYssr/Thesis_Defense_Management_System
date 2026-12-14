@@ -80,7 +80,8 @@ const view = runInNewContext(stripTypeScriptTypes(setup) + `
   ;({ students, selectedId, analyse, stopAnalyse, analysis, analysisTime, busy, suggestedReminder,
      useSuggestion, remind, reminder, chosen })
 `, {
-  ref, computed, watch, reactive, nextTick, usePageCharts: () => () => {}, onMounted() {},
+  ref, computed, watch, reactive, nextTick, usePageCharts: () => () => {}, onMounted() {}, onBeforeUnmount() {},
+  workflowRevision: ref(0),
   useAiTasksStore: () => store, useProgressAnalysis,
 })
 view.reminder.value = { open: dialog.open }
@@ -195,14 +196,42 @@ console.log('教师 AI 进度分析：真实 Pinia 与流式响应的切换、�
 
 const detailSource = readFileSync(new URL('../src/views/teacher/StudentProgress.vue', import.meta.url), 'utf8')
 const detailSetup = detailSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+const paged = readFileSync(new URL('../src/utils/usePagedList.ts', import.meta.url), 'utf8')
+const usePagedList = runInNewContext(stripTypeScriptTypes(paged).replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+  ';usePagedList', { ref, shallowRef, onScopeDispose() {}, AbortController })
+const pages = []
+const changes = ref(0)
 const details = []
 store.setCurrentRoute('/teacher/students')
 const detailPage = runInNewContext(stripTypeScriptTypes(detailSetup) +
-  ';({ openDetail, analyse, detail, detailVisible, analysis, analysing })', {
+  ';({ openDetail, analyse, detail, detailVisible, analysis, analysing, query, counts, items, toggleQueue, onSearch, load })', {
   ref, computed, watch, reactive, onMounted() {}, onBeforeUnmount() {},
-  progressApi: { teacherStudentDetail: () => new Promise(resolve => details.push(resolve)) },
+  progressApi: {
+    teacherStudentDetail: () => new Promise(resolve => details.push(resolve)),
+    teacherStudents: (params, signal) => new Promise(resolve => pages.push({ params, signal, resolve })),
+  },
+  workflowRevision: changes, usePagedList, useRoute: () => ({ query: {} }), clearTimeout, setTimeout,
   useProgressAnalysis, currentSessionGeneration: () => generation,
 })
+const initialPage = detailPage.load()
+assert.equal(pages.length, 1)
+assert.equal(pages[0].params.include_summary, true)
+const filteredPage = detailPage.toggleQueue()
+assert.equal(pages[1].params.awaiting_feedback, true)
+assert.ok(pages[0].signal.aborted)
+pages[1].resolve({ data: { items: [studentB], total: 1, summary: { awaiting: 1, all: 2 } } })
+await filteredPage
+pages[0].resolve({ data: { items: [studentA, studentB], total: 2, summary: { awaiting: 0, all: 2 } } })
+await initialPage
+assert.equal(detailPage.items.value.length, 1)
+assert.equal(detailPage.counts.awaiting, 1, '过期响应不能改写待办人数')
+changes.value++
+await nextTick()
+assert.equal(pages.length, 3)
+assert.equal(pages[2].params.awaiting_feedback, true, '通知刷新保留筛选范围')
+pages[2].resolve({ data: { items: [], total: 0, summary: { awaiting: 0, all: 2 } } })
+await settle()
+assert.equal(detailPage.items.value.length, 0)
 const detailA = detailPage.openDetail(studentA)
 const detailB = detailPage.openDetail(studentB)
 details[1]({ data: studentB })
@@ -309,3 +338,20 @@ disposals.forEach(fn => fn())
 assert.equal(listeners.size, 0)
 assert.equal(calls.size, 0)
 console.log('教师流程提示通过：停留、消抖、触发范围、自动取消、暂停、复用、失效与会话隔离')
+
+const rosterSource = readFileSync(new URL('../src/utils/progressRoster.ts', import.meta.url), 'utf8')
+const rosterPages = []
+const loadProgressRoster = runInNewContext(stripTypeScriptTypes(rosterSource).replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+  ';loadProgressRoster', {
+    progressApi: {
+      async teacherStudents(params) {
+        assert.equal(params.compact, true)
+        rosterPages.push(params.page)
+        return { data: { page_size: 100, total: 101, items: params.page === 1
+          ? Array.from({ length: 100 }, (_, i) => ({ student_id: i + 1 })) : [{ student_id: 101 }] } }
+      },
+    },
+  })
+assert.equal((await loadProgressRoster(new AbortController().signal)).length, 101)
+assert.deepEqual(rosterPages, [1, 2])
+console.log('教师名单通过：一次读取总览、筛选竞态、保留筛选刷新与超过百人分页')
