@@ -808,7 +808,39 @@ review_filters = {"keyword": "20230007", "include_summary": True, "pending_first
 applications = workflow_call("GET", "/teacher/selections", t1, params=review_filters)
 check("选题申请与待审核计数来自同一筛选范围", applications["items"][0]["id"] == new_selection
       and applications["summary"]["by_status"]["PENDING"] == 1)
-workflow_call("POST", f"/teacher/selections/{new_selection}/approve", t1, json={"comment": "同意"})
+workflow_call("PUT", "/admin/system-configs", admin, json={"items": {"require_task_book_ack": "true"}})
+approved_selection = workflow_call("POST", f"/teacher/selections/{new_selection}/approve", t1, json={"comment": "同意"})
+book_cycle = approved_selection["next_task_cycle"]
+book_path = f"/teacher/task-books/{book_cycle}"
+book_link = f"/teacher/task-books?review={book_cycle}"
+book_queue = workflow_call("GET", "/dashboard/teacher-activity", t1)
+check("必签选题通过后教师首页直达任务书", book_cycle and
+      any(item["path"] == book_link for item in book_queue["tasks"]["pending"]))
+book_start = workflow_call("GET", book_path, t1)
+book_body = {
+    "main_tasks": "研究设计流程交接与版本管理", "basic_requirements": "提交功能验证与失败边界记录",
+    "schedule_items": book_start["schedule_items"], "issue_now": True, "expected_version": book_start["version_key"],
+}
+bad_book = client.put(BASE + book_path, headers=auth(t1), json={**book_body, "basic_requirements": "  "})
+check("下发校验失败不会留下半份任务书", bad_book.status_code == 400
+      and workflow_call("GET", book_path, t1)["status"] == "NOT_CREATED")
+issued = workflow_call("PUT", book_path, t1, json=book_body)
+waiting = workflow_call("GET", "/dashboard/teacher-activity", t1)
+check("下发后教师首页转为待学生签收", not any(item["path"] == book_link for item in waiting["tasks"]["pending"])
+      and waiting["pending_breakdown"]["books_waiting_student"] >= 1)
+seen_book = workflow_call("GET", "/student/task-book", s7)
+draft_again = workflow_call("POST", book_path + "/revise", t1, params={"expected_version": issued["version_key"]})
+new_book = workflow_call("PUT", book_path, t1, json={**book_body, "expected_version": draft_again["version_key"],
+                                                   "main_tasks": "补充人工复核与退回重交的用例"})
+stale_book = client.post(BASE + "/student/task-book/acknowledge", headers=auth(s7),
+                         json={"expected_version": seen_book["version_key"]})
+check("学生不能在旧窗口签收替换后的任务书", stale_book.status_code == 409)
+signed = workflow_call("POST", "/student/task-book/acknowledge", s7,
+                       json={"expected_version": new_book["version_key"], "note": "确认最新要求"})
+signed_notes = workflow_call("GET", "/notifications", t1)["items"]
+check("新任务书签收后通知教师定位到实际流程", signed["status"] == "ACKNOWLEDGED"
+      and any(item.get("path") == book_link and item["business_id"] == signed["id"] for item in signed_notes))
+workflow_call("PUT", "/admin/system-configs", admin, json={"items": {"require_task_book_ack": "false"}})
 
 # 正式材料尚未开放时，练习报告可独立入库，学生仍保有正式材料的初始状态。
 policy = workflow_call("GET", "/files/upload-policy", s7)

@@ -1,6 +1,7 @@
 """TaskBook 模块: 导师下发毕业设计任务书、学生签收与 Word(.docx) 导出."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from urllib.parse import quote
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
+from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import (
     CurrentUser,
     get_current_user,
@@ -30,8 +31,8 @@ from app.models.user import College, Major, StudentProfile, SysUser, TeacherProf
 from app.shared import audit, sysconfig
 from app.shared import state_machine as sm
 from app.shared.cycle import get_active_cycle
-from app.shared.events import push_notification
 from app.shared.query import paginate
+from app.shared.workflow_notifications import notify_workflow
 
 router = APIRouter(tags=["TaskBook"])
 
@@ -50,6 +51,8 @@ class TaskBookScheduleItem(BaseModel):
 
 
 class TaskBookSaveRequest(BaseModel):
+    expected_version: str | None = Field(default=None, min_length=64, max_length=64)
+    issue_now: bool = Field(default=False, strict=True)
     main_tasks: str | None = Field(default=None, max_length=8000)
     basic_requirements: str | None = Field(default=None, max_length=8000)
     schedule_arrangement: str | None = Field(default=None, max_length=8000)
@@ -58,6 +61,7 @@ class TaskBookSaveRequest(BaseModel):
 
 
 class TaskBookAckRequest(BaseModel):
+    expected_version: str | None = Field(default=None, min_length=64, max_length=64)
     note: str | None = Field(default=None, max_length=500)
 
 
@@ -110,6 +114,16 @@ def _parse_schedule_items(tb: TaskBook | None) -> list[dict]:
     return []
 
 
+def _version(cycle: GraduationCycle, tb: TaskBook | None, ctx: dict) -> str:
+    # 签收依据包含下发批次。撤回后即使原文重发，也必须由学生重新查看。
+    data = [cycle.id, cycle.topic_id, cycle.student_id, cycle.teacher_id, cycle.academic_year,
+            ctx["topic_title"], ctx["topic_description"], ctx["topic_requirements"]]
+    if tb:
+        data.extend([tb.id, tb.status, tb.main_tasks, tb.basic_requirements, tb.schedule_arrangement,
+                     tb.schedule_items_json, tb.reference_materials, tb.issued_at, tb.acknowledged_at])
+    return hashlib.sha256(json.dumps(data, default=str, ensure_ascii=False).encode()).hexdigest()
+
+
 def _task_book_payload(db: Session, cycle: GraduationCycle, tb: TaskBook | None) -> dict:
     from app.shared.terminology import DEFAULT_TASK_BOOK_SCHEDULE_ITEMS, schedule_items_to_text
 
@@ -119,6 +133,7 @@ def _task_book_payload(db: Session, cycle: GraduationCycle, tb: TaskBook | None)
     return {
         **ctx,
         "id": tb.id if tb else None,
+        "version_key": _version(cycle, tb, ctx),
         "status": status,
         "status_cn": STATUS_CN.get(status, status),
         "main_tasks": tb.main_tasks if tb else (ctx["topic_description"] or ""),
@@ -134,8 +149,9 @@ def _task_book_payload(db: Session, cycle: GraduationCycle, tb: TaskBook | None)
     }
 
 
-def _require_cycle_access(db: Session, cycle_id: int, user: CurrentUser, *, allow_student: bool = False) -> GraduationCycle:
-    cycle = db.get(GraduationCycle, cycle_id)
+def _require_cycle_access(db: Session, cycle_id: int, user: CurrentUser, *, allow_student: bool = False,
+                          lock: bool = False) -> GraduationCycle:
+    cycle = db.get(GraduationCycle, cycle_id, with_for_update=lock, populate_existing=lock)
     if cycle is None or cycle.topic_id is None:
         raise ResourceNotFoundException("该流程尚未完成选题，无法操作任务书")
     if user.role == "ADMIN":
@@ -145,6 +161,18 @@ def _require_cycle_access(db: Session, cycle_id: int, user: CurrentUser, *, allo
     if allow_student and user.role == "STUDENT" and cycle.student_id == user.profile_id:
         return cycle
     raise PermissionDeniedException("无权访问该学生的毕业设计任务书")
+
+
+def _locked_book(db: Session, cycle_id: int, user: CurrentUser, expected_version: str | None, *, signing: bool = False):
+    # 先锁归属行；首次起草时没有任务书行，单独锁子表无法防止两个窗口同时新建。
+    cycle = _require_cycle_access(db, cycle_id, user, allow_student=signing, lock=True)
+    if user.role == "STUDENT" and cycle.status != "ACTIVE":
+        raise ConflictException("毕业流程已切换，请重新核对任务书")
+    tb = db.scalar(select(TaskBook).where(TaskBook.cycle_id == cycle.id)
+                   .with_for_update().execution_options(populate_existing=True))
+    if expected_version is not None and expected_version != _version(cycle, tb, _cycle_context(db, cycle)):
+        raise ConflictException("任务书或课题已更新，请重新核对内容后再操作")
+    return cycle, tb
 
 
 # ---------- 导师 / 管理员 ----------
@@ -207,8 +235,7 @@ def save_task_book(
 ):
     from app.shared.terminology import schedule_items_to_text
 
-    cycle = _require_cycle_access(db, cycle_id, user)
-    tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id).with_for_update()).scalar_one_or_none()
+    cycle, tb = _locked_book(db, cycle_id, user, body.expected_version)
     items_dicts = [it.model_dump() for it in body.schedule_items] if body.schedule_items is not None else None
     derived_schedule = (
         schedule_items_to_text(items_dicts)
@@ -247,8 +274,11 @@ def save_task_book(
     sm.transition(db, sm.TASK_BOOK, tb, "save", user)
     audit.record(db, user, "TASK_BOOK", "SAVE_TASK_BOOK", commit=False,
                  detail={"task_book_id": tb.id, "cycle_id": cycle.id, "student_id": cycle.student_id})
+    if body.issue_now:
+        _issue(db, cycle, tb, user)
     db.commit()
-    return ResponseUtil.success(_task_book_payload(db, cycle, tb), message="任务书草稿已保存")
+    return ResponseUtil.success(_task_book_payload(db, cycle, tb),
+                                message="任务书已下发给学生" if body.issue_now else "任务书草稿已保存")
 
 
 @router.post("/teacher/task-books/{cycle_id}/issue")
@@ -256,27 +286,27 @@ def issue_task_book(
     cycle_id: int,
     user: CurrentUser = Depends(require_teacher_or_admin),
     db: Session = Depends(get_db),
+    expected_version: str | None = None,
 ):
-    cycle = _require_cycle_access(db, cycle_id, user)
-    tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id).with_for_update()).scalar_one_or_none()
+    cycle, tb = _locked_book(db, cycle_id, user, expected_version)
+    _issue(db, cycle, tb, user)
+    db.commit()
+    return ResponseUtil.success(_task_book_payload(db, cycle, tb), message="任务书已下发给学生")
+
+
+def _issue(db: Session, cycle: GraduationCycle, tb: TaskBook | None, user: CurrentUser) -> None:
     if tb is None:
         raise BusinessException("请先填写并保存任务书内容后再下发")
     if not (tb.main_tasks or "").strip() or not (tb.basic_requirements or "").strip():
         raise BusinessException("「主要任务与内容」和「基本要求与技术指标」为必填项，请补充后再下发")
     sm.transition(db, sm.TASK_BOOK, tb, "issue", user)
-    student_user_id = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id))
     topic_title = db.scalar(select(GraduationTopic.title).where(GraduationTopic.id == cycle.topic_id))
-    if student_user_id:
-        push_notification(
-            db, user_id=student_user_id, type="STAGE_REMINDER",
-            title=f"毕业设计任务书已下发: {topic_title or ''}",
-            content="指导教师已下发您的《毕业设计（论文）任务书》，请尽快前往「任务书」页面查阅并签收。",
-            business_type=BusinessType.TASK_BOOK.value, business_id=tb.id,
-        )
+    notify_workflow(db, student_id=cycle.student_id, category="STAGE_REMINDER",
+                    title=f"毕业设计任务书已下发: {topic_title or ''}"[:180],
+                    content="指导教师已下发您的《毕业设计（论文）任务书》，请查阅最新内容并签收。",
+                    business_type=BusinessType.TASK_BOOK.value, business_id=tb.id)
     audit.record(db, user, "TASK_BOOK", "ISSUE_TASK_BOOK", commit=False,
                  detail={"task_book_id": tb.id, "cycle_id": cycle.id, "student_id": cycle.student_id})
-    db.commit()
-    return ResponseUtil.success(_task_book_payload(db, cycle, tb), message="任务书已下发给学生")
 
 
 @router.post("/teacher/task-books/{cycle_id}/revise")
@@ -284,12 +314,15 @@ def revise_task_book(
     cycle_id: int,
     user: CurrentUser = Depends(require_teacher_or_admin),
     db: Session = Depends(get_db),
+    expected_version: str | None = None,
 ):
-    cycle = _require_cycle_access(db, cycle_id, user)
-    tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id).with_for_update()).scalar_one_or_none()
+    cycle, tb = _locked_book(db, cycle_id, user, expected_version)
     if tb is None:
         raise ResourceNotFoundException("任务书不存在")
     sm.transition(db, sm.TASK_BOOK, tb, "revise", user)
+    notify_workflow(db, student_id=cycle.student_id, category="STAGE_REMINDER",
+                    title="导师已撤回任务书修改", content="请等待导师重新下发，签收前请核对新版本。",
+                    business_type=BusinessType.TASK_BOOK.value, business_id=tb.id)
     audit.record(db, user, "TASK_BOOK", "REVISE_TASK_BOOK", commit=False,
                  detail={"task_book_id": tb.id, "cycle_id": cycle.id})
     db.commit()
@@ -332,19 +365,14 @@ def student_acknowledge_task_book(
     cycle = get_active_cycle(db, user.profile_id)
     if cycle is None or cycle.topic_id is None:
         raise BusinessException("尚未完成选题，无法签收任务书")
-    tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id).with_for_update()).scalar_one_or_none()
+    cycle, tb = _locked_book(db, cycle.id, user, body.expected_version, signing=True)
     if tb is None:
         raise ResourceNotFoundException("导师尚未下发任务书")
     tb.student_ack_note = (body.note or "").strip() or None
     sm.transition(db, sm.TASK_BOOK, tb, "acknowledge", user, comment=tb.student_ack_note)
-    teacher_user_id = db.scalar(select(TeacherProfile.user_id).where(TeacherProfile.id == cycle.teacher_id))
-    if teacher_user_id:
-        push_notification(
-            db, user_id=teacher_user_id, type="REVIEW_RESULT",
-            title=f"学生已签收任务书: {user.real_name}",
-            content=f"学生 {user.real_name} 已查阅并签收毕业设计任务书。",
-            business_type=BusinessType.TASK_BOOK.value, business_id=tb.id,
-        )
+    notify_workflow(db, teacher_id=cycle.teacher_id, category="REVIEW_RESULT",
+                    title=f"学生已签收任务书: {user.real_name}", content=f"学生 {user.real_name} 已查阅并签收毕业设计任务书。",
+                    business_type=BusinessType.TASK_BOOK.value, business_id=tb.id)
     audit.record(db, user, "TASK_BOOK", "ACK_TASK_BOOK", commit=False,
                  detail={"task_book_id": tb.id, "cycle_id": cycle.id})
     db.commit()

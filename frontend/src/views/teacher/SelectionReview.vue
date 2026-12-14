@@ -200,7 +200,7 @@
 import { useReviewTarget } from '@/utils/useReviewTarget'
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Select, CloseBold } from '@element-plus/icons-vue'
 import { useReviewList } from '@/utils/reviewList'
@@ -255,6 +255,7 @@ async function rejectChange(row: any) {
 }
 
 const route = useRoute()
+const router = useRouter()
 const isAdmin = computed(() => route.meta.reviewer === 'admin')
 const listLoader = (params: Record<string, unknown>, signal?: AbortSignal) =>
   isAdmin.value ? selectionApi.adminList(params, signal) : selectionApi.teacherList(params, signal)
@@ -315,7 +316,16 @@ async function review(approve: boolean) {
       if (approve) await selectionApi.adminApprove(record.id, comment.value || undefined)
       else await selectionApi.adminReject(record.id, comment.value)
     } else if (approve) {
-      await selectionApi.approve(record.id, comment.value || undefined)
+      const { data } = await selectionApi.approve(record.id, comment.value || undefined)
+      // 仅本人单项审批且学校要求签收时继续。批量审核、中途切换记录或关闭弹窗都不自动跳转。
+      const cycle = data?.next_task_cycle
+      if (Number.isSafeInteger(cycle) && cycle > 0 && detailVisible.value && current.value === record
+          && !selected.value.length && router.currentRoute.value.path === '/teacher/selections') {
+        detailVisible.value = false
+        ElMessage.success('选题已通过，学生签收任务书后即可开题')
+        await router.push({ path: '/teacher/task-books', query: { review: String(cycle), from: 'selection' } })
+        return
+      }
     } else {
       await selectionApi.reject(record.id, comment.value)
     }

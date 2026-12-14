@@ -23,13 +23,15 @@ from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationTopic, TopicSelection
 from app.models.enums import BusinessType
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
-from app.shared import audit
+from app.shared import audit, sysconfig
 from app.shared import state_machine as sm
 from app.shared.events import add_review_record, now, push_notification
 from app.shared.progress import ProgressService
 from app.shared.query import paginate
 from app.shared.review_list import review_page
+from app.shared.task_book_queue import task_book_queue
 from app.shared.workflow import GraduationWorkflowService
+from app.shared.workflow_notifications import notify_workflow
 
 router = APIRouter(prefix="/student/selections", tags=["Selection-Student"])
 teacher_router = APIRouter(prefix="/teacher/selections", tags=["Selection-Teacher"])
@@ -246,6 +248,13 @@ def teacher_selections(status: str | None = None, keyword: str | None = None,
     ))
 
 
+def _needs_task_book(db: Session, selection: TopicSelection) -> bool:
+    if not sysconfig.get_bool(db, "require_task_book_ack", False):
+        return False
+    return db.execute(task_book_queue(selection.teacher_id).where(
+        GraduationCycle.id == selection.cycle_id)).first() is not None
+
+
 def _review_selection(db: Session, selection_id: int, user: CurrentUser,
                        decision: str, comment: str | None) -> dict:
     """审核核心: 行锁 + 名额锁定读复查 + state_machine 转移(允许 ADMIN 代审, 教师仅限本人题目).
@@ -296,8 +305,14 @@ def _review_selection(db: Session, selection_id: int, user: CurrentUser,
                       title=f"选题审核结果: {topic.title if topic else ''}",
                       content=f"{'通过' if approve else '驳回'}。审核意见: {comment or '无'}",
                       business_type=BusinessType.TOPIC_SELECTION.value, business_id=s.id)
+    task_cycle = s.cycle_id if approve and _needs_task_book(db, s) else None
+    if task_cycle and user.role == "ADMIN":
+        notify_workflow(db, teacher_id=s.teacher_id, title="教务已通过选题，请下发任务书",
+                        content="学生完成签收后才能填写开题报告，请核对任务书内容并下发。",
+                        business_type="TASK_BOOK_CYCLE", business_id=task_cycle)
     db.commit()
-    return {"id": s.id, "status": s.status, "message": message}
+    return {"id": s.id, "status": s.status, "message": message,
+            "next_task_cycle": task_cycle if user.role == "TEACHER" else None}
 
 
 @teacher_router.post("/{selection_id}/approve")
@@ -513,11 +528,13 @@ def admin_allocate_selection(body: AllocateSelectionRequest, user: CurrentUser =
         business_type=BusinessType.TOPIC_SELECTION.value, business_id=sel.id,
     )
     if teacher_user_id:
+        needs_book = _needs_task_book(db, sel)
         push_notification(
             db, user_id=teacher_user_id, type="REVIEW_RESULT",
             title=f"教务调剂学生通知: {student_user.real_name}",
             content=f"教务管理员已将学生 {student_user.real_name}({sp.student_no}) 调剂至您的题目「{topic.title}」。说明：{note}",
-            business_type=BusinessType.TOPIC_SELECTION.value, business_id=sel.id,
+            business_type="TASK_BOOK_CYCLE" if needs_book else BusinessType.TOPIC_SELECTION.value,
+            business_id=sel.cycle_id if needs_book else sel.id,
         )
     audit.record(
         db, user, "SELECTION", "ALLOCATE_SELECTION", commit=False,

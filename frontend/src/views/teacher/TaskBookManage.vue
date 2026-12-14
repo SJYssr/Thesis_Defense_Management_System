@@ -70,7 +70,8 @@
     <el-drawer
       v-model="drawerVisible"
       :title="`${current?.student_name || ''} · 毕业设计任务书`"
-      size="680px"
+      size="min(680px, 98vw)"
+      :show-close="!saving" :close-on-click-modal="false" :close-on-press-escape="!saving"
       append-to-body
       destroy-on-close
     >
@@ -82,11 +83,14 @@
           <el-descriptions-item v-if="current.student_ack_note" label="学生签收备注" :span="2">{{ current.student_ack_note }}</el-descriptions-item>
         </el-descriptions>
 
+        <el-alert v-if="stale" type="warning" :closable="false" title="任务书有新版本，已保留本窗口的输入。请先复制需要的内容，再重新载入。">
+          <el-button size="small" plain @click="openEditor(current)">重新载入最新内容</el-button>
+        </el-alert>
         <AiSuggestion
-          v-if="drawerVisible && isEditable && !saving"
+          v-if="drawerVisible && isEditable && !saving && !stale"
           scene="task_book_draft" title="任务书草稿"
-          :payload="{ cycle_id: current.cycle_id }" :auto="current.status === 'NOT_CREATED'" :delay="1200"
-          hint="已有草稿，可按需分析课题并补充空白栏目。"
+          :payload="{ cycle_id: current.cycle_id }" :auto="autoDraft" :delay="1200"
+          hint="草稿已有主要内容，可按需重新生成建议。"
           v-slot="{ result, apply }"
         >
           <p class="suggestion-text">{{ result.main_tasks }}</p>
@@ -111,10 +115,10 @@
 
         <el-form label-position="top" class="tb-form">
           <el-form-item label="一、研究（设计）目的与任务（必填）">
-            <el-input v-model="editForm.main_tasks" type="textarea" :rows="6" :disabled="!isEditable" placeholder="建议按「一、研究目的」+「二、研究任务（系统需求分析、系统设计、功能开发与实现、系统测试与优化）」撰写" />
+            <el-input v-model="editForm.main_tasks" type="textarea" :rows="6" :disabled="!isEditable || saving" placeholder="建议按「一、研究目的」+「二、研究任务（系统需求分析、系统设计、功能开发与实现、系统测试与优化）」撰写" />
           </el-form-item>
           <el-form-item label="二、基本要求（必填）">
-            <el-input v-model="editForm.basic_requirements" type="textarea" :rows="5" :disabled="!isEditable" placeholder="建议涵盖：调查研究、技术与方法、设计技术要求、原始资料（数据）及注意事项" />
+            <el-input v-model="editForm.basic_requirements" type="textarea" :rows="5" :disabled="!isEditable || saving" placeholder="建议涵盖：调查研究、技术与方法、设计技术要求、原始资料（数据）及注意事项" />
           </el-form-item>
           <el-form-item>
             <template #label>
@@ -132,12 +136,12 @@
               </el-table-column>
               <el-table-column label="起止日期" width="165">
                 <template #default="{ row }">
-                  <el-input v-model="row.date_range" size="small" :disabled="!isEditable" placeholder="如：2025年10月20日-10月26日" />
+                  <el-input v-model="row.date_range" size="small" :disabled="!isEditable || saving" placeholder="如：2025年10月20日-10月26日" />
                 </template>
               </el-table-column>
               <el-table-column label="主要任务" min-width="260">
                 <template #default="{ row }">
-                  <el-input v-model="row.tasks" type="textarea" :rows="2" size="small" :disabled="!isEditable" placeholder="分条填写该阶段主要任务" />
+                  <el-input v-model="row.tasks" type="textarea" :rows="2" size="small" :disabled="!isEditable || saving" placeholder="分条填写该阶段主要任务" />
                 </template>
               </el-table-column>
               <el-table-column v-if="isEditable" label="操作" width="56" align="center">
@@ -148,7 +152,7 @@
             </el-table>
           </el-form-item>
           <el-form-item label="四、主要参考资料（将并入基本要求及导出 Word）">
-            <el-input v-model="editForm.reference_materials" type="textarea" :rows="3" :disabled="!isEditable" placeholder="推荐阅读的学术文献、官方技术文档与公开数据集" />
+            <el-input v-model="editForm.reference_materials" type="textarea" :rows="3" :disabled="!isEditable || saving" placeholder="推荐阅读的学术文献、官方技术文档与公开数据集" />
           </el-form-item>
         </el-form>
       </div>
@@ -160,11 +164,11 @@
             :field-labels="{ main_tasks: '研究目的与任务', basic_requirements: '基本要求', reference_materials: '主要参考资料' }"
             @apply-fix="applyTerminologyFix"
           />
-          <el-button @click="drawerVisible = false">关闭</el-button>
+          <el-button :disabled="saving" @click="drawerVisible = false">关闭</el-button>
           <el-button v-if="current?.id" @click="onExport(current)">导出 Word</el-button>
           <template v-if="isEditable">
-            <el-button :loading="saving" @click="onSave(false)">保存草稿</el-button>
-            <el-button type="primary" :loading="saving" @click="onSave(true)">保存并下发给学生</el-button>
+            <el-button :disabled="stale" :loading="saving" @click="onSave(false)">保存草稿</el-button>
+            <el-button type="primary" :disabled="stale" :loading="saving" @click="onSave(true)">保存并下发给学生</el-button>
           </template>
         </div>
       </template>
@@ -182,6 +186,8 @@ import { mergeTaskBook, type TaskBookDraft, type ScheduleItem } from '@/utils/ta
 import TerminologyChecker from '@/components/TerminologyChecker.vue'
 
 import { usePagedList } from '@/utils/usePagedList'
+import { useRoute, useRouter } from 'vue-router'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { useReviewTarget } from '@/utils/useReviewTarget'
 import { formatDateTime } from '@/utils/datetime'
 import { downloadBlob } from '@/utils/download'
@@ -203,6 +209,9 @@ function statusClass(s: string) {
   return 's-none'
 }
 
+const route = useRoute()
+const router = useRouter()
+const stale = ref(false)
 const drawerVisible = ref(false)
 const saving = ref(false)
 const current = ref<any>(null)
@@ -243,6 +252,9 @@ function restoreDraft() {
 }
 
 const isEditable = computed(() => current.value && ['NOT_CREATED', 'DRAFT'].includes(current.value.status))
+const autoDraft = computed(() => current.value?.status === 'NOT_CREATED' || (
+  current.value?.status === 'DRAFT' && (!initialDraft.value?.main_tasks.trim() || !initialDraft.value?.basic_requirements.trim())
+))
 const terminologyPayload = computed(() => ({
   main_tasks: editForm.main_tasks,
   basic_requirements: editForm.basic_requirements,
@@ -282,6 +294,7 @@ async function openEditor(row: any) {
     const res = await taskBookApi.teacherDetail(row.cycle_id)
     if (requestId !== latestEditor) return
     current.value = res.data
+    stale.value = false
     Object.assign(editForm, {
       main_tasks: res.data.main_tasks || '',
       basic_requirements: res.data.basic_requirements || '',
@@ -302,7 +315,7 @@ async function openEditor(row: any) {
 }
 
 async function onSave(andIssue: boolean) {
-  if (!current.value) return
+  if (!current.value || stale.value || saving.value) return
   if (andIssue && (!editForm.main_tasks.trim() || !editForm.basic_requirements.trim())) {
     ElMessage.warning('下发前请填写「研究（设计）目的与任务」和「基本要求」')
     return
@@ -313,30 +326,36 @@ async function onSave(andIssue: boolean) {
       .map((it, i) => ({ seq: i + 1, date_range: it.date_range.trim(), tasks: it.tasks.trim() }))
       .filter(it => it.date_range || it.tasks)
     await taskBookApi.save(current.value.cycle_id, {
+      issue_now: andIssue, expected_version: current.value.version_key,
       main_tasks: editForm.main_tasks,
       basic_requirements: editForm.basic_requirements,
       reference_materials: editForm.reference_materials,
       schedule_items: cleanItems,
     })
     if (andIssue) {
-      await taskBookApi.issue(current.value.cycle_id)
       ElMessage.success('任务书已下发给学生')
     } else {
       ElMessage.success('任务书草稿已保存')
     }
     drawerVisible.value = false
-    await reload()
-  } catch { /* 已提示 */ }
+    if (andIssue && route.path === '/teacher/task-books' && route.query.from === 'selection') {
+      await router.replace('/teacher/selections')
+    } else await reload()
+  } catch (error: any) {
+    if (error?.response?.status === 409) stale.value = true
+  }
   finally { saving.value = false }
 }
 
 async function onRevise(row: any) {
   try {
     await ElMessageBox.confirm(`确认撤回「${row.student_name}」的已下发任务书以便重新编辑？`, '撤回任务书', { type: 'warning' })
-    await taskBookApi.revise(row.cycle_id)
+    await taskBookApi.revise(row.cycle_id, row.version_key)
     ElMessage.success('已撤回为草稿状态')
-    await reload()
-  } catch { /* 取消或已提示 */ }
+    await Promise.all([reload(), openEditor(row)])
+  } catch (error: any) {
+    if (error?.response?.status === 409) await reload()
+  }
 }
 
 async function onExport(row: any) {
@@ -347,6 +366,7 @@ async function onExport(row: any) {
   } catch { /* 已提示 */ }
 }
 
+useWorkflowRefresh(reload, () => drawerVisible.value || saving.value || loading.value)
 useReviewTarget(() => drawerVisible.value || saving.value, row => openEditor({ cycle_id: row.id }))
 onMounted(load)
 </script>

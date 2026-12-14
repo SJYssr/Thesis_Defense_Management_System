@@ -7,7 +7,7 @@ from docx import Document
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BusinessException, PermissionDeniedException, StageValidationException
+from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, StageValidationException
 from app.core.permissions import CurrentUser
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
@@ -18,6 +18,7 @@ from app.modules.taskbook.router import (
     TaskBookAckRequest,
     TaskBookSaveRequest,
     build_task_book_docx,
+    get_teacher_task_book,
     issue_task_book,
     list_teacher_task_books,
     revise_task_book,
@@ -80,6 +81,49 @@ class TaskBookTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
+
+    def test_atomic_issue_and_stale_reissue_do_not_sign_a_newer_book(self):
+        from app.modules.announcement.router import my_notifications
+
+        first = _body(get_teacher_task_book(40, self.teacher, self.db))["data"]
+        body = TaskBookSaveRequest(main_tasks="按计划完成设计", basic_requirements="核对两个方向",
+                                   expected_version=first["version_key"], issue_now=True)
+        original = _body(save_task_book(40, body, self.teacher, self.db))["data"]
+        self.assertEqual(original["status"], "ISSUED")
+        with self.assertRaises(ConflictException):
+            save_task_book(40, body, self.teacher, self.db)
+        seen = _body(student_get_task_book(self.student, self.db))["data"]["version_key"]
+        self.assertEqual(seen, original["version_key"])
+        draft = _body(revise_task_book(40, self.teacher, self.db, expected_version=seen))["data"]
+        waiting = _body(student_get_task_book(self.student, self.db))["data"]
+        self.assertEqual(waiting["status"], "WAITING_ISSUE")
+        self.assertNotIn("version_key", waiting)
+        self.assertNotIn("main_tasks", waiting)
+        reissued = _body(issue_task_book(40, self.teacher, self.db, expected_version=draft["version_key"]))["data"]
+        self.assertNotEqual(reissued["version_key"], seen)
+        with self.assertRaises(ConflictException):
+            student_acknowledge_task_book(TaskBookAckRequest(expected_version=seen), self.student, self.db)
+        self.assertEqual(_body(student_get_task_book(self.student, self.db))["data"]["status"], "ISSUED")
+        student_acknowledge_task_book(TaskBookAckRequest(expected_version=reissued["version_key"]),
+                                      self.student, self.db)
+        alerts = _body(my_notifications(page=1, page_size=10, user=self.teacher, db=self.db))["data"]["items"]
+        self.assertNotEqual(reissued["id"], 40)
+        self.assertEqual(alerts[0]["business_id"], reissued["id"])
+        self.assertEqual(alerts[0]["path"], "/teacher/task-books?review=40")
+
+    def test_old_editor_cannot_overwrite_draft_or_changed_topic(self):
+        first = _body(get_teacher_task_book(40, self.teacher, self.db))["data"]
+        body = TaskBookSaveRequest(expected_version=first["version_key"], main_tasks="已校对的内容")
+        changed = _body(save_task_book(40, body, self.teacher, self.db))["data"]
+        with self.assertRaises(ConflictException):
+            save_task_book(40, TaskBookSaveRequest(expected_version=first["version_key"], main_tasks="过期"),
+                           self.teacher, self.db)
+        self.db.get(GraduationTopic, 30).title = "导师修改了题目"
+        self.db.commit()
+        with self.assertRaises(ConflictException):
+            save_task_book(40, TaskBookSaveRequest(expected_version=changed["version_key"], main_tasks="另一份"),
+                           self.teacher, self.db)
+        self.assertEqual(self.db.get(TaskBook, changed["id"]).main_tasks, "已校对的内容")
 
     def test_full_task_book_lifecycle_soft_gate_and_docx(self):
         # 1. 默认软门槛关闭：无任务书也可进入开题

@@ -16,7 +16,9 @@ from app.models.business import (
     TopicSelection,
 )
 from app.models.defense import ArchivePackage, DefenseDeferralRequest, ExcellenceNomination
+from app.shared import sysconfig
 from app.shared.cycle import academic_year_for, active_cycle_ids
+from app.shared.task_book_queue import task_book_queue
 from app.shared.workflow_links import workflow_path
 
 # 与首页共用状态与文案，只有已经进入指导关系的材料和周报出现在学生名单。
@@ -109,6 +111,18 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
                                              "FINAL_DEFENSE", "GRADUATION_MATERIAL", "GUIDANCE_RECORD") else "查看申请",
             "level": "high",
         }))
+
+    if teacher and sysconfig.get_bool(db, "require_task_book_ack", False):
+        first = db.execute(task_book_queue(user.profile_id).where(GraduationCycle.academic_year == year)
+                           .add_columns(func.count().over().label("total"))
+                           .order_by(TopicSelection.review_time, GraduationCycle.id).limit(1)).first()
+        if first:
+            counts["任务书下发"] = first.total
+            queue.append((first.since.isoformat() if first.since else "", {
+                "title": f"任务书待下发 · {first.total} 项", "detail": "学生签收后才能填写开题报告，请先核对并下发任务书。",
+                "route": workflow_path("TEACHER", "TASK_BOOK_CYCLE", first.cycle_id),
+                "cta": "填写任务书", "level": "high",
+            }))
 
     high = db.scalar(select(func.count()).select_from(GraduationProcess).where(
         GraduationProcess.cycle_id.in_(assigned), GraduationProcess.risk_level == "HIGH",
