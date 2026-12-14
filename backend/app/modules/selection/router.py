@@ -12,7 +12,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -25,11 +25,12 @@ from app.models.enums import BusinessType
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import audit
 from app.shared import state_machine as sm
-from app.shared.events import add_review_record, now, push_notification
+from app.shared.events import add_review_record, now
 from app.shared.progress import ProgressService
 from app.shared.query import paginate
 from app.shared.review_list import review_page
 from app.shared.task_book_queue import needs_task_book
+from app.shared.topic_capacity import close_if_full, pending_for_topic, released_by_capacity
 from app.shared.topic_proposals import pending_proposals
 from app.shared.workflow import GraduationWorkflowService
 from app.shared.workflow_notifications import notify_workflow
@@ -65,9 +66,16 @@ def _selection_items(db: Session, selections: list[TopicSelection]) -> list[dict
         return []
     teacher = aliased(SysUser)
     reviewer = aliased(SysUser)
+    # 每个题目只汇总一次，不用当前搜索页的行数推断名额。仅用于展示，写入时仍锁定复查。
+    topic_ids = {s.topic_id for s in selections}
+    occupied = dict(db.execute(select(TopicSelection.topic_id, func.count()).where(
+        TopicSelection.topic_id.in_(topic_ids), TopicSelection.active_flag == 1,
+        TopicSelection.status == "APPROVED").group_by(TopicSelection.topic_id)).all())
+    queued = dict(db.execute(select(TopicSelection.topic_id, func.count()).where(
+        TopicSelection.topic_id.in_(topic_ids), *pending_for_topic()).group_by(TopicSelection.topic_id)).all())
     details = db.execute(
         _list_stmt().with_only_columns(
-            TopicSelection.id, GraduationTopic.title.label("topic_title"),
+            TopicSelection.id, GraduationTopic.title.label("topic_title"), GraduationTopic.max_students,
             SysUser.real_name.label("student_name"), StudentProfile.student_no,
             teacher.real_name.label("teacher_name"), reviewer.real_name.label("reviewer_name"),
         )
@@ -79,6 +87,8 @@ def _selection_items(db: Session, selections: list[TopicSelection]) -> list[dict
     info = {row["id"]: dict(row) for row in details}
     return [{
         **info[s.id], "cycle_id": s.cycle_id, "topic_id": s.topic_id,
+        "remaining_slots": max(0, (info[s.id]["max_students"] or 0) - occupied.get(s.topic_id, 0)),
+        "pending_for_topic": queued.get(s.topic_id, 0), "released_by_capacity": released_by_capacity(s),
         "teacher_id": s.teacher_id, "status": s.status, "student_reason": s.student_reason,
         "review_comment": s.review_comment, "review_time": s.review_time.isoformat() if s.review_time else None,
         "student_id": s.student_id, "created_at": s.created_at.isoformat() if s.created_at else None,
@@ -145,7 +155,7 @@ def apply_selection(body: ApplyRequest, user: CurrentUser = Depends(require_stud
     topic = db.execute(
         select(GraduationTopic).where(
             GraduationTopic.id == body.topic_id,
-            GraduationTopic.status == "PUBLISHED",
+            GraduationTopic.status == "PUBLISHED", GraduationTopic.origin != "STUDENT",
             GraduationTopic.deleted_at.is_(None),
         ).with_for_update()
     ).scalar_one_or_none()
@@ -179,12 +189,10 @@ def apply_selection(body: ApplyRequest, user: CurrentUser = Depends(require_stud
         db.add(selection)
         db.flush()
         sm.transition(db, sm.SELECTION, selection, "submit", user, comment=body.reason)
-        # 通知教师
-        teacher_user_id = db.execute(select(TeacherProfile.user_id).where(TeacherProfile.id == topic.teacher_id)).scalar()
-        push_notification(db, user_id=teacher_user_id, type="REVIEW_RESULT",
-                          title=f"新选题申请: {topic.title}",
-                          content=f"学生 {user.real_name} 申请选择您的题目, 请及时审核",
-                          business_type=BusinessType.TOPIC_SELECTION.value, business_id=selection.id)
+        notify_workflow(db, teacher_id=topic.teacher_id, category="REVIEW_RESULT",
+                        title=f"新选题申请: {topic.title}",
+                        content=f"学生 {user.real_name} 申请选择您的题目, 请及时审核",
+                        business_type=BusinessType.TOPIC_SELECTION.value, business_id=selection.id)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -272,8 +280,11 @@ def _review_selection(db: Session, selection_id: int, user: CurrentUser,
         raise ResourceNotFoundException("选题记录不存在")
     if user.role != "ADMIN" and s.teacher_id != user.profile_id:
         raise BusinessException("只能审核自己题目的选题申请")
-    if s.status != "PENDING":
+    if released_by_capacity(s):
+        raise ConflictException("该题目名额已满，申请已自动结束")
+    if s.status != "PENDING" or s.active_flag != 1:
         raise BusinessException("该申请已被处理")
+    released = 0
 
     if approve:
         # 锁题目行 + 锁定读复查名额, 防止并发下超额通过(D27)
@@ -286,10 +297,7 @@ def _review_selection(db: Session, selection_id: int, user: CurrentUser,
         s.reviewer_id = user.id
         s.review_time = now()
         GraduationWorkflowService.on_selection_approved(db, s)
-        # 名额占满后关闭题目: 走 TOPIC 转移表(close: PUBLISHED→CLOSED, _REVIEWER), 以真实操作人身份提交;
-        # sm.can 预判, 避免题目已是 CLOSED/DRAFT 时抛 40003 打断本次审核(§4: 禁直写 status)
-        if topic.max_students <= approved + 1 and sm.can(sm.TOPIC, "close", topic, user):
-            sm.transition(db, sm.TOPIC, topic, "close", user)
+        released = close_if_full(db, topic, approved + 1, user)
         message = "选题申请已通过"
     else:
         sm.transition(db, sm.SELECTION, s, "reject", user, comment=comment)
@@ -298,19 +306,18 @@ def _review_selection(db: Session, selection_id: int, user: CurrentUser,
         s.active_flag = None  # 驳回后归档, 允许学生重新选题
         message = "选题申请已驳回"
 
-    student_user_id = db.execute(select(StudentProfile.user_id).where(StudentProfile.id == s.student_id)).scalar()
     topic = db.get(GraduationTopic, s.topic_id)
-    push_notification(db, user_id=student_user_id, type="REVIEW_RESULT",
-                      title=f"选题审核结果: {topic.title if topic else ''}",
-                      content=f"{'通过' if approve else '驳回'}。审核意见: {comment or '无'}",
-                      business_type=BusinessType.TOPIC_SELECTION.value, business_id=s.id)
+    notify_workflow(db, student_id=s.student_id, category="REVIEW_RESULT",
+                    title=f"选题审核结果: {topic.title if topic else ''}",
+                    content=f"{'通过' if approve else '驳回'}。审核意见: {comment or '无'}",
+                    business_type=BusinessType.TOPIC_SELECTION.value, business_id=s.id)
     task_cycle = s.cycle_id if approve and needs_task_book(db, s) else None
     if task_cycle and user.role == "ADMIN":
         notify_workflow(db, teacher_id=s.teacher_id, title="教务已通过选题，请下发任务书",
                         content="学生完成签收后才能填写开题报告，请核对任务书内容并下发。",
                         business_type="TASK_BOOK_CYCLE", business_id=task_cycle)
     db.commit()
-    return {"id": s.id, "status": s.status, "message": message,
+    return {"id": s.id, "status": s.status, "message": message, "released_count": released,
             "next_task_cycle": task_cycle if user.role == "TEACHER" else None}
 
 
@@ -475,7 +482,7 @@ def admin_allocate_selection(body: AllocateSelectionRequest, user: CurrentUser =
     topic = db.execute(
         select(GraduationTopic).where(
             GraduationTopic.id == body.topic_id,
-            GraduationTopic.status == "PUBLISHED",
+            GraduationTopic.status == "PUBLISHED", GraduationTopic.origin != "STUDENT",
             GraduationTopic.deleted_at.is_(None),
         ).with_for_update()
     ).scalar_one_or_none()
@@ -519,30 +526,24 @@ def admin_allocate_selection(body: AllocateSelectionRequest, user: CurrentUser =
     sel.reviewer_id = user.id
     sel.review_time = now()
     GraduationWorkflowService.on_selection_approved(db, sel)
-    if topic.max_students <= approved + 1 and sm.can(sm.TOPIC, "close", topic, user):
-        sm.transition(db, sm.TOPIC, topic, "close", user)
-
-    teacher_user_id = db.scalar(
-        select(TeacherProfile.user_id).where(TeacherProfile.id == topic.teacher_id)
-    )
-    push_notification(
-        db, user_id=student_user.id, type="REVIEW_RESULT",
+    released = close_if_full(db, topic, approved + 1, user)
+    notify_workflow(
+        db, student_id=sp.id, category="REVIEW_RESULT",
         title=f"教务选题调剂通知: {topic.title}",
         content=f"教务管理员已为您调剂分配题目「{topic.title}」。说明：{note}",
         business_type=BusinessType.TOPIC_SELECTION.value, business_id=sel.id,
     )
-    if teacher_user_id:
-        needs_book = needs_task_book(db, sel)
-        push_notification(
-            db, user_id=teacher_user_id, type="REVIEW_RESULT",
-            title=f"教务调剂学生通知: {student_user.real_name}",
-            content=f"教务管理员已将学生 {student_user.real_name}({sp.student_no}) 调剂至您的题目「{topic.title}」。说明：{note}",
-            business_type="TASK_BOOK_CYCLE" if needs_book else BusinessType.TOPIC_SELECTION.value,
-            business_id=sel.cycle_id if needs_book else sel.id,
-        )
+    needs_book = needs_task_book(db, sel)
+    notify_workflow(
+        db, teacher_id=topic.teacher_id, category="REVIEW_RESULT",
+        title=f"教务调剂学生通知: {student_user.real_name}",
+        content=f"教务管理员已将学生 {student_user.real_name}({sp.student_no}) 调剂至您的题目「{topic.title}」。说明：{note}",
+        business_type="TASK_BOOK_CYCLE" if needs_book else BusinessType.TOPIC_SELECTION.value,
+        business_id=sel.cycle_id if needs_book else sel.id,
+    )
     audit.record(
         db, user, "SELECTION", "ALLOCATE_SELECTION", commit=False,
         detail={"selection_id": sel.id, "student_id": sp.id, "topic_id": topic.id, "reason": note},
     )
     db.commit()
-    return ResponseUtil.success(_selection_item(db, sel), message="调剂分配成功")
+    return ResponseUtil.success({**_selection_item(db, sel), "released_count": released}, message="调剂分配成功")

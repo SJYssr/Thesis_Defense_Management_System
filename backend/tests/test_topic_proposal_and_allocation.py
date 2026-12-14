@@ -199,6 +199,16 @@ class TopicProposalAndAllocationTest(unittest.TestCase):
         self.assertEqual(sel.status, "APPROVED")
         self.assertEqual(self.db.get(GraduationTopic, pid).status, "CLOSED")
 
+    def test_admin_allocation_fills_final_slot_and_frees_other_pending(self):
+        self.db.add(GraduationTopic(id=50, teacher_id=10, title="普通课题", max_students=1, status="PUBLISHED"))
+        self.db.commit()
+        req = _body(apply_selection(ApplyRequest(topic_id=50, reason="希望加入相关技术领域的研究。"),
+                                    user=self.student2, db=self.db))["data"]
+        result = _body(admin_allocate_selection(AllocateSelectionRequest(student_id=20, topic_id=50),
+                                                user=ADMIN, db=self.db))["data"]
+        self.assertEqual(result["released_count"], 1)
+        self.assertIsNone(self.db.get(TopicSelection, req["id"]).active_flag)
+
     def test_admin_unassigned_and_allocate_selection(self):
         pub_topic = GraduationTopic(
             id=50, teacher_id=10, title="分布式日志检索平台", description="日志采集与检索",

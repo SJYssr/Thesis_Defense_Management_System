@@ -7,7 +7,7 @@ _STAGES = {
 }
 _PAGES = {
     "STUDENT": {
-        **_STAGES, "TOPIC_PROPOSAL": "topics", "TOPIC_SELECTION": "selection", "TOPIC_CHANGE": "selection",
+        **_STAGES, "TOPIC_FULL": "topics", "TOPIC_PROPOSAL": "topics", "TOPIC_SELECTION": "selection", "TOPIC_CHANGE": "selection",
         "GRADUATION_MATERIAL": "material", "TASK_BOOK": "task-book", "GUIDANCE_RECORD": "guidance",
         "STAGE_TASK": "my-tasks", "DEFENSE_SESSION": "my-defense", "DEFENSE_ASSIGNMENT": "my-defense", "DEFENSE_RESULT": "my-defense",
         "DEFENSE_DEFERRAL": "my-defense", "ARCHIVE_PACKAGE": "my-archive",

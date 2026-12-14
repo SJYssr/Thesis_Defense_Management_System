@@ -338,5 +338,6 @@ class GraduationWorkflowService:
     def get_topic_with_lock(db: Session, topic_id: int) -> GraduationTopic:
         """SELECT ... FOR UPDATE: 审核通过选题时锁定题目行, 防止超额通过(roadmap 八十三)."""
         return db.execute(
-            select(GraduationTopic).where(GraduationTopic.id == topic_id).with_for_update()
+            select(GraduationTopic).where(GraduationTopic.id == topic_id)
+            .with_for_update().execution_options(populate_existing=True)
         ).scalar_one()

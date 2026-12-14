@@ -153,6 +153,7 @@ _RULES: tuple[Rule, ...] = (
     Rule(SELECTION, "submit", frozenset({"PENDING"}), "PENDING", _STUDENT),
     Rule(SELECTION, "approve", frozenset({"PENDING"}), "APPROVED", _REVIEWER),
     Rule(SELECTION, "reject", frozenset({"PENDING"}), "REJECTED", _REVIEWER, require_comment=True),
+    Rule(SELECTION, "release_full", frozenset({"PENDING"}), "CANCELLED", _REVIEWER, require_comment=True),
     Rule(SELECTION, "cancel", frozenset({"PENDING"}), "CANCELLED", _STUDENT),
 )
 
@@ -399,6 +400,7 @@ _RECORD_ACTIONS = {
     "reject": "REJECT",
     "request_revision": "RETURN",
     # 撤回/复核同样改变对外可见状态, 必须留痕(ReviewRecord.action 是自由文本 String(16))
+    "release_full": "RELEASE",
     "revoke": "REVOKE",
     "review": "REVIEW",
 }
@@ -408,6 +410,9 @@ def _apply_effects(db: Session, rule: Rule, obj: Any, actor: Any,
                    comment: str | None, before: str | None) -> None:
     """统一副作用: 版本号/时间戳/审核意见/留痕(§4)."""
     ts = datetime.now()
+    if rule.entity == SELECTION and rule.action == "release_full":
+        obj.review_time = ts
+        obj.active_flag = None
     if rule.action == "submit" and hasattr(obj, "current_version"):
         obj.current_version = (obj.current_version or 0) + 1
     if rule.action == "submit" and hasattr(obj, "submitted_at"):

@@ -32,7 +32,7 @@
           <el-button size="small" plain type="warning" @click="openChangeDialog">申请改题 / 换题</el-button>
         </div>
       </template>
-      <el-empty v-else :description="items.length ? '当前没有进行中的选题申请' : '尚未申请题目'" :image-size="80">
+      <el-empty v-else :description="emptyHint" :image-size="80">
         <el-button type="primary" @click="$router.push('/student/topics')">前往题目中心</el-button>
       </el-empty>
     </section>
@@ -199,6 +199,14 @@ const pageSize = 10
 const current = computed(() =>
   items.value.find(i => i.is_current && (i.status === 'APPROVED' || i.status === 'PENDING')))
 
+const emptyHint = computed(() => {
+  const last = items.value[0]
+  if (!last) return '尚未申请题目'
+  if (last.released_by_capacity) return '《' + last.topic_title + '》名额已满，可直接改选其他题目。'
+  if (last.status === 'REJECTED') return last.review_comment || '申请未通过，可重新选题。'
+  return '当前没有进行中的选题申请'
+})
+
 interface RecordRow {
   key: string; time: string; topic: string; action: string
   operator: string; status: string; cls: string; cancelable: boolean; raw: any
@@ -219,9 +227,9 @@ const records = computed<RecordRow[]>(() => {
       const approved = s.status === 'APPROVED'
       rows.push({
         key: `${s.id}-review`, time: fmt(s.review_time), topic: s.topic_title || '题目已删除',
-        action: approved ? '教师审核通过' : '教师审核驳回',
-        operator: s.reviewer_name || '教师',
-        status: approved ? '已通过' : s.status === 'REJECTED' ? '未通过' : '已撤销',
+        action: s.released_by_capacity ? '名额已满，可重新选题' : approved ? '审核通过' : '审核驳回',
+        operator: s.released_by_capacity ? '系统' : s.reviewer_name || '审核人',
+        status: s.released_by_capacity ? '已结束' : approved ? '已通过' : s.status === 'REJECTED' ? '未通过' : '已撤销',
         cls: approved ? 's-passed' : s.status === 'REJECTED' ? 's-failed' : 's-withdraw',
         cancelable: false, raw: s,
       })

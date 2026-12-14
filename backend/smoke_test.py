@@ -822,12 +822,27 @@ stale_proposal = client.post(f"{BASE}/teacher/topics/{pid}/approve-proposal", he
 check("教师旧窗口不能对已撤回申报立项", stale_proposal.status_code == 409)
 new_selection = workflow_call("POST", "/student/selections", s7, json={
     "topic_id": new_topic, "reason": "我已完成相关技术学习，希望完成全流程毕业设计。"})["id"]
+# 使用第二名测试学生竞争同一最后名额，核对筛选后的可见行和真实申请总数。
+previous5 = next(row for row in workflow_call("GET", "/student/selections", s5) if row["status"] == "PENDING" and row["is_current"])
+workflow_call("POST", f"/student/selections/{previous5['id']}/cancel", s5)
+other_apply = workflow_call("POST", "/student/selections", s5, json={
+    "topic_id": new_topic, "reason": "共同申请同一方向的研究课题，验证名额满时的改选流程。"})["id"]
 review_filters = {"keyword": "20230007", "include_summary": True, "pending_first": True, "page_size": 1}
 applications = workflow_call("GET", "/teacher/selections", t1, params=review_filters)
 check("选题申请与待审核计数来自同一筛选范围", applications["items"][0]["id"] == new_selection
       and applications["summary"]["by_status"]["PENDING"] == 1)
 workflow_call("PUT", "/admin/system-configs", admin, json={"items": {"require_task_book_ack": "true"}})
 approved_selection = workflow_call("POST", f"/teacher/selections/{new_selection}/approve", t1, json={"comment": "同意"})
+check("筛选一名学生时仍提示全题目待审人数", applications["items"][0]["pending_for_topic"] == 2
+      and applications["items"][0]["remaining_slots"] == 1)
+check("最后一个名额仅自动结束其余待审申请", approved_selection["released_count"] == 1)
+ended = workflow_call("GET", "/student/selections", s5)[0]
+check("学生历史记录区分满额与人工驳回", ended["released_by_capacity"] and ended["id"] == other_apply
+      and not ended["blocks_application"] and ended["status"] == "CANCELLED" and ended["review_time"])
+check("满额通知引导学生直接改选", any(n["business_type"] == "TOPIC_FULL" and n["path"] == "/student/topics"
+      for n in workflow_call("GET", "/notifications", s5)["items"]))
+workflow_call("POST", "/student/selections", s5, json={
+    "topic_id": previous5["topic_id"], "reason": "原题名额已满，重新申请其他方向的课题。"})
 book_cycle = approved_selection["next_task_cycle"]
 book_path = f"/teacher/task-books/{book_cycle}"
 book_link = f"/teacher/task-books?review={book_cycle}"

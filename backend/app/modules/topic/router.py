@@ -20,6 +20,7 @@ from app.shared.events import now
 from app.shared.progress import ProgressService
 from app.shared.query import paginate
 from app.shared.task_book_queue import needs_task_book
+from app.shared.topic_capacity import close_if_full
 from app.shared.topic_proposals import pending_proposals
 from app.shared.workflow import GraduationWorkflowService
 from app.shared.workflow_notifications import notify_workflow
@@ -100,7 +101,8 @@ def list_topics(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=
                 topic_type: str | None = None,
                 user: CurrentUser = Depends(require_student),
                 db: Session = Depends(get_db)):
-    conds = [GraduationTopic.deleted_at.is_(None), GraduationTopic.status == "PUBLISHED"]
+    conds = [GraduationTopic.deleted_at.is_(None), GraduationTopic.status == "PUBLISHED",
+             GraduationTopic.origin != "STUDENT"]
     if topic_type:
         conds.append(GraduationTopic.topic_type == topic_type)
     if major_id:
@@ -121,7 +123,7 @@ def list_topics(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=
 @router.get("/{topic_id}")
 def get_topic(topic_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     t = db.get(GraduationTopic, topic_id)
-    if t is None or t.deleted_at is not None or t.status != "PUBLISHED":
+    if t is None or t.deleted_at is not None or t.status != "PUBLISHED" or t.origin == "STUDENT":
         raise ResourceNotFoundException("题目不存在或未发布")
     return ResponseUtil.success(_topic_item(db, t))
 
@@ -413,7 +415,7 @@ def create_topic(body: TopicCreateRequest, user: CurrentUser = Depends(require_t
 
 @teacher_router.put("/{topic_id}")
 def update_topic(topic_id: int, body: TopicUpdateRequest, user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
-    t = db.get(GraduationTopic, topic_id)
+    t = db.get(GraduationTopic, topic_id, with_for_update=True, populate_existing=True)
     if t is None or t.deleted_at is not None:
         raise ResourceNotFoundException("题目不存在")
     PermissionService.ensure_teacher_owns_topic(db, user, topic_id)
@@ -430,6 +432,7 @@ def update_topic(topic_id: int, body: TopicUpdateRequest, user: CurrentUser = De
         raise BusinessException(f"最大可选人数不能小于已通过人数({approved})")
     for field, value in body.model_dump().items():
         setattr(t, field, value)
+    close_if_full(db, t, approved, user)
     db.commit()
     return ResponseUtil.success(message="题目已更新")
 
@@ -587,6 +590,7 @@ def admin_update_topic(topic_id: int, body: AdminTopicRequest,
         raise BusinessException("已有学生选题，不能更换教师、专业或缩小人数上限")
     for field, value in body.model_dump().items():
         setattr(topic, field, value)
+    close_if_full(db, topic, approved, user)
     db.add(OperationLog(user_id=user.id, username=user.username, module="TOPIC", action="UPDATE_TOPIC",
                         detail=f"更新题目#{topic.id}: {topic.title}"))
     db.commit()
