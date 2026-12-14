@@ -1,7 +1,6 @@
 """TaskBook 模块: 导师下发毕业设计任务书、学生签收与 Word(.docx) 导出."""
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 from urllib.parse import quote
@@ -28,6 +27,7 @@ from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationTopic, TaskBook
 from app.models.enums import BusinessType
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+from app.modules.taskbook.version import task_book_version
 from app.shared import audit, sysconfig
 from app.shared import state_machine as sm
 from app.shared.cycle import get_active_cycle
@@ -114,16 +114,6 @@ def _parse_schedule_items(tb: TaskBook | None) -> list[dict]:
     return []
 
 
-def _version(cycle: GraduationCycle, tb: TaskBook | None, ctx: dict) -> str:
-    # 签收依据包含下发批次。撤回后即使原文重发，也必须由学生重新查看。
-    data = [cycle.id, cycle.topic_id, cycle.student_id, cycle.teacher_id, cycle.academic_year,
-            ctx["topic_title"], ctx["topic_description"], ctx["topic_requirements"]]
-    if tb:
-        data.extend([tb.id, tb.status, tb.main_tasks, tb.basic_requirements, tb.schedule_arrangement,
-                     tb.schedule_items_json, tb.reference_materials, tb.issued_at, tb.acknowledged_at])
-    return hashlib.sha256(json.dumps(data, default=str, ensure_ascii=False).encode()).hexdigest()
-
-
 def _task_book_payload(db: Session, cycle: GraduationCycle, tb: TaskBook | None) -> dict:
     from app.shared.terminology import DEFAULT_TASK_BOOK_SCHEDULE_ITEMS, schedule_items_to_text
 
@@ -133,7 +123,7 @@ def _task_book_payload(db: Session, cycle: GraduationCycle, tb: TaskBook | None)
     return {
         **ctx,
         "id": tb.id if tb else None,
-        "version_key": _version(cycle, tb, ctx),
+        "version_key": task_book_version(cycle, tb, ctx),
         "status": status,
         "status_cn": STATUS_CN.get(status, status),
         "main_tasks": tb.main_tasks if tb else (ctx["topic_description"] or ""),
@@ -170,7 +160,7 @@ def _locked_book(db: Session, cycle_id: int, user: CurrentUser, expected_version
         raise ConflictException("毕业流程已切换，请重新核对任务书")
     tb = db.scalar(select(TaskBook).where(TaskBook.cycle_id == cycle.id)
                    .with_for_update().execution_options(populate_existing=True))
-    if expected_version is not None and expected_version != _version(cycle, tb, _cycle_context(db, cycle)):
+    if expected_version is not None and expected_version != task_book_version(cycle, tb, _cycle_context(db, cycle)):
         raise ConflictException("任务书或课题已更新，请重新核对内容后再操作")
     return cycle, tb
 

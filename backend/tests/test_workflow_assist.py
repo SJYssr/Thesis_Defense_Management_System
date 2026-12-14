@@ -8,13 +8,13 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.ai.llm.factory import MockLLM
 from app.ai.workflow_assist import WorkflowAssistService
-from app.core.exceptions import BusinessException, PermissionDeniedException, register_exception_handlers
+from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, register_exception_handlers
 from app.core.permissions import CurrentUser, get_current_user
 from app.db.base import Base
 from app.db.session import get_db
@@ -26,8 +26,10 @@ from app.models.business import (
     GraduationTopic,
     GuidanceRecord,
     OpeningReport,
+    TaskBook,
 )
 from app.models.defense import (
+    ArchiveConsent,
     ArchivePackage,
     DefenseAssignment,
     DefenseExaminer,
@@ -250,6 +252,117 @@ class WorkflowAssistTests(unittest.TestCase):
                     self.assertNotIn(excluded, str((prompt, meta, mock)))
                 self.assertNotIn("final", json.loads(prompt))
 
+    def test_confirmed_during_generation_blocks_all_stale_content(self):
+        from app.shared import state_machine as sm
+
+        args = dict(scene="guidance_feedback", payload={"record_id": self.gr_id}, user=self.t1)
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as get:
+            llm = get.return_value
+            llm.name = "streaming-model"
+
+            def delayed(*_args, **_kwargs):
+                yield '{"feedback":"过时建议'
+                with self.SessionLocal() as other:
+                    record = other.get(GuidanceRecord, self.gr_id)
+                    sm.transition(other, sm.GUIDANCE, record, "confirm", self.t1, comment="手写反馈")
+                    record.teacher_feedback = "手写反馈"
+                    other.commit()
+                yield '不应泄露"}'
+
+            llm.stream.side_effect = delayed
+            events = {e["event"]: e["data"] for e in WorkflowAssistService(db).stream(**args)}
+            self.assertEqual(set(events), {"stage", "error", "done"})
+            self.assertEqual(events["done"]["status"], "STALE")
+            self.assertEqual(events["error"]["code"], "STALE_CONTEXT")
+            self.assertNotIn("过时建议", str(events))
+            self.assertEqual(db.get(GuidanceRecord, self.gr_id).teacher_feedback, "手写反馈")
+            self.current_user = self.t1
+            res = self.client.post("/api/v1/ai/workflow-assist/stream", json={"scene": args["scene"], "payload": args["payload"]})
+            self.assertEqual(res.status_code, 409)
+            self.assertEqual(get.call_count, 1, "过期预检不调用模型")
+
+    def test_late_report_task_book_and_removed_examiner_are_discarded(self):
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get", return_value=MockLLM()):
+            svc = WorkflowAssistService(db)
+            args = [
+                dict(scene="stage_review_assist", payload={"stage": "opening", "report_id": self.op_id}, user=self.t1),
+                dict(scene="task_book_draft", payload={"cycle_id": self.cycle_id}, user=self.t1),
+                dict(scene="defense_questions", payload={"assignment_id": self.asgn_id}, user=self.t2),
+                dict(scene="defense_minutes_polish", payload={"assignment_id": self.asgn_id, "qa_minutes": "关键技术是什么"}, user=self.t2),
+            ]
+            snapshots = [svc.preflight(**item) for item in args]
+            with self.SessionLocal() as other:
+                other.get(OpeningReport, self.op_id).research_background = "学生修订后的内容"
+                cycle = other.get(GraduationCycle, self.cycle_id)
+                other.add(TaskBook(cycle_id=cycle.id, teacher_id=cycle.teacher_id, topic_id=cycle.topic_id,
+                                   student_id=cycle.student_id, main_tasks="另一窗口已保存的任务", status="DRAFT"))
+                other.delete(other.scalar(select(DefenseExaminer)))
+                other.commit()
+            for item, prepared in zip(args, snapshots):
+                with self.subTest(scene=item["scene"]):
+                    events = {e["event"]: e["data"] for e in svc.stream(**item, prepared=prepared)}
+                    self.assertEqual(set(events), {"stage", "error", "done"})
+                    self.assertEqual(events["error"]["code"], "STALE_CONTEXT")
+            with self.assertRaises(ConflictException):
+                svc.preflight(scene="task_book_draft", user=self.t1, payload={
+                    "cycle_id": self.cycle_id, "expected_version": snapshots[1][2]["version"],
+                })
+
+    def test_revoked_consent_drops_inflight_digest_and_withdrawal_cannot_reuse_an_older_grade(self):
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get", return_value=MockLLM()):
+            svc = WorkflowAssistService(db)
+            package = db.scalar(select(ArchivePackage))
+            grant = ArchiveConsent(package_id=package.id, student_user_id=self.s1.id,
+                                   visibility="METADATA", consented_at=datetime.now())
+            db.add(grant)
+            db.commit()
+            digest = dict(scene="showcase_digest", user=self.s1, payload={"nomination_id": self.nom_id})
+            prepared = svc.preflight(**digest)
+            self.assertTrue(prepared[2]["consent_metadata"])
+            grant.revoked_at = datetime.now()
+            db.commit()
+            events = {e["event"]: e["data"] for e in svc.stream(**digest, prepared=prepared)}
+            self.assertEqual(set(events), {"stage", "error", "done"})
+            self.assertEqual(events["error"]["code"], "STALE_CONTEXT")
+            self.assertFalse(svc.preflight(**digest)[2]["consent_metadata"])
+
+            now = datetime.now()
+            session = DefenseSession(academic_year="2025-2026", stage="FINAL", starts_at=now,
+                                     ends_at=now + timedelta(hours=1), status="FINISHED", capacity=2)
+            db.add(session)
+            db.flush()
+            seat = DefenseAssignment(session_id=session.id, cycle_id=self.cycle_id, seat_status="ATTENDED")
+            db.add(seat)
+            db.flush()
+            db.add(DefenseResult(assignment_id=seat.id, cycle_id=self.cycle_id, stage="FINAL", status="WITHDRAWN"))
+            db.commit()
+            with self.assertRaises(ConflictException):
+                svc.preflight(scene="excellence_reason", user=self.t1, payload={"cycle_id": self.cycle_id})
+            with self.assertRaises(ConflictException):
+                svc.preflight(**digest)
+
+    def test_proposal_audit_uses_owned_proposal_and_stops_after_withdrawal(self):
+        from app.shared import state_machine as sm
+
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get", return_value=MockLLM()):
+            proposal = GraduationTopic(teacher_id=self.t1.profile_id, title="自拟毕设课题的真实题名", status="PROPOSED",
+                                       origin="STUDENT", proposer_student_id=self.s1.profile_id)
+            db.add(proposal)
+            db.commit()
+            svc = WorkflowAssistService(db)
+            args = dict(scene="topic_audit", payload={"proposal_id": proposal.id, "title": "来自旧窗口的伪造题名"})
+            with self.assertRaises(ConflictException):
+                svc.preflight(**args, user=self.t2)
+            prepared = svc.preflight(**args, user=self.t1)
+            self.assertIn(proposal.title, prepared[1])
+            self.assertNotIn("伪造", prepared[1])
+            sm.transition(db, sm.TOPIC, proposal, "withdraw_proposal", self.s1)
+            db.commit()
+            events = {e["event"]: e["data"] for e in svc.stream(**args, user=self.t1, prepared=prepared)}
+            self.assertEqual(events["error"]["code"], "STALE_CONTEXT")
+            self.assertNotIn("result", events)
+            self.assertNotIn("meta", events)
+
     def test_broken_model_output_does_not_supply_demo_feedback_and_stream_can_close(self):
         with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as factory:
             llm = factory.return_value
@@ -259,6 +372,9 @@ class WorkflowAssistTests(unittest.TestCase):
             for scene, payload, user in [
                 ("guidance_feedback", {"record_id": self.gr_id}, self.t1),
                 ("guidance_polish", {"student_summary": "本周设计数据表"}, self.s1),
+                ("opening_assist", {"title": "毕业设计选题"}, self.s1),
+                ("excellence_reason", {"cycle_id": self.cycle_id}, self.t1),
+                ("showcase_digest", {"nomination_id": self.nom_id}, self.s1),
                 ("stage_review_assist", {"stage": "opening", "report_id": self.op_id}, self.t1),
                 ("task_book_draft", {"cycle_id": self.cycle_id}, self.t1),
                 ("defense_questions", {"assignment_id": self.asgn_id}, self.t2),
@@ -268,9 +384,8 @@ class WorkflowAssistTests(unittest.TestCase):
                 self.assertIn("error", events)
                 self.assertNotIn("result", events)
             stream = service.stream(scene="guidance_feedback", payload={"record_id": self.gr_id}, user=self.t1)
-            for event_item in stream:
-                if event_item["event"] == "delta":
-                    break
+            self.assertEqual(next(stream)["event"], "stage")
+            self.assertEqual(next(stream)["event"], "stage")
             stream.close()
             self.assertIsNone(db.get(GuidanceRecord, self.gr_id).teacher_feedback)
 

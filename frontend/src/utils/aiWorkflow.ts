@@ -28,6 +28,7 @@ async function consumeSse<T>(resp: Response, handlers: StreamHandlers<T>): Promi
     const msg =
       (errBody && typeof errBody.message === 'string' && errBody.message) ||
       `请求失败（HTTP ${resp.status}）`
+    if (resp.status === 409 && errBody?.code === 40900) throw Object.assign(new Error(msg), { code: 'STALE_CONTEXT' })
     throw new Error(msg)
   }
   const reader = resp.body.getReader()
@@ -62,6 +63,7 @@ async function consumeSse<T>(resp: Response, handlers: StreamHandlers<T>): Promi
           handlers.onResult?.(finalResult)
         } else if (ev === 'error') {
           handlers.onError?.(String(data?.message || 'AI 生成异常'))
+          if (data?.code === 'STALE_CONTEXT') throw Object.assign(new Error('记录已变化'), { code: data.code })
         } else if (ev === 'done') {
           handlers.onDone?.(data)
         }

@@ -10,6 +10,7 @@ defineProps<{
   hint?: string
   limit: number
 }>()
+const emit = defineEmits<{ stale: [] }>()
 const text = defineModel<string>({ required: true })
 const field = {
   guidance_polish: 'polished_summary',
@@ -28,7 +29,7 @@ watch(text, value => {
 
 <template>
   <AiSuggestion
-    :scene="scene" :title="title" :payload="payload" :auto="auto" :hint="hint"
+    :scene="scene" :title="title" @stale="emit('stale')" :payload="payload" :auto="auto" :hint="hint"
     :delay="scene === 'guidance_feedback' ? 750 : 2000"
     v-slot="{ result, apply }"
   >

@@ -88,8 +88,8 @@
         </el-alert>
         <AiSuggestion
           v-if="drawerVisible && isEditable && !saving && !stale"
-          scene="task_book_draft" title="任务书草稿"
-          :payload="{ cycle_id: current.cycle_id }" :auto="autoDraft" :delay="1200"
+          scene="task_book_draft" title="任务书草稿" @stale="stale = true"
+          :payload="{ cycle_id: current.cycle_id, expected_version: current.version_key }" :auto="autoDraft" :delay="1200"
           hint="草稿已有主要内容，可按需重新生成建议。"
           v-slot="{ result, apply }"
         >

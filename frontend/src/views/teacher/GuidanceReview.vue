@@ -84,7 +84,7 @@
       <AiDraftSuggestion
         v-else-if="confirmVisible && !saving && confirmTarget?.status === 'PENDING_FEEDBACK'"
         :key="confirmTarget.id" v-model="confirmFeedback" scene="guidance_feedback"
-        title="周报指导意见" :limit="4000" :auto="true" :payload="{ record_id: confirmTarget.id }"
+        title="周报指导意见" @stale="alreadyReviewed" :limit="4000" :auto="true" :payload="{ record_id: confirmTarget.id }"
       />
       <el-input
         v-model="confirmFeedback"

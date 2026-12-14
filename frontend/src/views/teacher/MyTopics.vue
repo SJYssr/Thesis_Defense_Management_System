@@ -272,7 +272,7 @@
         <template v-if="!staleProposal && proposal.status === 'PROPOSED'">
           <AiSuggestion v-if="proposalVisible && !deciding && proposal.title.trim().length >= 4"
             scene="topic_audit" title="选题体检" :auto="true" :delay="1100"
-            :payload="{ topic_id: proposal.id, title: proposal.title, description: proposal.description, requirements: proposal.requirements }"
+            :payload="{ proposal_id: proposal.id }" @stale="staleProposal = true"
             v-slot="{ result }">
             <p>{{ result.verdict }}</p>
             <ul><li v-for="risk in result.risks" :key="risk">{{ risk }}</li></ul>

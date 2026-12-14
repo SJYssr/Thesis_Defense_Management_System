@@ -5,13 +5,14 @@ export function useAutoSuggestion<T, M = Record<string, any>>(options: {
   context: () => string | null
   automatic: () => boolean
   visible: () => boolean
+  stale?: () => void
   delay: number
   cooldown: number
   request: (signal: AbortSignal, onMeta: (meta: M) => void) => Promise<T | null>
 }) {
   const result = shallowRef<T | null>(null)
   const meta = shallowRef<M | null>(null)
-  const state = ref<'idle' | 'waiting' | 'loading' | 'ready' | 'failed' | 'applied'>('idle')
+  const state = ref<'idle' | 'waiting' | 'loading' | 'ready' | 'failed' | 'stale' | 'applied'>('idle')
   let pending: ReturnType<typeof setTimeout> | undefined
   let current: AbortController | undefined
   let nextAllowed = 0
@@ -28,7 +29,7 @@ export function useAutoSuggestion<T, M = Record<string, any>>(options: {
 
   async function run() {
     const key = options.context()
-    if (!key || current) return
+    if (!key || current || state.value === 'stale') return
     cancel()
     const controller = new AbortController()
     current = controller
@@ -41,8 +42,13 @@ export function useAutoSuggestion<T, M = Record<string, any>>(options: {
       if (controller !== current || key !== options.context()) return
       result.value = data
       state.value = data ? 'ready' : 'failed'
-    } catch {
-      if (controller === current) state.value = 'failed'
+    } catch (error: unknown) {
+      if (controller !== current || key !== options.context()) return
+      if ((error as { code?: string })?.code === 'STALE_CONTEXT') {
+        meta.value = null
+        state.value = 'stale'
+        options.stale?.()
+      } else state.value = 'failed'
     } finally {
       if (controller === current) current = undefined
     }

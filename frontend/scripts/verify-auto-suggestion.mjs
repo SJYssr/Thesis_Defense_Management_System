@@ -11,10 +11,12 @@ const context = ref(null)
 const automatic = ref(true)
 const visible = ref(true)
 const requests = []
+let staleCount = 0
 const task = scope.run(() => useAutoSuggestion({
   context: () => context.value,
   automatic: () => automatic.value,
   visible: () => visible.value,
+  stale: () => { staleCount++ },
   delay: 2000,
   cooldown: 10000,
   request: (signal, onMeta) => new Promise((resolve, reject) => {
@@ -85,11 +87,27 @@ context.value = null
 assert.ok(requests[4].signal.aborted)
 assert.equal(task.state.value, 'idle')
 automatic.value = true
+context.value = '另一窗口正在批阅'
+tick(10000)
+const stale = Object.assign(new Error('记录已变化'), { code: 'STALE_CONTEXT' })
+requests[4].reject(stale)
+await nextTick()
+assert.equal(staleCount, 0, '被取消的旧请求不得重载当前记录')
+requests[5].onMeta('旧记录')
+requests[5].reject(stale)
+await nextTick()
+assert.equal(staleCount, 1)
+assert.equal(task.meta.value, null)
+assert.equal(task.state.value, 'stale')
+assert.equal(task.result.value, null)
+void task.run()
+tick(30000)
+assert.equal(requests.length, 6, '过期记录不重复计费')
 context.value = '离开页面'
 tick(10000)
 scope.stop()
-assert.ok(requests[5].signal.aborted)
-requests[5].resolve('请求完成但组件已卸载')
+assert.ok(requests[6].signal.aborted)
+requests[6].resolve('请求完成但组件已卸载')
 await nextTick()
 assert.equal(task.result.value, null)
 mock.timers.reset()
