@@ -197,7 +197,8 @@ export const materialApi = {
 // ---------- 进度 ----------
 export const progressApi = {
   mine: () => request.get('/student/progress'),
-  teacherStudents: (params: Record<string, unknown>) => request.get('/teacher/students/progress', { params }),
+  teacherStudents: (params: Record<string, unknown>, signal?: AbortSignal) =>
+    request.get('/teacher/students/progress', { params, signal }),
   teacherStudentDetail: (id: number) => request.get(`/teacher/students/${id}/progress`),
   sendReminder: (id: number, data: { title: string; content: string; expected_context?: string }) =>
     request.post(`/teacher/students/${id}/reminders`, data),

@@ -1,5 +1,5 @@
 """工作台简报的当年待办，只提供汇总和获授权的站内处理入口。"""
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import PermissionDeniedException
@@ -19,6 +19,47 @@ from app.models.defense import ArchivePackage, DefenseDeferralRequest, Excellenc
 from app.shared.cycle import academic_year_for, active_cycle_ids
 from app.shared.workflow_links import workflow_path
 
+# 与首页共用状态与文案，只有已经进入指导关系的材料和周报出现在学生名单。
+_REPORT_REVIEWS = [
+    ("开题报告", "OPENING_REPORT", OpeningReport, "SUBMITTED", "核对研究目标、方法和进度计划。"),
+    ("中期材料", "MIDTERM_REPORT", MidtermReport, "SUBMITTED", "对照原计划核实已完成内容和遗留问题。"),
+    ("终期材料", "FINAL_DEFENSE", FinalDefense, "SUBMITTED", "优先核实技术方案和验证结果。"),
+    ("毕业材料", "GRADUATION_MATERIAL", GraduationMaterial, "SUBMITTED", "核对论文、附件和查重信息。"),
+]
+_WEEKLY_REVIEW = ("指导周报", "GUIDANCE_RECORD", GuidanceRecord, "PENDING_FEEDBACK", "确认本周成果并给出下一步建议。")
+
+
+def _submitted(model):
+    submitted = getattr(model, "submitted_at", None)
+    return func.coalesce(submitted, model.created_at) if submitted is not None else model.created_at
+
+
+def teacher_feedback_queue(teacher_id: int):
+    """按流程实例关联，同一个学生可有多份待批阅记录。外层列表按本学年、有效指导关系过滤。"""
+    return union_all(*(
+        select(model.cycle_id.label("cycle_id"), model.id.label("record_id"),
+               literal(label).label("label"), literal(kind).label("kind"), _submitted(model).label("since"))
+        .join(GraduationCycle, GraduationCycle.id == model.cycle_id)
+        .where(model.teacher_id == teacher_id, model.status == status, GraduationCycle.teacher_id == teacher_id,
+               GraduationCycle.student_id == model.student_id)
+        for label, kind, model, status, _ in [*_REPORT_REVIEWS, _WEEKLY_REVIEW]
+    )).subquery()
+
+
+def feedback_targets(db: Session, pending, cycle_ids: list[int]) -> dict:
+    if not cycle_ids:
+        return {}
+    ranked = select(
+        pending, func.count().over(partition_by=pending.c.cycle_id).label("jobs"),
+        func.row_number().over(partition_by=pending.c.cycle_id,
+                               order_by=(pending.c.since, pending.c.kind, pending.c.record_id)).label("seq"),
+    ).where(pending.c.cycle_id.in_(cycle_ids)).subquery()
+    return {
+        row.cycle_id: {"label": row.label, "route": workflow_path("TEACHER", row.kind, row.record_id),
+                       "count": row.jobs, "since": row.since.isoformat() if row.since else None}
+        for row in db.execute(select(ranked).where(ranked.c.seq == 1))
+    }
+
 
 def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]:
     teacher = user.role == "TEACHER"
@@ -33,15 +74,12 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
     stage = "PENDING_TEACHER" if teacher else "PENDING_ADMIN"
     items = [
         ("选题申请", "TOPIC_SELECTION", TopicSelection, "PENDING", "先核对题目名额和学生申请理由。"),
-        ("开题报告", "OPENING_REPORT", OpeningReport, "SUBMITTED", "核对研究目标、方法和进度计划。"),
-        ("中期材料", "MIDTERM_REPORT", MidtermReport, "SUBMITTED", "对照原计划核实已完成内容和遗留问题。"),
-        ("终期材料", "FINAL_DEFENSE", FinalDefense, "SUBMITTED", "优先核实技术方案和验证结果。"),
-        ("毕业材料", "GRADUATION_MATERIAL", GraduationMaterial, "SUBMITTED", "核对论文、附件和查重信息。"),
+        *_REPORT_REVIEWS,
         ("换题申请", "TOPIC_CHANGE", TopicChangeRequest, stage, "核对换题原因和已完成工作的衔接。"),
         ("缓答辩申请", "DEFENSE_DEFERRAL", DefenseDeferralRequest, stage, "核实延期原因和场次安排。"),
     ]
     if teacher:
-        items.append(("指导周报", "GUIDANCE_RECORD", GuidanceRecord, "PENDING_FEEDBACK", "确认本周成果并给出下一步建议。"))
+        items.append(_WEEKLY_REVIEW)
     else:
         items.extend([
             ("归档申请", "ARCHIVE_PACKAGE", ArchivePackage, "PENDING", "核对答辩结果和成果授权范围。"),
@@ -55,8 +93,7 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
             filters.append(model.teacher_id == user.profile_id)
         if model is TopicSelection:
             filters.append(TopicSelection.active_flag == 1)
-        submitted = getattr(model, "submitted_at", None)
-        since = func.coalesce(submitted, model.created_at) if submitted is not None else model.created_at
+        since = _submitted(model)
         # 计数与最早一条来自同一个窗口，不向模型发送姓名、题目、ID 或审核意见。
         row = db.execute(select(model.id, since, func.count().over()).where(*filters)
                          .order_by(since, model.id).limit(1)).first()
@@ -81,7 +118,7 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
         actions.append({
             "title": f"关注 {high} 名高风险学生" if high else "查看学年进度",
             "detail": "逐人核对当前进度和阻塞原因，确认后再发送提醒。" if high else "暂无待处理的审核，可查看各阶段进展。",
-            "route": "/teacher/students" if teacher else "/admin/progress",
+            "route": ("/teacher/students?risk_level=HIGH" if high else "/teacher/students") if teacher else "/admin/progress",
             "cta": "查看进度", "level": "normal" if high else "info",
         })
     total = sum(counts.values())

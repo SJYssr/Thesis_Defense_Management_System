@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessException, ConflictException
 from app.core.permissions import CurrentUser, PermissionService, require_admin, require_student, require_teacher
-from app.core.response import ResponseUtil
+from app.core.response import ResponseUtil, page_dict
 from app.db.session import get_db
 from app.models.business import (
     FinalDefense,
@@ -32,6 +32,7 @@ from app.shared.events import push_notification
 from app.shared.lifecycle import build_full_lifecycle, compact_lifecycle_steps
 from app.shared.progress import STAGE_LABELS
 from app.shared.query import paginate
+from app.shared.review_queue import feedback_targets, teacher_feedback_queue
 from app.shared.teacher_action import teacher_action
 from app.shared.workflow import GraduationWorkflowService
 
@@ -153,17 +154,60 @@ def my_progress(user: CurrentUser = Depends(require_student), db: Session = Depe
 
 # ---------- 教师 ----------
 
+def _teacher_counts(db: Session, base: list, awaiting) -> dict:
+    # 顶栏是当前教师本学年的总览，不随关键字或分页缩小。多个待办只计一名学生。
+    level = GraduationProcess.risk_level
+    row = db.execute(select(
+        func.count(GraduationProcess.id).label("all"),
+        func.count().filter(level == "NORMAL").label("normal"),
+        func.count().filter(level == "WARNING").label("warning"),
+        func.count().filter(level == "HIGH").label("high"),
+        func.count().filter(awaiting).label("awaiting"),
+    ).where(*base)).mappings().one()
+    return dict(row)
+
+
+def _roster_rows(db: Session, processes: list[GraduationProcess]) -> list[dict]:
+    """进度图表和选人器只需要名单字段，按页批量读取，不逐人加载详情。"""
+    if not processes:
+        return []
+    students = {row.id: row for row in db.execute(
+        select(StudentProfile.id, StudentProfile.student_no, SysUser.real_name)
+        .join(SysUser, SysUser.id == StudentProfile.user_id)
+        .where(StudentProfile.id.in_([p.student_id for p in processes]))
+    )}
+    titles = dict(db.execute(select(GraduationTopic.id, GraduationTopic.title).where(
+        GraduationTopic.id.in_([p.topic_id for p in processes if p.topic_id]))).all())
+    return [{
+        "student_id": p.student_id, "student_no": students[p.student_id].student_no if p.student_id in students else None,
+        "student_name": students[p.student_id].real_name if p.student_id in students else None,
+        "topic_title": titles.get(p.topic_id), "cycle_id": p.cycle_id, "current_stage": p.current_stage,
+        "current_stage_cn": STAGE_LABELS.get(ProcessStage(p.current_stage), p.current_stage),
+        "progress_percent": p.progress_percent, "risk_level": p.risk_level,
+        "updated_at": p.updated_at.isoformat() if p.updated_at else None,
+    } for p in processes]
+
+
 @teacher_router.get("/progress")
 def teacher_students_progress(risk_level: str | None = None, stage: str | None = None,
                               page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-                              keyword: str | None = None,
+                              keyword: str | None = None, awaiting_feedback: bool = False,
+                              include_summary: bool = False, compact: bool = False,
                               user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
     student_ids = PermissionService.teacher_student_ids(db, user.profile_id)
     if not student_ids:
-        return ResponseUtil.page([], 0, page, page_size)
+        empty = page_dict([], 0, page, page_size)
+        if include_summary:
+            empty["summary"] = {"all": 0, "normal": 0, "warning": 0, "high": 0, "awaiting": 0}
+        return ResponseUtil.success(empty)
     year_cycles = select(GraduationCycle.id).where(GraduationCycle.academic_year == academic_year_for(db),
                                                    GraduationCycle.id.in_(active_cycle_ids()))
-    conds = [GraduationProcess.student_id.in_(student_ids), GraduationProcess.cycle_id.in_(year_cycles)]
+    base = [GraduationProcess.student_id.in_(student_ids), GraduationProcess.cycle_id.in_(year_cycles)]
+    pending = teacher_feedback_queue(user.profile_id)
+    awaiting = GraduationProcess.cycle_id.in_(select(pending.c.cycle_id))
+    conds = list(base)
+    if awaiting_feedback:
+        conds.append(awaiting)
     if risk_level:
         conds.append(GraduationProcess.risk_level == risk_level)
     if stage:
@@ -181,16 +225,28 @@ def teacher_students_progress(risk_level: str | None = None, stage: str | None =
         (GraduationProcess.risk_level == "WARNING", 1),
         else_=2,
     )
+    order = [risk_order, GraduationProcess.progress_percent, GraduationProcess.id]
+    if awaiting_feedback:
+        oldest = select(func.min(pending.c.since)).where(
+            pending.c.cycle_id == GraduationProcess.cycle_id).scalar_subquery()
+        order.insert(0, oldest)
     processes, total = paginate(
-        db, select(GraduationProcess).order_by(risk_order, GraduationProcess.progress_percent, GraduationProcess.id),
-        filters=conds, page=page, size=page_size,
+        db, select(GraduationProcess).order_by(*order), filters=conds, page=page, size=page_size,
     )
-    items = []
-    for p in processes:
-        row = _progress_item(db, p, p.student_id)
-        row["lifecycle_steps"], row["blockers"] = compact_lifecycle_steps(db, p.student_id)
-        items.append(row)
-    return ResponseUtil.page(items, total, page, page_size)
+    if compact:
+        items = _roster_rows(db, processes)
+    else:
+        targets = feedback_targets(db, pending, [p.cycle_id for p in processes])
+        items = []
+        for p in processes:
+            row = _progress_item(db, p, p.student_id)
+            row["lifecycle_steps"], row["blockers"] = compact_lifecycle_steps(db, p.student_id)
+            row["review_target"] = targets.get(p.cycle_id)
+            items.append(row)
+    data = page_dict(items, total, page, page_size)
+    if include_summary:
+        data["summary"] = _teacher_counts(db, base, awaiting)
+    return ResponseUtil.success(data)
 
 
 @teacher_router.get("/{student_id}/progress")

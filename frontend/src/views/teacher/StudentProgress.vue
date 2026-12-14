@@ -2,7 +2,8 @@
   <div class="progress-page">
     <!-- 统计卡 -->
     <div class="stat-cards">
-      <div v-for="c in statCards" :key="c.label" class="stat-card">
+      <button v-for="c in statCards" :key="c.label" type="button" class="stat-card"
+        :aria-pressed="!!c.level && query.risk_level === c.level" @click="chooseRisk(c.level)">
         <div class="stat-icon" :style="{ background: c.tileBg, color: c.iconColor }">
           <svg viewBox="0 0 24 24" fill="currentColor" v-html="c.icon" />
         </div>
@@ -13,7 +14,7 @@
         <div v-if="c.ring !== undefined" class="stat-ring" :style="{ '--pct': c.ring, '--ring-color': c.ringColor }">
           <span>{{ c.ring }}%</span>
         </div>
-      </div>
+      </button>
     </div>
 
     <!-- 主体两栏 -->
@@ -24,17 +25,17 @@
           <div class="filter-row">
             <div class="filter-item grow">
               <span class="filter-label">学生姓名</span>
-              <el-input v-model="query.keyword" placeholder="姓名 / 学号" clearable class="filter-input" @keyup.enter="onSearch" />
+              <el-input v-model="query.keyword" placeholder="姓名 / 学号" clearable class="filter-input" @input="onKeyword" @keyup.enter="onSearch" />
             </div>
             <div class="filter-item">
               <span class="filter-label">当前阶段</span>
-              <el-select v-model="query.stage" class="filter-select" clearable placeholder="全部阶段">
+              <el-select v-model="query.stage" class="filter-select" clearable @change="onSearch" placeholder="全部阶段">
                 <el-option v-for="s in STAGE_OPTIONS" :key="s.value" :label="s.label" :value="s.value" />
               </el-select>
             </div>
             <div class="filter-item">
               <span class="filter-label">进度状态</span>
-              <el-select v-model="query.risk_level" class="filter-select" clearable placeholder="全部状态">
+              <el-select v-model="query.risk_level" class="filter-select" clearable @change="onSearch" placeholder="全部状态">
                 <el-option label="正常" value="NORMAL" />
                 <el-option label="进度滞后" value="WARNING" />
                 <el-option label="严重滞后" value="HIGH" />
@@ -50,6 +51,10 @@
         <!-- 表格卡 -->
         <div class="table-card">
           <div class="legend-row">
+            <button type="button" class="queue-toggle" :aria-pressed="query.awaiting" @click="toggleQueue">
+              待我批阅 · {{ counts.awaiting ?? '—' }} 人
+            </button>
+            <span v-if="query.awaiting" class="queue-hint">材料与周报按提交时间排序</span>
             <span><i class="lg-dot lg-done" />已完成</span>
             <span><i class="lg-dot lg-current" />进行中</span>
             <span><i class="lg-dot lg-todo" />未开始</span>
@@ -57,7 +62,7 @@
             <span><i class="lg-dot lg-high" />严重滞后</span>
           </div>
 
-          <el-table v-loading="loading" :data="items" class="prog-table" empty-text="暂无指导学生进度数据">
+          <el-table v-loading="loading" :data="items" class="prog-table" :empty-text="query.awaiting ? '当前筛选下没有待批阅记录' : '暂无符合条件的学生'">
             <el-table-column prop="index" label="序号" width="44" align="center" />
             <el-table-column label="学生" width="102">
               <template #default="{ row }">
@@ -87,9 +92,13 @@
                 <span v-else class="topic-title">{{ row.current_stage_cn || '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="当前卡点" min-width="108">
+            <el-table-column label="下一步" min-width="128">
               <template #default="{ row }">
-                <span v-if="row.blockers?.length" class="blocker-text">{{ row.blockers[0] }}</span>
+                <router-link v-if="row.review_target" class="review-target" :to="row.review_target.route">
+                  批阅{{ row.review_target.label }} →
+                  <small v-if="row.review_target.count > 1">共 {{ row.review_target.count }} 项待批阅</small>
+                </router-link>
+                <span v-else-if="row.blockers?.length" class="blocker-text">{{ row.blockers[0] }}</span>
                 <span v-else class="blocker-ok">已达成</span>
               </template>
             </el-table-column>
@@ -122,12 +131,12 @@
 
           <div class="pagination-bar">
             <span class="page-total">共 {{ total }} 条数据</span>
-            <el-select v-model="query.page_size" size="small" class="page-size" @change="onSearch">
+            <el-select v-model="pageSize" size="small" class="page-size" @change="onSearch">
               <el-option label="10条/页" :value="10" />
               <el-option label="20条/页" :value="20" />
             </el-select>
             <el-pagination
-              v-model:current-page="query.page" :page-size="query.page_size" :total="total"
+              v-model:current-page="page" :page-size="pageSize" :total="total"
               background layout="prev, pager, next, jumper" class="pager" @current-change="load"
             />
           </div>
@@ -230,6 +239,9 @@ import ProgressSummary from '@/components/ProgressSummary.vue'
 import ProgressReminderDialog from '@/components/ProgressReminderDialog.vue'
 import { Search, Refresh, Promotion } from '@element-plus/icons-vue'
 import { progressApi } from '@/api/business'
+import { usePagedList } from '@/utils/usePagedList'
+import { workflowRevision } from '@/stores/app'
+import { useRoute } from 'vue-router'
 import { currentSessionGeneration } from '@/api/session'
 
 const CAP_ICON = '<path d="M12 3 1 8l11 5 9-4.09V15h2V8L12 3zM5 12.18V16c0 1.66 3.13 3 7 3s7-1.34 7-3v-3.82l-7 3.18-7-3.18z"/>'
@@ -242,54 +254,54 @@ const STAGE_VALUE_CN: Record<string, string> = {
 }
 const STAGE_OPTIONS = Object.entries(STAGE_VALUE_CN).map(([value, label]) => ({ value, label }))
 
-const items = ref<any[]>([])
-const total = ref(0)
-const loading = ref(false)
-const query = reactive({ page: 1, page_size: 10, keyword: '', stage: '', risk_level: '' })
-
-const counts = reactive<Record<string, number | null>>({ all: null, normal: null, warning: null, high: null })
+const route = useRoute()
+const query = reactive({ keyword: '', stage: '', risk_level: route.query.risk_level === 'HIGH' ? 'HIGH' : '',
+  awaiting: route.query.awaiting === '1' })
+const counts = reactive<Record<string, number | null>>({ all: null, normal: null, warning: null, high: null, awaiting: null })
 const statCards = computed(() => [
-  { label: '本学年指导学生', value: counts.all, icon: CAP_ICON, tileBg: '#f3f3ef', iconColor: '#3f3f46' },
-  { label: '进度正常', value: counts.normal, icon: CHECK_ICON, tileBg: '#edf5f1', iconColor: '#1b5e4a',
+  { label: '本学年指导学生', level: '', value: counts.all, icon: CAP_ICON, tileBg: '#f3f3ef', iconColor: '#3f3f46' },
+  { label: '进度正常', level: 'NORMAL', value: counts.normal, icon: CHECK_ICON, tileBg: '#edf5f1', iconColor: '#1b5e4a',
     ring: pct(counts.normal, counts.all), ringColor: '#1b5e4a' },
-  { label: '进度滞后', value: counts.warning, icon: CLOCK_ICON, tileBg: '#fdf6e7', iconColor: '#925b0a',
+  { label: '进度滞后', level: 'WARNING', value: counts.warning, icon: CLOCK_ICON, tileBg: '#fdf6e7', iconColor: '#925b0a',
     ring: pct(counts.warning, counts.all), ringColor: '#c08a34' },
-  { label: '严重滞后', value: counts.high, icon: WARN_ICON, tileBg: '#fceef0', iconColor: '#9f2831',
+  { label: '严重滞后', level: 'HIGH', value: counts.high, icon: WARN_ICON, tileBg: '#fceef0', iconColor: '#9f2831',
     ring: pct(counts.high, counts.all), ringColor: '#9e474e' },
 ])
 function pct(value: number | null, all: number | null) {
   return value !== null && all ? Math.round((value / all) * 100) : 0
 }
 
-async function load() {
-  loading.value = true
-  try {
-    const res = await progressApi.teacherStudents({
-      page: query.page, page_size: query.page_size,
-      keyword: query.keyword || undefined,
-      stage: query.stage || undefined,
-      risk_level: query.risk_level || undefined,
-    })
-    items.value = res.data.items.map((row: any, i: number) => ({ ...row, index: (query.page - 1) * query.page_size + i + 1 }))
-    total.value = res.data.total
-  } finally { loading.value = false }
+const { page, pageSize, rows, rowOffset, total, loading, load, search, reload } = usePagedList<any>(
+  async (params, signal) => {
+    const result = await progressApi.teacherStudents(params, signal)
+    if (!signal.aborted && result.data.summary) Object.assign(counts, result.data.summary)
+    return result
+  },
+  () => ({
+    keyword: query.keyword.trim() || undefined, stage: query.stage || undefined, risk_level: query.risk_level || undefined,
+    awaiting_feedback: query.awaiting || undefined, include_summary: true,
+  }), 10,
+)
+const items = computed(() => rows.value.map((row, i) => ({ ...row, index: rowOffset.value + i + 1 })))
+let keywordTimer: ReturnType<typeof setTimeout> | undefined
+function onKeyword() {
+  clearTimeout(keywordTimer)
+  keywordTimer = setTimeout(onSearch, 350)
 }
-
-async function loadSummary() {
-  const levels = ['', 'NORMAL', 'WARNING', 'HIGH']
-  const results = await Promise.all(levels.map(l => progressApi.teacherStudents({ risk_level: l || undefined, page: 1, page_size: 1 })))
-  counts.all = results[0].data.total
-  counts.normal = results[1].data.total
-  counts.warning = results[2].data.total
-  counts.high = results[3].data.total
-}
-
-async function refresh() { await Promise.all([load(), loadSummary()]) }
-
-function onSearch() { query.page = 1; load() }
+onBeforeUnmount(() => clearTimeout(keywordTimer))
+function onSearch() { clearTimeout(keywordTimer); return search() }
 function onReset() {
-  Object.assign(query, { page: 1, keyword: '', stage: '', risk_level: '' })
-  load()
+  Object.assign(query, { keyword: '', stage: '', risk_level: '', awaiting: false })
+  return onSearch()
+}
+function chooseRisk(level: string) {
+  if (!level) return onReset()
+  query.risk_level = query.risk_level === level ? '' : level
+  return onSearch()
+}
+function toggleQueue() {
+  query.awaiting = !query.awaiting
+  return onSearch()
 }
 
 function cellClass(step: { done: boolean; status: string; current?: boolean; overdue?: boolean }) {
@@ -327,8 +339,9 @@ function clearDetail() {
 watch(detailVisible, visible => { if (!visible) clearDetail() }, { flush: 'sync' })
 onBeforeUnmount(clearDetail)
 
-async function openDetail(row: any) {
-  clearDetail()
+async function openDetail(row: any, refresh = false) {
+  if (!refresh) clearDetail()
+  else detailRequest++
   const owner = currentSessionGeneration()
   const request = detailRequest
   const { data } = await progressApi.teacherStudentDetail(row.student_id)
@@ -343,7 +356,11 @@ function remind(row: any, preset?: string, expected?: string) {
   return reminder.value?.open(row, preset, expected)
 }
 
-onMounted(refresh)
+watch(workflowRevision, () => {
+  void reload()
+  if (detailVisible.value && detail.value) void openDetail(detail.value, true)
+})
+onMounted(load)
 </script>
 
 <style scoped>
@@ -354,7 +371,12 @@ onMounted(refresh)
   gap: 12px;
   margin-bottom: 12px;
 }
+.stat-card:hover, .stat-card[aria-pressed="true"] { box-shadow: inset 0 0 0 1px #398265; }
 .stat-card {
+  border: 0;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
   position: relative;
   background: #fff;
   border-radius: 8px;
@@ -434,9 +456,16 @@ onMounted(refresh)
   padding: 12px 14px 8px;
   box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
 }
+.queue-toggle { cursor: pointer; background: #fff; color: #1b5e4a; border: 1px solid #afcfc0; border-radius: 6px; padding: 6px 10px; font: inherit; font-weight: 600; }
+.queue-toggle[aria-pressed="true"] { color: #fff; background: #1b5e4a; border-color: #1b5e4a; }
+.queue-hint { color: #426756; }
+.review-target { font-weight: 600; color: #1b5e4a; text-underline-offset: 3px; }
+.review-target small { display: block; font-size: 12px; font-weight: 400; color: #5a6b80; }
 .legend-row {
   display: flex;
-  gap: 18px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
   font-size: 12px;
   color: #5a6b80;
   margin-bottom: 8px;
