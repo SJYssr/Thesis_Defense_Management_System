@@ -821,8 +821,20 @@ for student_path, teacher_path, fields in [
           and pending_home["next_action"] == pending_progress["next_action"]
           and not any(item["path"] == pending_home["next_action"]["route"] for item in pending_home["todo_items"]))
     if student_path == "opening-report":
+        teacher_path_link = f"/teacher/opening?review={saved['id']}"
+        teacher_pending = workflow_call("GET", "/dashboard/teacher-activity", t1)
+        teacher_notes = workflow_call("GET", "/notifications", t1)
+        check("教师首页和新提交通知直达同一开题审核记录",
+              any(item["path"] == teacher_path_link for item in teacher_pending["tasks"]["pending"])
+              and any(item.get("path") == teacher_path_link for item in teacher_notes["items"]))
+        admin_pending = workflow_call("GET", "/dashboard/admin-activity", admin)
+        check("管理员首页直达本人有权查看的开题记录",
+              any(item["path"] == f"/admin/opening?review={saved['id']}" for item in admin_pending["todos"]))
         workflow_call("POST", f"/teacher/{teacher_path}/{saved['id']}/reject", t1,
                       json={"decision": "request_revision", "comment": "补充技术路线后重新提交"})
+        student_notes = workflow_call("GET", "/notifications", s7)
+        check("学生退回通知打开本人材料页", any(item.get("path") == "/student/opening"
+              and item["business_id"] == saved["id"] for item in student_notes["items"]))
         revision = workflow_call("GET", "/dashboard/home", s7)["next_action"]
         check("退回后首页显示具体导师意见并直达修改", revision["route"] == "/student/opening"
               and "补充技术路线" in revision["description"])

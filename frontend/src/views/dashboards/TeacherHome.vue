@@ -7,7 +7,7 @@ import { usePageSection } from '@/utils/usePageSection'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { useUserStore } from '@/stores/user'
 import { dashboardApi } from '@/api/common'
-import { systemName } from '@/stores/app'
+import { systemName, workflowRevision } from '@/stores/app'
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -121,6 +121,7 @@ const SCHEDULES = computed(() => (activity.data?.schedules || []).map((s: any) =
 watch(() => activity.status, status => {
   if (status === 'ready') renderDonut()
 }, { flush: 'post' })
+watch(workflowRevision, () => { void Promise.all([home.load(), activity.load()]) })
 </script>
 
 <template>

@@ -553,7 +553,8 @@ def admin_materials(status: str | None = None, academic_year: str | None = None,
                     keyword: str | None = None,
                     date_from: str | None = None, date_to: str | None = None,
                     page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-                    _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+                    _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db),
+                    record_id: int | None = None):
     """管理员全局材料列表(与 teacher_materials 同口径扩展, 无归属约束).
 
     - keyword: 模糊匹配 学生姓名 / 学号 / 题目名(OR, 见 KEYWORD_FIELDS);
@@ -562,6 +563,8 @@ def admin_materials(status: str | None = None, academic_year: str | None = None,
     - 过滤与分页全部在 SQL 内完成, total 是过滤后的总数(先过滤后分页).
     """
     conds = []
+    if record_id is not None:
+        conds.append(GraduationMaterial.id == record_id)
     if status:
         conds.append(GraduationMaterial.status.in_(status.split(",")))
     if academic_year:

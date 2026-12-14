@@ -10,6 +10,8 @@ export const schoolName = ref('')
  * 关掉后后端会让所有调模型的接口返回 40300, 但菜单如果照旧显示, 学生就会
  * "看得见、点进去报错"。这里把开关下发到界面, 菜单据此收敛。
  */
+// 复用通知轮询，仅在新消息到达时更新已挂载的工作台。
+export const workflowRevision = ref(0)
 export const aiEnabled = ref(true)
 export const publicConfigLoaded = ref(false)
 

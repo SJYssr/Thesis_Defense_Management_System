@@ -27,6 +27,7 @@ from app.models.system import Notification, ReviewRecord
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared.announcements import visible_announcements
 from app.shared.cycle import academic_year_for
+from app.shared.workflow_links import workflow_path
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -121,21 +122,21 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                                   .where(GraduationTopic.id.in_(set(topic_ids.values())))).all()) if topic_ids else {}
 
     review_types = {
-        "TOPIC_SELECTION": ("选题审核", TopicSelection, "PENDING", "/teacher/selections"),
-        "OPENING_REPORT": ("开题报告审核", OpeningReport, "SUBMITTED", "/teacher/opening"),
-        "MIDTERM_REPORT": ("中期材料审核", MidtermReport, "SUBMITTED", "/teacher/midterm"),
-        "FINAL_DEFENSE": ("终期材料审核", FinalDefense, "SUBMITTED", "/teacher/final"),
-        "GRADUATION_MATERIAL": ("毕业材料审核", GraduationMaterial, "SUBMITTED", "/teacher/materials"),
+        "TOPIC_SELECTION": ("选题审核", TopicSelection, "PENDING"),
+        "OPENING_REPORT": ("开题报告审核", OpeningReport, "SUBMITTED"),
+        "MIDTERM_REPORT": ("中期材料审核", MidtermReport, "SUBMITTED"),
+        "FINAL_DEFENSE": ("终期材料审核", FinalDefense, "SUBMITTED"),
+        "GRADUATION_MATERIAL": ("毕业材料审核", GraduationMaterial, "SUBMITTED"),
     }
     # 5 类待办与"已完成"两块的行先捞齐(每类 2 条 SQL: count + limit), 再统一批量取姓名/题目(D76)
     pending_specs = []
     pending_count = 0
-    for label, model, status, path in review_types.values():
+    for business_type, (label, model, status) in review_types.items():
         pending_count += db.execute(select(func.count(model.id)).where(
             model.teacher_id == user.profile_id, model.status == status)).scalar_one()
         rows = db.execute(select(model).where(model.teacher_id == user.profile_id, model.status == status)
                           .order_by(model.id.desc()).limit(10)).scalars().all()
-        pending_specs.extend((label, path, model, row) for row in rows)
+        pending_specs.extend((label, workflow_path(user.role, business_type, row.id), model, row) for row in rows)
 
     # R1.1: 补充新流程待办 —— 学生自拟题目待审批 & 过程指导周报待批阅
     proposal_count = db.execute(select(func.count(GraduationTopic.id)).where(
@@ -171,7 +172,7 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
 
     # 审核记录的题目属于当时的业务单据，学生跨年换题后仍可回看原题目。
     reviewed_topics = {}
-    for kind, (_, model, _, _) in review_types.items():
+    for kind, (_, model, _) in review_types.items():
         ids = [r.business_id for r in reviewed if r.business_type == kind]
         if ids:
             records = db.execute(select(model.id, model.student_id, model.topic_id).where(model.id.in_(ids)))
@@ -203,7 +204,7 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
         pending.append({"type": f"第{g.week_no}周指导周报", "student": name_by_student.get(g.student_id) or "学生",
                         "topic": topic_names.get(topic_ids.get(g.student_id), "—"),
                         "time": g.created_at.isoformat() if g.created_at else None,
-                        "status": "待审核", "path": "/teacher/guidance"})
+                        "status": "待审核", "path": workflow_path(user.role, "GUIDANCE_RECORD", g.id)})
     pending.sort(key=lambda row: row["time"] or "", reverse=True)
 
     doing = []
@@ -222,7 +223,8 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
         ReviewRecord.action.in_(["APPROVE", "REJECT", "RETURN"]))).scalar_one()
     done = []
     for row in reviewed:
-        label, _, _, path = review_types.get(row.business_type, ("材料审核", None, None, "/teacher/students"))
+        label = review_types.get(row.business_type, ("材料审核", None, None))[0]
+        path = workflow_path(user.role, row.business_type, row.business_id) or "/teacher/students"
         topic_id = reviewed_topics.get((row.business_type, row.business_id, row.student_id))
         done.append({"type": label, "student": name_by_student.get(row.student_id) or "学生",
                      "topic": title_by_topic.get(topic_id) or "—",
@@ -393,24 +395,24 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
         raise PermissionDeniedException("仅管理员可查看全局待办")
 
     stage_models = [
-        ("选题审核", TopicSelection, "selection", "/admin/selections"),
-        ("开题审核", OpeningReport, "opening", "/admin/opening"),
-        ("中期审核", MidtermReport, "midterm", "/admin/midterm"),
-        ("终期审核", FinalDefense, "final", "/admin/final"),
-        ("毕业材料", GraduationMaterial, "material", "/admin/materials"),
+        ("选题审核", TopicSelection, "selection", "TOPIC_SELECTION"),
+        ("开题审核", OpeningReport, "opening", "OPENING_REPORT"),
+        ("中期审核", MidtermReport, "midterm", "MIDTERM_REPORT"),
+        ("终期审核", FinalDefense, "final", "FINAL_DEFENSE"),
+        ("毕业材料", GraduationMaterial, "material", "GRADUATION_MATERIAL"),
     ]
     counts = []
     todo_specs = []
-    for label, model, kind, path in stage_models:
+    for label, model, kind, business_type in stage_models:
         conditions = [model.status == ("PENDING" if model is TopicSelection else "SUBMITTED")]
         if model is TopicSelection:
             conditions.append(model.active_flag == 1)
         count = db.execute(select(func.count(model.id)).where(*conditions)).scalar_one()
         counts.append({"label": label, "count": count})
         date_field = model.created_at if model is TopicSelection else model.submitted_at
-        pending = db.execute(select(model.student_id, date_field).where(*conditions)
+        pending = db.execute(select(model.student_id, date_field, model.id).where(*conditions)
                              .order_by(date_field.desc()).limit(5)).all()
-        todo_specs.append((label, kind, path, pending))
+        todo_specs.append((label, kind, business_type, pending))
 
     # R1.1: 补充「待发布/自拟题目」与「待审归档」待办
     pending_topics_count = db.execute(select(func.count(GraduationTopic.id)).where(
@@ -435,17 +437,18 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
     # 待办与最近提交两块共用一次批量姓名查询(D76)
     name_by_student, _ = _batch_names_and_titles(
         db,
-        {student_id for _, _, _, pending in todo_specs for student_id, _ in pending}
+        {student_id for _, _, _, pending in todo_specs for student_id, _, _ in pending}
         | {student_id for student_id, _ in pending_archives if student_id}
         | {record.student_id for record in recent},
         (),
     )
 
     todos = []
-    for label, kind, path, pending in todo_specs:
-        for student_id, date in pending:
+    for label, kind, business_type, pending in todo_specs:
+        for student_id, date, record_id in pending:
             todos.append({"text": f"{name_by_student.get(student_id) or '学生'}的{label}待处理", "cat": label,
-                          "date": date.isoformat()[:10] if date else "", "kind": kind, "path": path,
+                          "date": date.isoformat()[:10] if date else "", "kind": kind,
+                          "path": workflow_path(user.role, business_type, record_id),
                           "sort_date": date.isoformat() if date else ""})
     for title, date in pending_topics:
         todos.append({"text": f"题目《{(title or '')[:22]}》待教务审批", "cat": "题目审核",

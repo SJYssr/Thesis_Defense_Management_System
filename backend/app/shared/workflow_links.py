@@ -1,0 +1,35 @@
+"""通知、待办和简报只能跳转到当前角色已有的业务页面。"""
+from __future__ import annotations
+
+_STAGES = {
+    "TOPIC_SELECTION": "selections", "OPENING_REPORT": "opening", "MIDTERM_REPORT": "midterm",
+    "FINAL_DEFENSE": "final", "GRADUATION_MATERIAL": "materials",
+}
+_PAGES = {
+    "STUDENT": {
+        **_STAGES, "TOPIC_SELECTION": "selection", "TOPIC_CHANGE": "selection",
+        "GRADUATION_MATERIAL": "material", "TASK_BOOK": "task-book", "GUIDANCE_RECORD": "guidance",
+        "STAGE_TASK": "my-tasks", "DEFENSE_SESSION": "my-defense", "DEFENSE_RESULT": "my-defense",
+        "DEFENSE_DEFERRAL": "my-defense", "ARCHIVE_PACKAGE": "my-archive",
+    },
+    "TEACHER": {
+        **_STAGES, "TASK_BOOK": "task-books", "GUIDANCE_RECORD": "guidance",
+        "TOPIC_CHANGE": "selections", "DEFENSE_SESSION": "review-workbench", "DEFENSE_DEFERRAL": "review-workbench",
+    },
+    "ADMIN": {
+        **_STAGES, "TOPIC_CHANGE": "selections", "ARCHIVE_PACKAGE": "archive",
+        "DEFENSE_DEFERRAL": "defense-schedule", "EXCELLENCE": "excellence",
+    },
+}
+
+
+def workflow_path(role: str, business_type: str | None, record_id: int | None = None) -> str | None:
+    """仅拼接正整数 ID。详情仍按登录人权限重新读取，不以通知或链接作为授权。"""
+    page = _PAGES.get(role, {}).get(business_type)
+    if not page:
+        return None
+    path = f"/{role.lower()}/{page}"
+    detail = business_type in _STAGES or (role == "TEACHER" and business_type == "GUIDANCE_RECORD")
+    if role != "STUDENT" and detail and type(record_id) is int and 0 < record_id < 2**53:
+        return f"{path}?review={record_id}"
+    return path

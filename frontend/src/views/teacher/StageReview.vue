@@ -211,6 +211,7 @@
 </template>
 
 <script setup lang="ts">
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -428,6 +429,8 @@ async function onBatch(approve: boolean) {
 }
 
 onMounted(refresh)
+
+useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
 </script>
 
 <style scoped>

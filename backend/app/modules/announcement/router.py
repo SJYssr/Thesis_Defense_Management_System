@@ -17,6 +17,7 @@ from app.shared import audit
 from app.shared import state_machine as sm
 from app.shared.announcements import visible_announcements
 from app.shared.query import paginate
+from app.shared.workflow_links import workflow_path
 
 router = APIRouter(prefix="/announcements", tags=["Announcement"])
 admin_router = APIRouter(prefix="/admin/announcements", tags=["Announcement-Admin"])
@@ -150,6 +151,8 @@ def my_notifications(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1
     items = [{
         "id": n.id, "type": n.type, "title": n.title, "content": n.content,
         "business_type": n.business_type, "business_id": n.business_id,
+        "path": workflow_path(user.role, n.business_type, n.business_id)
+                or ("/student/progress" if user.role == "STUDENT" and n.type == "REMINDER" and not n.business_type else None),
         "is_read": n.is_read, "created_at": n.created_at.isoformat() if n.created_at else None,
     } for n in rows]
     return ResponseUtil.success({"items": items, "page": page, "page_size": page_size, "total": total, "unread": unread})

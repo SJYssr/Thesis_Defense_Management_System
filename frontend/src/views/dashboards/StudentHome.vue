@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { usePageSection } from '@/utils/usePageSection'
 import { useRouter } from 'vue-router'
 import { dashboardApi, announcementApi } from '@/api/common'
 import { progressApi } from '@/api/business'
 import { useUserStore } from '@/stores/user'
-import { aiEnabled } from '@/stores/app'
+import { aiEnabled, workflowRevision } from '@/stores/app'
 import ProcessTimeline from '@/components/ProcessTimeline.vue'
 import AiBriefCard from '@/components/AiBriefCard.vue'
 
@@ -38,6 +38,7 @@ const plagiarismText = computed(() => {
   if (rate == null) return '未登记'
   return `${Number(rate).toFixed(1)}%${home.data?.cards?.plagiarism_passed === false ? '（超标）' : '（达标）'}`
 })
+watch(workflowRevision, () => { void Promise.all([home.load(), progress.load()]) })
 </script>
 
 <template>

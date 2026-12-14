@@ -82,6 +82,7 @@
       />
       <el-input
         v-model="confirmFeedback"
+        :readonly="confirmTarget?.status !== 'PENDING_FEEDBACK'"
         type="textarea"
         :rows="4"
         maxlength="4000"
@@ -90,7 +91,7 @@
       />
       <template #footer>
         <el-button @click="confirmVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitConfirm">确认批阅</el-button>
+        <el-button v-if="confirmTarget?.status === 'PENDING_FEEDBACK'" type="primary" :loading="saving" @click="submitConfirm">确认批阅</el-button>
       </template>
     </el-dialog>
 
@@ -138,6 +139,7 @@
 </template>
 
 <script setup lang="ts">
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { guidanceApi } from '@/api/business'
@@ -192,12 +194,13 @@ const confirmFeedback = ref('')
 
 function openConfirm(row: any) {
   confirmTarget.value = row
-  confirmFeedback.value = ''
+  confirmFeedback.value = row.teacher_feedback || ''
   confirmVisible.value = true
 }
 
 async function submitConfirm() {
-  if (!confirmTarget.value || confirmFeedback.value.trim().length < 2) {
+  if (confirmTarget.value?.status !== 'PENDING_FEEDBACK') return
+  if (confirmFeedback.value.trim().length < 2) {
     ElMessage.warning('请填写指导意见（至少 2 字）'); return
   }
   saving.value = true
@@ -244,6 +247,8 @@ async function submitCreate() {
 }
 
 onMounted(load)
+
+useReviewTarget(() => confirmVisible.value || createVisible.value || saving.value, openConfirm, guidanceApi.teacherList)
 </script>
 
 <style scoped>
