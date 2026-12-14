@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { computed, onMounted, reactive, ref } from 'vue'
 import SectionContent from '@/components/SectionContent.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
@@ -111,6 +112,9 @@ async function ack(s: any) {
     ackingId.value = null
   }
 }
+
+useWorkflowRefresh(() => Promise.all([section.refresh(), loadDeferrals()]),
+  () => deferralDialog.value || deferralSubmitting.value || !!ackingId.value)
 </script>
 
 <template>

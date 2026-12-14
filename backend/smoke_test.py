@@ -862,6 +862,10 @@ for student_path, teacher_path, fields in [
     outdated = client.post(f"{BASE}/student/{student_path}/withdraw", headers=auth(s7),
                            params={"expected_draft": saved["draft_key"]})
     check(f"{student_path} 提交前的页面不能撤回新提交", outdated.status_code == 409)
+    if student_path == "final-defense":
+        pending_tasks = workflow_call("GET", "/stage-tasks/mine", s7)["tasks"]
+        check("已交终期任务只归入等待审核", any(row["stage"] == "FINAL" and row["work_state"] == "IN_REVIEW"
+              and not row["overdue"] and not row["done"] for row in pending_tasks))
     pending_home = workflow_call("GET", "/dashboard/home", s7)
     pending_progress = workflow_call("GET", "/student/progress", s7)
     check(f"{student_path} 提交后首页与进度同步等待审核",

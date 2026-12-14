@@ -12,6 +12,7 @@ import AiCopilotDrawer from '@/components/AiCopilotDrawer.vue'
 
 const copilotOpen = ref(false)
 function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') noticePanel.value?.hide()
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     if (!aiEnabled.value) return
     e.preventDefault()
@@ -425,15 +426,21 @@ function handleCommand(cmd: string) {
   }
 }
 
+function checkVisibleNotifications() {
+  if (!document.hidden) void loadNotifications()
+}
+
 onMounted(() => {
+  document.addEventListener('visibilitychange', checkVisibleNotifications)
   mobileQuery.addEventListener('change', syncViewport)
   window.addEventListener('keydown', onGlobalKeydown)
   loadPublicConfig()
   loadNotifications()
   prefetchRoleRoutes(userStore.role)
-  timer = window.setInterval(loadNotifications, 30000)
+  timer = window.setInterval(checkVisibleNotifications, 30000)
 })
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', checkVisibleNotifications)
   mobileQuery.removeEventListener('change', syncViewport)
   window.removeEventListener('keydown', onGlobalKeydown)
   removeBefore()

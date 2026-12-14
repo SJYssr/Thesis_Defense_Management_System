@@ -342,17 +342,18 @@ def remind_task(task_id: int, body: TaskReminder,
 def my_tasks(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     """学生待办: 匹配学年与适用范围, 携带该阶段材料的服务端提交/审核状态与逾期标记."""
     year, rows = tasks_for_student(db, user.profile_id)
-    lifecycle = build_full_lifecycle(db, user.profile_id) if rows else None
-    action = lifecycle["next_action"] if lifecycle else None
-    steps = {s["key"]: s for s in lifecycle["steps"]} if lifecycle else {}
-
-    # 服务端一次取全阶段材料状态
+    if not rows:
+        return ResponseUtil.success({"academic_year": year, "tasks": [], "refresh_after_seconds": None})
     snap = GraduationWorkflowService.get_stage_snapshot(db, user.profile_id)
+    lifecycle = build_full_lifecycle(db, user.profile_id, stage_snapshot=snap)
+    action = lifecycle["next_action"]
+    steps = {s["key"]: s for s in lifecycle["steps"]}
     material_of_stage = {"OPENING": snap["opening"], "MIDTERM": snap["midterm"],
                          "FINAL": snap["final"], "MATERIAL": snap["material"]}
     sel = snap["selection"]
 
     current = now()
+    boundaries = []
     tasks = []
     for t in rows:
         if t.stage == "SELECTION":
@@ -373,13 +374,25 @@ def my_tasks(user: CurrentUser = Depends(require_student), db: Session = Depends
         if t.stage == "SELECTION" and not sel and step["status"] == "PENDING":
             m_status = "PENDING"
         submitted_for_review = m_status in ("SUBMITTED", "PENDING")
-        due_check_at = m_submitted if submitted_for_review else current
-        overdue = bool(t.due_at and due_check_at and due_check_at > t.due_at and not done)
+        # 迟交是已发生的事实。学生提交后，下一步属于审核人，不再计为待补交。
+        submitted_late = bool(t.due_at and m_submitted and m_submitted > t.due_at and (submitted_for_review or done))
+        not_opened = bool(t.opens_at and current < t.opens_at and not (done or submitted_for_review))
+        if done:
+            state = "DONE"
+        elif submitted_for_review:
+            state = "IN_REVIEW"
+        elif step["locked"] or not_opened:
+            state = "WAITING"
+        elif t.due_at and current > t.due_at:
+            state = "OVERDUE"
+        else:
+            state = "TODO"
+        if not done and not submitted_for_review:
+            boundaries.extend(at for at in (t.opens_at, t.due_at) if at and at >= current)
         # 待办未解锁时指向真正的前置操作；已完成或待审的材料始终能查看。
         task_action = None
         if not done and not submitted_for_review and (step["current"] or step["locked"]):
             task_action = action
-        not_opened = bool(t.opens_at and current < t.opens_at)
         tasks.append({
             "id": t.id, "stage": t.stage, "stage_cn": STAGE_CN.get(t.stage, t.stage),
             "title": t.title, "description": t.description,
@@ -392,10 +405,13 @@ def my_tasks(user: CurrentUser = Depends(require_student), db: Session = Depends
             "submitted_at": m_submitted.isoformat() if m_submitted else None,
             "reviewed_at": m_reviewed.isoformat() if m_reviewed else None,
             "review_comment": m_comment,
-            "done": done, "overdue": overdue, "not_opened": not_opened,
+            "done": done, "overdue": state == "OVERDUE", "not_opened": not_opened,
+            "work_state": state, "submitted_late": submitted_late,
+            "waiting_reason": step.get("block_reason") if state == "WAITING" else None,
             "action": task_action or {"route": step["route"], "cta_label": "查看进度" if submitted_for_review else "查看材料"},
         })
-    return ResponseUtil.success({"academic_year": year, "tasks": tasks})
+    refresh = int((min(boundaries) - current).total_seconds()) + 1 if boundaries else None
+    return ResponseUtil.success({"academic_year": year, "tasks": tasks, "refresh_after_seconds": refresh})
 
 
 def _status_cn(s: str) -> str:

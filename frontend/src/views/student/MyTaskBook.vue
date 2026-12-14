@@ -97,6 +97,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { taskBookApi } from '@/api/business'
@@ -123,6 +124,7 @@ async function onAcknowledge() {
   try {
     const res = await taskBookApi.acknowledge(ackNote.value.trim() || undefined)
     tb.value = res.data
+    ackNote.value = ''
     ElMessage.success('任务书签收成功')
   } catch { /* 已提示 */ }
   finally { acking.value = false }
@@ -138,6 +140,9 @@ async function onExport() {
 }
 
 onMounted(load)
+
+useWorkflowRefresh(load,
+  () => acking.value || loading.value || !!ackNote.value.trim())
 </script>
 
 <style scoped>

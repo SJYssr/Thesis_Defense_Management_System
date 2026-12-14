@@ -6,6 +6,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialApi } from '@/api/business'
 import { uploadApi } from '@/api/common'
 import { aiEnabled } from '@/stores/app'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import type { UploadKind, UploadPolicy } from '@/types/api'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
@@ -98,17 +99,33 @@ async function loadPolicy() {
   }
 }
 
+let requestId = 0
+function displayMaterial(data: any) {
+  if (view.value?.status !== data.status) nextAction.value = undefined
+  view.value = data
+  plagRate.value = data.plagiarism_rate ?? undefined
+  plagSource.value = data.plagiarism_source || '中国知网'
+}
 async function load() {
+  const id = ++requestId
   readFailed.value = false
   try {
     const res = await materialApi.mine()
-    view.value = res.data
-    plagRate.value = res.data?.plagiarism_rate ?? undefined
-    plagSource.value = res.data?.plagiarism_source || '中国知网'
+    if (mounted && id === requestId) displayMaterial(res.data)
   } catch {
-    readFailed.value = true
+    if (mounted && id === requestId) readFailed.value = true
   }
 }
+
+useWorkflowRefresh(async () => {
+  const before = view.value
+  if (!before || readFailed.value) return
+  const id = ++requestId
+  const { data } = await materialApi.mine()
+  if (mounted && id === requestId && before === view.value && !busy.value && !unsavedPlagiarism.value) {
+    displayMaterial(data)
+  }
+}, () => busy.value || unsavedPlagiarism.value)
 
 async function savePlagiarismInfo() {
   if (!canEdit.value || busy.value) return

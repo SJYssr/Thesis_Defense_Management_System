@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import SectionContent from '@/components/SectionContent.vue'
 import ViewModeToggle from '@/components/ViewModeToggle.vue'
 import { usePageSection } from '@/utils/usePageSection'
@@ -20,24 +21,72 @@ const section = usePageSection(async () => (await taskApi.mine()).data)
 const tasks = computed(() => section.data?.tasks || [])
 const year = computed(() => section.data?.academic_year)
 
-const summary = computed(() => {
-  const list = tasks.value
-  const done = list.filter((t: any) => t.done).length
-  const overdue = list.filter((t: any) => !t.done && t.overdue).length
-  return {
-    total: list.length,
-    done,
-    pending: Math.max(0, list.length - done - overdue),
-    overdue,
-  }
+const buckets = [
+  { key: 'ALL', label: '当前学年任务' }, { key: 'TODO', label: '待我处理' },
+  { key: 'IN_REVIEW', label: '等待审核' }, { key: 'WAITING', label: '待开放或解锁' },
+  { key: 'OVERDUE', label: '已逾期' }, { key: 'DONE', label: '已完成' },
+]
+const selected = ref('ALL')
+const cards = computed(() => buckets.map(item => ({
+  ...item,
+  count: item.key === 'ALL' ? tasks.value.length : tasks.value.filter((t: any) => t.work_state === item.key).length,
+})))
+const visibleTasks = computed(() => {
+  const order = ['OVERDUE', 'TODO', 'IN_REVIEW', 'WAITING', 'DONE']
+  return tasks.value.filter((t: any) => selected.value === 'ALL' || t.work_state === selected.value)
+    .sort((a: any, b: any) => order.indexOf(a.work_state) - order.indexOf(b.work_state))
+})
+
+watch(cards, list => {
+  if (!list.some(item => item.key === selected.value && item.count)) selected.value = 'ALL'
 })
 
 const detailVisible = ref(false)
-const activeTask = ref<any>(null)
+const activeId = ref<number | null>(null)
+const activeTask = computed(() => tasks.value.find((t: any) => t.id === activeId.value))
 function openDetail(t: any) {
-  activeTask.value = t
+  activeId.value = t.id
   detailVisible.value = true
 }
+watch(activeTask, task => { if (!task) detailVisible.value = false })
+
+// 等待下一个开放或截止时间，使用服务器的相对秒数，不受浏览器时区影响。
+let timer: ReturnType<typeof setTimeout> | undefined
+let wakeAt = 0
+const pending = ref(false)
+const hidden = ref(document.hidden)
+let disposed = false
+function schedule(seconds?: number | null) {
+  clearTimeout(timer)
+  wakeAt = seconds ? Date.now() + seconds * 1000 : 0
+  if (!wakeAt || disposed || document.hidden) return
+  timer = setTimeout(refreshTasks, Math.min(Math.max(0, wakeAt - Date.now()), 2_147_000_000))
+}
+watch(() => section.data, data => schedule(data?.refresh_after_seconds))
+async function refreshTasks() {
+  if (disposed || pending.value || document.hidden) return
+  pending.value = true
+  const previous = section.data
+  try {
+    await section.refresh()
+    if (previous === section.data && wakeAt && Date.now() >= wakeAt) schedule(60)
+  } finally { pending.value = false }
+}
+function visibilityChanged() {
+  hidden.value = document.hidden
+  if (document.hidden) clearTimeout(timer)
+  else if (wakeAt) {
+    if (Date.now() >= wakeAt) void refreshTasks()
+    else schedule((wakeAt - Date.now()) / 1000)
+  }
+}
+useWorkflowRefresh(refreshTasks, () => pending.value || hidden.value)
+onMounted(() => document.addEventListener('visibilitychange', visibilityChanged))
+onBeforeUnmount(() => {
+  disposed = true
+  clearTimeout(timer)
+  document.removeEventListener('visibilitychange', visibilityChanged)
+})
 
 const STAGE_ROUTE: Record<string, string> = {
   SELECTION: '/student/topics',
@@ -69,31 +118,14 @@ function goStage(t: any) {
       <ViewModeToggle v-model="viewMode" storage-key="gx:view:student-tasks" />
     </header>
 
-    <div v-if="tasks.length" class="stat-cards">
-      <div class="stat-card">
-        <div>
-          <div class="label">当前学年任务</div>
-          <div class="value">{{ summary.total }}</div>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div>
-          <div class="label">已完成</div>
-          <div class="value ok">{{ summary.done }}</div>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div>
-          <div class="label">进行中 / 待开始</div>
-          <div class="value">{{ summary.pending }}</div>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div>
-          <div class="label">已逾期</div>
-          <div class="value" :class="{ danger: summary.overdue > 0 }">{{ summary.overdue }}</div>
-        </div>
-      </div>
+    <div v-if="tasks.length" class="stat-cards" role="group" aria-label="按任务状态筛选">
+      <button v-for="item in cards" :key="item.key" type="button" class="stat-card"
+        :disabled="!item.count" :aria-pressed="selected === item.key" @click="selected = item.key">
+        <span class="label">{{ item.label }}</span>
+        <span class="value" :class="{ ok: item.key === 'DONE', danger: item.key === 'OVERDUE' && item.count }">
+          {{ item.count }}
+        </span>
+      </button>
     </div>
 
     <SectionContent :status="section.status" label="阶段任务" @retry="section.load">
@@ -109,12 +141,14 @@ function goStage(t: any) {
       <Transition v-else name="view-fade" mode="out-in">
         <!-- 列表视图（默认，与教师端「指导任务」一致） -->
         <div v-if="viewMode === 'table'" key="table" class="table-card">
-          <el-table :data="tasks" class="tasks-table" @row-click="openDetail">
+          <el-table :data="visibleTasks" class="tasks-table" @row-click="openDetail">
             <el-table-column label="任务名称" min-width="210">
               <template #default="{ row }">
                 <div class="task-name-cell">
                   <strong>{{ row.title }}</strong>
-                  <p v-if="row.description" class="task-sub">{{ row.description }}</p>
+                  <p v-if="row.waiting_reason || row.review_comment || row.description" class="task-sub">
+                    {{ row.waiting_reason || (row.review_comment ? '审核意见 · ' + row.review_comment : row.description) }}
+                  </p>
                 </div>
               </template>
             </el-table-column>
@@ -136,7 +170,8 @@ function goStage(t: any) {
                 <div class="due-cell" :class="{ overdue: !row.done && row.overdue }">
                   <span>{{ row.due_at ? row.due_at.replace('T', ' ').slice(0, 16) : '无截止时间' }}</span>
                   <small v-if="!row.done && row.overdue">已逾期</small>
-                  <small v-else-if="!row.done && row.not_opened">未开始</small>
+                  <small v-else-if="row.submitted_late">逾期提交</small>
+                  <small v-else-if="row.not_opened">未开始</small>
                 </div>
               </template>
             </el-table-column>
@@ -163,7 +198,7 @@ function goStage(t: any) {
 
         <!-- 卡片视图（可选切换） -->
         <div v-else key="card" class="task-list">
-          <section v-for="t in tasks" :key="t.id" class="page-card task-card" :class="{ overdue: t.overdue, done: t.done }">
+          <section v-for="t in visibleTasks" :key="t.id" class="page-card task-card" :class="{ overdue: t.overdue, done: t.done }">
             <div class="task-head">
               <div class="task-title">
                 <el-tag size="small" type="info">{{ t.stage_cn }}</el-tag>
@@ -171,12 +206,15 @@ function goStage(t: any) {
                 <el-tag v-if="t.done" size="small" type="success">已完成</el-tag>
                 <el-tag v-else-if="t.overdue" size="small" type="danger">已逾期</el-tag>
                 <el-tag v-else-if="t.not_opened" size="small" type="info">未开始</el-tag>
+                <el-tag v-else-if="t.waiting_reason" size="small" type="info">待解锁</el-tag>
+                <el-tag v-if="t.submitted_late" size="small" type="info">逾期提交</el-tag>
               </div>
               <div class="task-due">
                 <template v-if="t.due_at">截止：<b>{{ t.due_at.replace('T', ' ').slice(0, 16) }}</b></template>
                 <span v-else>无截止时间</span>
               </div>
             </div>
+            <p v-if="t.waiting_reason" class="task-desc">{{ t.waiting_reason }}</p>
             <p v-if="t.description" class="task-desc">{{ t.description }}</p>
             <div class="task-meta">
               <div class="req-list">
@@ -225,6 +263,7 @@ function goStage(t: any) {
             </div>
           </el-descriptions-item>
         </el-descriptions>
+        <p v-if="activeTask.waiting_reason" class="task-desc">{{ activeTask.waiting_reason }}</p>
         <div v-if="activeTask.description" class="drawer-block">
           <h4>任务说明</h4>
           <p>{{ activeTask.description }}</p>
@@ -257,11 +296,19 @@ function goStage(t: any) {
 
 .stat-cards {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 14px;
 }
-.stat-card { padding: 14px 18px; }
+.stat-card {
+  display: grid; gap: 4px; padding: 12px 14px; text-align: left; font: inherit; background: #fff;
+  border: 1px solid #e3e8f0; border-radius: 10px; cursor: pointer;
+}
+.stat-card:not(:disabled):hover { border-color: #94baf5; }
+.stat-card[aria-pressed="true"] { border-color: #2563eb; background: #f5f9ff; }
+.stat-card:disabled { cursor: default; }
+.stat-card:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+@media (max-width: 1100px) { .stat-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .stat-card .label { font-size: 12.5px; color: #71717a; }
 .stat-card .value { font-size: 24px; font-weight: 600; color: #18181b; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .stat-card .value.ok { color: #1b5e4a; }

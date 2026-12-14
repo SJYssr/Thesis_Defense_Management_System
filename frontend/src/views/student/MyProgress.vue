@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { progressApi } from '@/api/business'
 import { aiEnabled } from '@/stores/app'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import ProcessTimeline from '@/components/ProcessTimeline.vue'
 
 const router = useRouter()
@@ -13,12 +14,15 @@ const lifecycleSteps = computed<any[]>(() => data.value?.full_lifecycle || [])
 const blockers = computed<string[]>(() => data.value?.blockers || [])
 const nextAction = computed(() => data.value?.next_action || null)
 
+let revision = 0
 async function load() {
+  const id = ++revision
   failed.value = false
   try {
-    data.value = (await progressApi.mine()).data
+    const res = await progressApi.mine()
+    if (id === revision) data.value = res.data
   } catch {
-    failed.value = true
+    if (id === revision && !data.value) failed.value = true
   }
 }
 
@@ -36,6 +40,7 @@ function fmtDate(raw?: string | null) {
 }
 
 onMounted(load)
+useWorkflowRefresh(load)
 </script>
 
 <template>

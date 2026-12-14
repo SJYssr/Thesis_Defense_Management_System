@@ -244,6 +244,7 @@
 </template>
 
 <script setup lang="ts">
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { topicApi, selectionApi } from '@/api/business'
@@ -375,6 +376,9 @@ onMounted(async () => {
   try { majors.value = (await userAdminApi.majors()).data } catch { /* 忽略 */ }
   try { teachers.value = (await userAdminApi.teachers()).data || [] } catch { /* 忽略 */ }
 })
+
+useWorkflowRefresh(() => Promise.all([reload(), loadProposals()]),
+  () => detailVisible.value || proposeVisible.value || applyVisible.value || applying.value || proposing.value)
 </script>
 
 <style scoped>
