@@ -34,7 +34,7 @@ from app.shared.progress import ProgressService
 from app.shared.query import paginate, time_range_conditions
 from app.shared.storage import read_upload, storage
 from app.shared.upload_policy import ensure_daily_quota, max_upload_size_mb, normalize_business
-from app.shared.workflow import GraduationWorkflowService, stage_edit_block_reason
+from app.shared.workflow import GraduationWorkflowService
 from app.tasks.dispatcher import index_uploaded_material
 
 router = APIRouter(prefix="/student/material", tags=["Material-Student"])
@@ -240,15 +240,28 @@ def my_material(user: CurrentUser = Depends(require_student), db: Session = Depe
     ).scalar_one_or_none() if cycle else None
     if m is None:
         item = {"status": "NOT_SUBMITTED", "status_cn": "未提交", "can_edit": True,
-                "cycle_id": cycle.id if cycle else None, "files": []}
+                "cycle_id": cycle.id if cycle else None, "files": [],
+                "max_plagiarism_rate": sysconfig.get_int(db, "max_plagiarism_rate", 30),
+                "enforce_plagiarism_gate": sysconfig.get_bool(db, "enforce_plagiarism_gate", False)}
     else:
         item = _material_item(db, m, with_history=True)
+    return ResponseUtil.success(_student_access(db, user.profile_id, m, item))
+
+
+def _student_access(db: Session, student_id: int, m: GraduationMaterial | None,
+                    item: dict | None = None) -> dict:
+    if item is None:
+        if m is None:
+            raise ResourceNotFoundException("材料不存在")
+        item = _material_item(db, m)
     if item["can_edit"]:
-        reason = stage_edit_block_reason(GraduationWorkflowService.require_can_submit_material, db, user.profile_id)
-        item.update(can_edit=reason is None, edit_block_reason=reason)
-    item["can_withdraw"] = m is not None and m.status == "SUBMITTED"
+        item.update(GraduationWorkflowService.stage_access(db, student_id, ProcessStage.MATERIAL))
+        item["can_edit"] = item["edit_block_reason"] is None
+        if item["can_edit"]:
+            item["missing_requirements"] = GraduationWorkflowService.material_requirements(db, m)
+    item["can_withdraw"] = item["status"] == "SUBMITTED"
     item["deadline_info"] = ProgressService.stage_deadline_info(db, "MATERIAL")
-    return ResponseUtil.success(item)
+    return item
 
 
 @router.post("/files")
@@ -315,7 +328,7 @@ def upload_material_file(file: UploadFile,
     if document is not None:
         tasks = background_tasks if background_tasks is not None else BackgroundTasks()
         tasks.add_task(index_uploaded_material, document.id)
-    return ResponseUtil.success(_material_item(db, m))
+    return ResponseUtil.success(_student_access(db, user.profile_id, m))
 
 
 @router.delete("/files/{mf_id}")
@@ -338,7 +351,7 @@ def delete_material_file(mf_id: int, user: CurrentUser = Depends(require_student
         cleanup_jobs = _purge_documents(db, m.student_id, m.cycle_id, mf.material_type, file_id=mf.file_id)
     db.commit()
     _sync_removed_documents(db, cleanup_jobs)
-    return ResponseUtil.success(_material_item(db, m))
+    return ResponseUtil.success(_student_access(db, user.profile_id, m))
 
 
 class PlagiarismUpdateRequest(BaseModel):
@@ -363,7 +376,7 @@ def update_plagiarism(
     m.plagiarism_rate = round(float(body.plagiarism_rate), 2)
     m.plagiarism_source = (body.plagiarism_source or "").strip() or "其他平台"
     db.commit()
-    return ResponseUtil.success(_material_item(db, m), message="查重信息已保存")
+    return ResponseUtil.success(_student_access(db, user.profile_id, m), message="查重信息已保存")
 
 
 @router.post("/plagiarism-report")
@@ -399,7 +412,7 @@ def upload_plagiarism_report(
         db.rollback()
         storage.abs_path(storage_path).unlink(missing_ok=True)
         raise
-    return ResponseUtil.success(_material_item(db, m), message="查重报告已上传")
+    return ResponseUtil.success(_student_access(db, user.profile_id, m), message="查重报告已上传")
 
 
 @router.post("/submit")
@@ -412,20 +425,12 @@ def submit_material(user: CurrentUser = Depends(require_student), db: Session = 
     m = _get_or_create(db, user.profile_id, expected_cycle_id)
     if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
         raise BusinessException("当前状态不允许提交")
-    has_thesis = db.execute(
-        select(func.count(GraduationMaterialFile.id)).where(
-            GraduationMaterialFile.material_id == m.id, GraduationMaterialFile.material_type == MaterialType.THESIS.value)
-    ).scalar()
-    if not has_thesis:
-        raise BusinessException("请至少上传一份毕业论文(THESIS)后再提交")
-    if sysconfig.get_bool(db, "enforce_plagiarism_gate", False):
-        max_rate = sysconfig.get_int(db, "max_plagiarism_rate", 30)
-        if m.plagiarism_rate is None:
-            raise BusinessException("教务已开启查重校验门槛，请先登记论文查重率后再提交")
-        if m.plagiarism_rate > max_rate:
-            raise BusinessException(f"当前查重率 {m.plagiarism_rate}% 超过学校允许上限 {max_rate}%，请修改降重后再提交")
+    missing = GraduationWorkflowService.material_requirements(db, m)
+    if missing:
+        raise BusinessException("。".join(missing))
 
     sm.transition(db, sm.MATERIAL, m, "submit", user)
+    ProgressService.recompute(db, user.profile_id, cycle_id=m.cycle_id)
     from app.models.user import TeacherProfile
 
     teacher_user_id = db.execute(select(TeacherProfile.user_id).where(TeacherProfile.id == m.teacher_id)).scalar()
@@ -435,7 +440,7 @@ def submit_material(user: CurrentUser = Depends(require_student), db: Session = 
                       content=f"学生 {student_name} 提交了毕业材料, 请及时审核",
                       business_type=BusinessType.GRADUATION_MATERIAL.value, business_id=m.id)
     db.commit()
-    return ResponseUtil.success(_material_item(db, m))
+    return ResponseUtil.success(_student_access(db, user.profile_id, m))
 
 
 @router.post("/withdraw")
@@ -452,9 +457,7 @@ def withdraw_material(user: CurrentUser = Depends(require_student), db: Session 
     sm.transition(db, sm.MATERIAL, m, "withdraw", user)
     ProgressService.recompute(db, user.profile_id, cycle_id=m.cycle_id)
     db.commit()
-    item = _material_item(db, m, with_history=True)
-    item["can_withdraw"] = False
-    item["deadline_info"] = ProgressService.stage_deadline_info(db, "MATERIAL")
+    item = _student_access(db, user.profile_id, m, _material_item(db, m, with_history=True))
     return ResponseUtil.success(item, message="已撤回为草稿，可修改后重新提交")
 
 

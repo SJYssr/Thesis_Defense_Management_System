@@ -1,6 +1,6 @@
 """全生命周期 7 阶段引导视图与学生阶段撤回接口单测."""
 import unittest
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -19,16 +19,20 @@ from app.models.business import (
     GraduationCycle,
     GraduationMaterial,
     GraduationProcess,
+    GraduationSchedule,
     GraduationTopic,
+    GuidanceRecord,
     MidtermReport,
     OpeningReport,
+    TaskBook,
     TopicSelection,
 )
 from app.models.defense import ArchivePackage, DefenseAssignment, DefenseResult, DefenseSession
+from app.models.system import SystemConfig
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.material import router as material_router_module
 from app.modules.opening import router as opening_router_module
-from app.shared.lifecycle import build_full_lifecycle
+from app.shared.lifecycle import build_full_lifecycle, student_workbench
 
 
 class WorkflowLifecycleTest(unittest.TestCase):
@@ -72,6 +76,68 @@ class WorkflowLifecycleTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
+
+    def test_task_book_is_the_direct_next_step_from_all_student_pages(self):
+        self.db.add_all([
+            SystemConfig(key="require_task_book_ack", value="true"),
+            TaskBook(id=71, cycle_id=401, student_id=201, teacher_id=101, topic_id=301, status="ISSUED"),
+        ])
+        self.db.commit()
+        view = self.client.get("/api/v1/student/opening-report").json()["data"]
+        self.assertFalse(view["can_edit"])
+        self.assertEqual(view["edit_block_route"], "/student/task-book")
+        work = student_workbench(self.db, 201)
+        self.assertEqual(work["next_action"]["route"], view["edit_block_route"])
+        self.assertEqual(work["next_action"]["cta_label"], "签收任务书")
+        self.assertEqual([row["path"] for row in work["todo_items"]], ["/student/task-book"])
+
+    def test_pending_guidance_does_not_request_duplicate_reports(self):
+        fields = dict(student_id=201, cycle_id=401, teacher_id=101)
+        self.db.add_all([
+            SystemConfig(key="min_guidance_records", value="2"),
+            OpeningReport(id=71, title="开题报告", topic_id=301, status="APPROVED", **fields),
+            MidtermReport(id=72, topic_id=301, status="APPROVED", **fields),
+            GuidanceRecord(id=73, guidance_date=date.today(), week_no=1, status="CONFIRMED", **fields),
+        ])
+        self.db.commit()
+        work = student_workbench(self.db, 201)
+        self.assertEqual(work["next_action"]["cta_label"], "补充周报")
+        self.assertIn("还需提交 1 次", work["next_action"]["description"])
+        self.db.add(GuidanceRecord(id=74, guidance_date=date.today(), week_no=2, status="PENDING_FEEDBACK", **fields))
+        self.db.commit()
+        work = student_workbench(self.db, 201)
+        self.assertEqual(work["cards"]["guidance_pending"], 1)
+        self.assertEqual(work["next_action"]["route"], "/student/guidance")
+        self.assertIn("等待导师批阅", work["next_action"]["description"])
+        self.assertEqual(work["todo_items"], [])
+
+    def test_on_time_submission_overrides_stale_process_and_overdue_schedule(self):
+        deadline = datetime.now() - timedelta(days=10)
+        self.db.add_all([
+            GraduationSchedule(id=81, academic_year="2025-2026", is_active=1, opening_end=deadline),
+            OpeningReport(id=82, title="开题报告", student_id=201, cycle_id=401, teacher_id=101, topic_id=301,
+                          status="SUBMITTED", submitted_at=deadline - timedelta(hours=1)),
+        ])
+        self.db.commit()
+        work = student_workbench(self.db, 201)
+        self.assertEqual(work["cards"]["risk_level"], "NORMAL")
+        self.assertIsNone(work["deadline_info"]["deadline"])
+        self.assertEqual(work["todo_items"], [])
+        self.assertIn("等待审核", work["next_action"]["title"])
+        self.assertEqual(work["next_action"]["route"], "/student/opening")
+
+    def test_material_missing_items_are_visible_together_before_submission(self):
+        fields = dict(student_id=201, cycle_id=401, teacher_id=101, topic_id=301, status="APPROVED")
+        self.db.add_all([
+            OpeningReport(id=71, title="开题报告", **fields), MidtermReport(id=72, **fields), FinalDefense(id=73, **fields),
+            SystemConfig(key="enforce_plagiarism_gate", value="true"),
+        ])
+        self.db.commit()
+        view = self.client.get("/api/v1/student/material").json()["data"]
+        self.assertTrue(view["can_edit"])
+        self.assertEqual(len(view["missing_requirements"]), 2)
+        work = student_workbench(self.db, 201)
+        self.assertEqual(work["next_action"]["description"], "。".join(view["missing_requirements"]))
 
     def test_stage_withdraw_transitions_submitted_to_draft_and_rejects_approved(self):
         opening = OpeningReport(

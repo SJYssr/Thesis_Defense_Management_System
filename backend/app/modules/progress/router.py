@@ -30,7 +30,7 @@ from app.models.user import College, Major, StudentProfile, SysUser, TeacherProf
 from app.shared.cycle import academic_year_for, active_cycle_ids, formal_defense_snapshot
 from app.shared.events import push_notification
 from app.shared.lifecycle import build_full_lifecycle, compact_lifecycle_steps
-from app.shared.progress import STAGE_LABELS, ProgressService
+from app.shared.progress import STAGE_LABELS
 from app.shared.query import paginate
 from app.shared.workflow import GraduationWorkflowService
 
@@ -112,6 +112,15 @@ def _progress_item(db: Session, process: GraduationProcess, student_id: int) -> 
     return data
 
 
+def _add_lifecycle(db: Session, student_id: int, item: dict) -> None:
+    lifecycle = build_full_lifecycle(db, student_id)
+    item.update({k: lifecycle[k] for k in (
+        "current_stage", "current_stage_cn", "progress_percent", "risk_level", "risk_reason",
+        "deadline_info", "completed", "blockers", "next_action",
+    )})
+    item["full_lifecycle"] = lifecycle["steps"]
+
+
 # ---------- 学生 ----------
 
 @router.get("")
@@ -130,12 +139,7 @@ def my_progress(user: CurrentUser = Depends(require_student), db: Session = Depe
     } if sel else None
     item["timeline"] = _timeline(db, student_id)
     item["formal_defense"] = formal_defense_snapshot(db, student_id)
-    item["deadline_info"] = ProgressService.stage_deadline_info(db, item["current_stage"])
-    lifecycle = build_full_lifecycle(db, student_id)
-    item["completed"] = lifecycle["completed"]
-    item["blockers"] = lifecycle["blockers"]
-    item["full_lifecycle"] = lifecycle["steps"]
-    item["next_action"] = lifecycle["next_action"]
+    _add_lifecycle(db, student_id, item)
     reminders = db.execute(select(Reminder).where(Reminder.student_id == student_id)
                            .order_by(Reminder.id.desc()).limit(5)).scalars().all()
     item["reminders"] = [{"id": reminder.id, "title": reminder.title,
@@ -195,12 +199,7 @@ def student_progress_detail(student_id: int, user: CurrentUser = Depends(require
     item = _progress_item(db, process, student_id) if process else _student_base(db, student_id)
     item["timeline"] = _timeline(db, student_id)
     item["formal_defense"] = formal_defense_snapshot(db, student_id)
-    item["deadline_info"] = ProgressService.stage_deadline_info(db, item.get("current_stage", "SELECTION"))
-    lifecycle = build_full_lifecycle(db, student_id)
-    item["completed"] = lifecycle["completed"]
-    item["blockers"] = lifecycle["blockers"]
-    item["full_lifecycle"] = lifecycle["steps"]
-    item["next_action"] = lifecycle["next_action"]
+    _add_lifecycle(db, student_id, item)
     return ResponseUtil.success(item)
 
 

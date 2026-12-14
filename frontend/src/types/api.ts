@@ -409,3 +409,12 @@ export interface AiHasKeys {
   rerank: boolean
 }
 
+
+export interface WorkflowAction {
+  route: string
+  cta_label: string
+  title: string
+  description: string
+  step_key: string
+  urgency: 'normal' | 'warning' | 'danger' | 'done'
+}

@@ -9,10 +9,13 @@ import { aiEnabled } from '@/stores/app'
 import type { UploadKind, UploadPolicy } from '@/types/api'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
+import SubmissionWindowNotice from '@/components/SubmissionWindowNotice.vue'
+import type { WorkflowAction } from '@/types/api'
 import { materialWriteScope } from '@/utils/materialWrites'
 
 const router = useRouter()
 const view = ref<any>(null)
+const nextAction = ref<WorkflowAction>()
 const { runWrite, previousWrite } = materialWriteScope('material')
 const readFailed = ref(false)
 const uploading = ref<string | null>(null)
@@ -26,7 +29,7 @@ const plagSource = ref('中国知网')
 
 const policy = ref<UploadPolicy | null>(null)
 const policyFailed = ref(false)
-const busy = computed(() => !!uploading.value || deletingId.value !== null || submitting.value || withdrawing.value)
+const busy = computed(() => !!uploading.value || deletingId.value !== null || submitting.value || withdrawing.value || savingPlagiarism.value || uploadingPlagReport.value)
 const canEdit = computed(() => !!view.value?.can_edit && !readFailed.value)
 const canWithdraw = computed(() => !!view.value?.can_withdraw && !readFailed.value)
 let mounted = true
@@ -104,6 +107,7 @@ async function load() {
 }
 
 async function savePlagiarismInfo() {
+  if (!canEdit.value || busy.value) return
   if (plagRate.value == null || plagRate.value < 0 || plagRate.value > 100) {
     ElMessage.warning('请输入 0 ~ 100 之间的有效查重率')
     return
@@ -122,10 +126,15 @@ async function savePlagiarismInfo() {
   finally { savingPlagiarism.value = false }
 }
 
-async function handlePlagReportUpload(file: File) {
-  if (!canEdit.value || !policy.value || busy.value) return false
+function handlePlagReportUpload(file: File) {
+  void runWrite(() => uploadPlagReport(file))
+  return false
+}
+
+async function uploadPlagReport(file: File) {
+  if (!canEdit.value || !policy.value || busy.value) return
   const blocked = precheck(file)
-  if (blocked) { ElMessage.error(blocked); return false }
+  if (blocked) { ElMessage.error(blocked); return }
   uploadingPlagReport.value = true
   try {
     const res = await materialApi.uploadPlagiarismReport(file, view.value?.cycle_id)
@@ -135,7 +144,6 @@ async function handlePlagReportUpload(file: File) {
     }
   } catch { /* 已提示 */ }
   finally { uploadingPlagReport.value = false }
-  return false
 }
 
 async function handleUpload(file: File, materialType: string) {
@@ -185,6 +193,7 @@ async function removeFile(row: any) {
 
 async function submit() {
   if (!canEdit.value || busy.value) return
+  if (view.value?.submission_block || view.value?.missing_requirements?.length) return
   submitting.value = true
   try {
     await ElMessageBox.confirm('提交后将进入教师审核流程, 确定提交?', '提示', { type: 'warning' })
@@ -236,7 +245,7 @@ onBeforeUnmount(() => { mounted = false })
 </script>
 
 <template>
-  <StageStepperBar active-key="MATERIAL" />
+  <StageStepperBar :status="view?.status || 'loading'" @action="nextAction = $event" active-key="MATERIAL" />
   <header class="student-heading"><h1>毕业材料提交</h1><p>上传毕业论文、源码与设计附件，提交审核后将自动同步至 AI 知识库</p></header>
   <div class="student-split">
     <section class="page-card student-form">
@@ -249,14 +258,14 @@ onBeforeUnmount(() => { mounted = false })
             <strong>毕业材料尚未解锁</strong>
             <span>{{ view.edit_block_reason }}</span>
           </div>
-          <el-button size="small" type="primary" @click="router.push('/student/final')">前往终期答辩材料 →</el-button>
+          <el-button size="small" type="primary" @click="router.push(view.edit_block_route || '/student/final')">{{ view.edit_block_cta || '前往终期答辩材料' }} →</el-button>
         </div>
         <div v-else-if="view.status === 'APPROVED'" class="guide-banner done">
           <div class="guide-copy">
             <strong>毕业材料已审核通过</strong>
-            <span>请前往「正式答辩」确认答辩场次安排，答辩通过后即可办理成果归档。</span>
+            <span>{{ nextAction?.description || '可前往正式答辩查看安排。' }}</span>
           </div>
-          <el-button size="small" type="primary" @click="router.push('/student/my-defense')">查看正式答辩 →</el-button>
+          <el-button size="small" type="primary" @click="router.push(nextAction?.route || '/student/my-defense')">{{ nextAction?.cta_label || '查看正式答辩' }} →</el-button>
         </div>
         <div v-else-if="canWithdraw" class="guide-banner pending">
           <div class="guide-copy">
@@ -266,6 +275,17 @@ onBeforeUnmount(() => { mounted = false })
           <el-button size="small" :loading="withdrawing" :disabled="busy" @click="runWrite(withdraw)">撤回修改</el-button>
         </div>
 
+        <SubmissionWindowNotice
+          v-if="canEdit && view.submission_block" :block="view.submission_block"
+          :record-id="view.id" :cycle-id="view.cycle_id" :busy="busy" :read="materialApi.mine"
+          @checked="view.submission_block = $event"
+        />
+        <el-alert
+          v-if="canEdit && view.missing_requirements?.length" type="info" :closable="false"
+          title="提交前还需要完成" show-icon
+        >
+          <div v-for="reason in view.missing_requirements" :key="reason">{{ reason }}</div>
+        </el-alert>
         <div v-if="policyFailed && canEdit" role="status">上传规则读取失败。<el-button link type="primary" @click="loadPolicy">重试</el-button></div>
         <p v-else-if="!policy && canEdit" role="status" class="upload-hint">正在读取上传规则…</p>
         <p v-else-if="policyHint" class="upload-hint">{{ policyHint }}</p>
@@ -291,15 +311,15 @@ onBeforeUnmount(() => { mounted = false })
             </el-tag>
           </div>
           <div class="plag-row">
-            <el-input-number v-model="plagRate" :min="0" :max="100" :precision="2" :step="0.5" :disabled="!canEdit" placeholder="查重率(%)" />
-            <el-select v-model="plagSource" :disabled="!canEdit" style="width: 150px">
+            <el-input-number v-model="plagRate" :min="0" :max="100" :precision="2" :step="0.5" :disabled="!canEdit || busy" placeholder="查重率(%)" />
+            <el-select v-model="plagSource" :disabled="!canEdit || busy" style="width: 150px">
               <el-option label="中国知网" value="中国知网" />
               <el-option label="维普论文检测" value="维普论文检测" />
               <el-option label="万方检测" value="万方检测" />
               <el-option label="PaperPass" value="PaperPass" />
               <el-option label="其他平台" value="其他平台" />
             </el-select>
-            <el-button v-if="canEdit" size="small" type="primary" plain :loading="savingPlagiarism" @click="savePlagiarismInfo">保存查重率</el-button>
+            <el-button v-if="canEdit" size="small" type="primary" plain :loading="savingPlagiarism" :disabled="busy" @click="runWrite(savePlagiarismInfo)">保存查重率</el-button>
             <el-upload v-if="canEdit" :show-file-list="false" :accept="acceptOf({ kinds: ['DOCUMENT', 'IMAGE'] })" :disabled="!policy || busy || uploadingPlagReport" :before-upload="handlePlagReportUpload">
               <el-button size="small" :loading="uploadingPlagReport">{{ view.plagiarism_report_file_id ? '重传查重报告' : '上传查重报告' }}</el-button>
             </el-upload>
@@ -313,7 +333,7 @@ onBeforeUnmount(() => { mounted = false })
         </div>
         <div class="form-actions">
           <el-button v-if="aiEnabled" @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button>
-          <el-button v-if="canEdit" type="primary" :disabled="!canEdit || busy" :loading="submitting" @click="runWrite(submit)">提交审核</el-button>
+          <el-button v-if="canEdit" type="primary" :disabled="busy || !!view.submission_block || !!view.missing_requirements?.length" :loading="submitting" @click="runWrite(submit)">提交审核</el-button>
         </div>
       </template>
     </section>

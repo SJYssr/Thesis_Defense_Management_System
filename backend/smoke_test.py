@@ -111,6 +111,10 @@ if sel6 is None:  # 按实际归属切换审核教师, 不依赖题目列表的�
 else:
     approver = t1
 check("找到学生6的待审选题", sel6 is not None)
+awaiting = client.get(f"{BASE}/dashboard/home", headers=auth(s6)).json()["data"]
+check("选题待审核期间首页不再要求选题", awaiting["next_action"]["route"] == "/student/selection"
+      and "等待审核" in awaiting["next_action"]["title"]
+      and not any(item["path"] == "/student/topics" for item in awaiting["todo_items"]))
 r = client.post(f"{BASE}/teacher/selections/{sel6['id']}/approve", headers=auth(approver), json={"comment": "同意"})
 check("选题审核通过", r.json()["code"] == 0, r.text)
 
@@ -802,16 +806,30 @@ for student_path, teacher_path, fields in [
     content = {field: "毕业设计全流程验收内容，验证业务状态、版本与持久化。" for field in fields}
     saved = workflow_call("POST", f"/student/{student_path}", s7, json={"content": content})
     if student_path == "final-defense":
+        check("终期任务截止时草稿可保存且提前告知不能提交", saved["can_edit"] and not saved["can_submit"]
+              and saved["submission_block"]["kind"] == "LATE_DENIED")
         denied = client.post(f"{BASE}/student/{student_path}/submit", headers=auth(s7))
         check("已截止且禁止补交的终期任务拒绝真实提交", denied.json()["code"] == 40003, denied.text[:200])
         for task in final_tasks:
             changed = {**task, "due_at": (datetime.now() + timedelta(days=7)).isoformat(timespec="seconds")}
             workflow_call("PUT", f"/stage-tasks/{task['id']}", admin, json=changed)
     workflow_call("POST", f"/student/{student_path}/submit", s7)
+    pending_home = workflow_call("GET", "/dashboard/home", s7)
+    pending_progress = workflow_call("GET", "/student/progress", s7)
+    check(f"{student_path} 提交后首页与进度同步等待审核",
+          "等待审核" in pending_home["next_action"]["title"]
+          and pending_home["next_action"] == pending_progress["next_action"]
+          and not any(item["path"] == pending_home["next_action"]["route"] for item in pending_home["todo_items"]))
     if student_path == "opening-report":
         workflow_call("POST", f"/teacher/{teacher_path}/{saved['id']}/reject", t1,
                       json={"decision": "request_revision", "comment": "补充技术路线后重新提交"})
+        revision = workflow_call("GET", "/dashboard/home", s7)["next_action"]
+        check("退回后首页显示具体导师意见并直达修改", revision["route"] == "/student/opening"
+              and "补充技术路线" in revision["description"])
+        content["technical_route"] = "先梳理选题和开题审核流程，再设计状态机并验证返回值。"
         workflow_call("POST", f"/student/{student_path}", s7, json={"content": content})
+        check("暂存修改后首页仍保留导师要求", "补充技术路线" in
+              workflow_call("GET", "/dashboard/home", s7)["next_action"]["description"])
         workflow_call("POST", f"/student/{student_path}/submit", s7)
         versions = workflow_call("GET", f"/student/{student_path}/versions", s7)
         check("退回修改后保留两份提交版本", len(versions) == 2, str(versions)[:100])

@@ -20,6 +20,7 @@ from app.models.enums import ProcessStage
 from app.models.user import StudentProfile, SysUser
 from app.shared import state_machine as sm
 from app.shared.events import now, push_notification
+from app.shared.lifecycle import build_full_lifecycle
 from app.shared.query import paginate
 from app.shared.task_policy import tasks_for_student
 from app.shared.workflow import GraduationWorkflowService
@@ -341,6 +342,9 @@ def remind_task(task_id: int, body: TaskReminder,
 def my_tasks(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     """学生待办: 匹配学年与适用范围, 携带该阶段材料的服务端提交/审核状态与逾期标记."""
     year, rows = tasks_for_student(db, user.profile_id)
+    lifecycle = build_full_lifecycle(db, user.profile_id) if rows else None
+    action = lifecycle["next_action"] if lifecycle else None
+    steps = {s["key"]: s for s in lifecycle["steps"]} if lifecycle else {}
 
     # 服务端一次取全阶段材料状态
     snap = GraduationWorkflowService.get_stage_snapshot(db, user.profile_id)
@@ -365,9 +369,16 @@ def my_tasks(user: CurrentUser = Depends(require_student), db: Session = Depends
             m_comment = m.review_comment if m else None
             done = bool(m and m.status == "APPROVED")
 
-        submitted_for_review = m_status in ("SUBMITTED", "PENDING") and m_submitted is not None
+        step = steps[t.stage]
+        if t.stage == "SELECTION" and not sel and step["status"] == "PENDING":
+            m_status = "PENDING"
+        submitted_for_review = m_status in ("SUBMITTED", "PENDING")
         due_check_at = m_submitted if submitted_for_review else current
-        overdue = bool(t.due_at and due_check_at > t.due_at and not done)
+        overdue = bool(t.due_at and due_check_at and due_check_at > t.due_at and not done)
+        # 待办未解锁时指向真正的前置操作；已完成或待审的材料始终能查看。
+        task_action = None
+        if not done and not submitted_for_review and (step["current"] or step["locked"]):
+            task_action = action
         not_opened = bool(t.opens_at and current < t.opens_at)
         tasks.append({
             "id": t.id, "stage": t.stage, "stage_cn": STAGE_CN.get(t.stage, t.stage),
@@ -382,6 +393,7 @@ def my_tasks(user: CurrentUser = Depends(require_student), db: Session = Depends
             "reviewed_at": m_reviewed.isoformat() if m_reviewed else None,
             "review_comment": m_comment,
             "done": done, "overdue": overdue, "not_opened": not_opened,
+            "action": task_action or {"route": step["route"], "cta_label": "查看进度" if submitted_for_review else "查看材料"},
         })
     return ResponseUtil.success({"academic_year": year, "tasks": tasks})
 
