@@ -319,6 +319,9 @@ class WorkflowAssistTests(unittest.TestCase):
             digest = dict(scene="showcase_digest", user=self.s1, payload={"nomination_id": self.nom_id})
             prepared = svc.preflight(**digest)
             self.assertTrue(prepared[2]["consent_metadata"])
+            prompt = json.loads(prepared[1])
+            for field in ("student_no", "student_name", "final_score", "review_comment", "nomination_reason"):
+                self.assertNotIn(field, prompt)
             grant.revoked_at = datetime.now()
             db.commit()
             events = {e["event"]: e["data"] for e in svc.stream(**digest, prepared=prepared)}

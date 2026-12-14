@@ -1,28 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { excellenceApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
 import { useUserStore } from '@/stores/user'
+import AiSuggestion from '@/components/AiSuggestion.vue'
 import { aiEnabled } from '@/stores/app'
 import { streamWorkflowAssist } from '@/utils/aiWorkflow'
 import { downloadBlob } from '@/utils/download'
 
-const digestMap = reactive<Record<number, { loading: boolean; data: any }>>({})
-async function loadDigest(item: any) {
-  if (!item?.id) return
-  if (digestMap[item.id]?.loading) return
-  digestMap[item.id] = { loading: true, data: null }
-  try {
-    const res = await streamWorkflowAssist('showcase_digest', { nomination_id: item.id }, {
-      onError: (m) => ElMessage.warning(m),
-    })
-    digestMap[item.id] = { loading: false, data: res }
-  } catch (e: any) {
-    digestMap[item.id] = { loading: false, data: null }
-    ElMessage.warning(e?.message || 'AI 亮点速览暂不可用')
-  }
-}
+const focused = ref<number>()
+const page = ref(1)
+const size = 12
+const total = ref(0)
+let listRequest = 0
 
 const draftingReason = ref(false)
 async function draftNominationReason() {
@@ -51,24 +42,53 @@ const items = ref<any[]>([])
 const years = ref<string[]>([])
 const query = reactive({ academic_year: '', award_level: '', keyword: '' })
 
-async function load() {
-  loading.value = true
+async function load(background = false) {
+  const request = ++listRequest
+  if (!background) loading.value = true
   try {
     const res = await excellenceApi.showcase({
-      academic_year: query.academic_year || undefined,
-      award_level: query.award_level || undefined,
-      keyword: query.keyword.trim() || undefined,
+      academic_year: query.academic_year || undefined, award_level: query.award_level || undefined,
+      keyword: query.keyword.trim() || undefined, page: page.value, page_size: size,
     })
-    items.value = res.data || []
-  } catch { /* 已提示 */ }
-  finally { loading.value = false }
+    if (request !== listRequest) return
+    const data = res.data
+    total.value = data.total
+    const last = Math.max(1, Math.ceil(data.total / size))
+    if (page.value > last) {
+      page.value = last
+      return await load()
+    }
+    items.value = data.items
+    if (!items.value.some(item => item.id === focused.value)) focused.value = undefined
+  } catch {
+    if (request === listRequest) {
+      items.value = []
+      focused.value = undefined
+      total.value = 0
+    }
+  } finally { if (request === listRequest) loading.value = false }
 }
+
+function search() {
+  page.value = 1
+  focused.value = undefined
+  void load()
+}
+
+function refreshConsent() {
+  if (!document.hidden && !loading.value) void load(true)
+}
+window.addEventListener('focus', refreshConsent)
+onScopeDispose(() => {
+  listRequest++
+  window.removeEventListener('focus', refreshConsent)
+})
 
 async function downloadFile(item: any) {
   try {
     const res: any = await excellenceApi.downloadShowcaseFile(item.id)
     downloadBlob(res instanceof Blob ? res : new Blob([res]), item.public_file_name || `${item.archive_title || '优秀论文'}.pdf`)
-  } catch { /* 已提示 */ }
+  } catch { await load(true) }
 }
 
 // 教师/管理员快速推荐入口
@@ -139,15 +159,15 @@ onMounted(async () => {
       </div>
 
       <div class="filter-bar">
-        <el-select v-model="query.academic_year" placeholder="全部学年" clearable style="width: 140px" @change="load">
+        <el-select v-model="query.academic_year" placeholder="全部学年" clearable style="width: 140px" @change="search">
           <el-option v-for="y in years" :key="y" :label="y" :value="y" />
         </el-select>
-        <el-select v-model="query.award_level" placeholder="全部奖项" clearable style="width: 140px" @change="load">
+        <el-select v-model="query.award_level" placeholder="全部奖项" clearable style="width: 140px" @change="search">
           <el-option label="校级优秀" value="UNIVERSITY" />
           <el-option label="院级优秀" value="COLLEGE" />
         </el-select>
-        <el-input v-model="query.keyword" clearable placeholder="搜索课题名称 / 作者 / 导师 / 关键词" style="width: 280px" @keyup.enter="load" @clear="load" />
-        <el-button type="primary" @click="load">检索</el-button>
+        <el-input v-model="query.keyword" clearable placeholder="搜索课题名称 / 作者 / 导师 / 关键词" style="width: 280px" @keyup.enter="search" @clear="search" />
+        <el-button type="primary" @click="search">检索</el-button>
       </div>
 
       <div v-loading="loading">
@@ -161,41 +181,39 @@ onMounted(async () => {
                 </el-tag>
                 <el-tag type="info" effect="plain" size="small">{{ item.academic_year }}</el-tag>
               </div>
-              <span class="score-pill">{{ item.final_score }} 分</span>
+              <span class="muted">{{ item.full_text_allowed ? '已公开论文' : item.consent_visibility ? '已公开题录' : '仅展示奖项' }}</span>
             </div>
 
             <h3 class="work-title">{{ item.archive_title || item.topic_title }}</h3>
 
-            <div class="meta-line">
-              <span>作者：<b>{{ item.student_name }}</b>（{{ item.college_name }} · {{ item.major_name }}）</span>
-              <span>指导教师：<b>{{ item.teacher_name }}</b></span>
+            <div v-if="item.student_name" class="meta-line">
+              <span>作者 <b>{{ item.student_name }}</b> {{ [item.college_name, item.major_name].filter(Boolean).join(' · ') }}</span>
+              <span v-if="item.teacher_name">指导教师 <b>{{ item.teacher_name }}</b></span>
             </div>
-
-            <div v-if="item.keywords" class="kw-row">关键词：{{ item.keywords }}</div>
-
+            <div v-if="item.keywords" class="kw-row">关键词 {{ item.keywords }}</div>
             <p v-if="item.abstract" class="abstract">{{ item.abstract }}</p>
-            <div class="reason-box">
-              <span class="reason-label">评审推荐理由：</span>{{ item.nomination_reason }}
-            </div>
-
-            <div v-if="digestMap[item.id]?.data" class="digest-box">
-              <div class="digest-one">{{ digestMap[item.id].data.one_liner }}</div>
-              <ul v-if="digestMap[item.id].data.highlights?.length">
-                <li v-for="(h, hi) in digestMap[item.id].data.highlights" :key="hi">{{ h }}</li>
-              </ul>
-            </div>
-
+            <AiSuggestion
+              v-if="focused === item.id && (item.abstract || item.keywords)"
+              :key="JSON.stringify([item.consent_visibility, item.archive_title, item.abstract, item.keywords])"
+              scene="showcase_digest" title="作品亮点" :payload="{ nomination_id: item.id }"
+              @stale="focused = undefined; load(true)" v-slot="{ result }">
+              <p>{{ result.one_liner }}</p>
+              <ul><li v-for="(point, i) in result.highlights" :key="i">{{ point }}</li></ul>
+            </AiSuggestion>
             <div class="card-foot">
-              <el-button v-if="aiEnabled" size="small" link type="primary" :loading="digestMap[item.id]?.loading" @click="loadDigest(item)">
-                {{ digestMap[item.id]?.data ? '刷新 AI 亮点速览' : 'AI 一句话读懂亮点' }}
+              <el-button v-if="aiEnabled && (item.abstract || item.keywords)" size="small" link type="primary"
+                         @click="focused = focused === item.id ? undefined : item.id">
+                {{ focused === item.id ? '收起亮点' : '阅读 AI 亮点' }}
               </el-button>
               <el-button v-if="item.full_text_allowed" type="primary" size="small" plain @click="downloadFile(item)">
                 下载公开全文（{{ item.public_file_name }}）
               </el-button>
-              <span v-else class="muted">作者未授权公开全文，仅展示题录与获奖简介</span>
+              <span v-else class="muted">暂无可下载的授权论文</span>
             </div>
           </article>
         </div>
+        <el-pagination v-if="total > size" v-model:current-page="page" :page-size="size" :total="total"
+                       layout="prev, pager, next, total" @current-change="focused = undefined; load()" />
       </div>
     </div>
 
@@ -277,23 +295,19 @@ onMounted(async () => {
 
 <style scoped>
 .filter-bar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
-.showcase-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
+.showcase-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 16px; }
 .showcase-card {
   border: 1px solid #e6e6e1; border-radius: 12px; padding: 18px 20px; background: #fff;
   display: flex; flex-direction: column; gap: 10px;
 }
 .card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .badges { display: flex; gap: 6px; align-items: center; }
-.score-pill { font-size: 16px; font-weight: 700; color: #1b5e4a; }
+.el-pagination { margin-top: 16px; flex-wrap: wrap; }
+.showcase-card { min-width: 0; overflow-wrap: anywhere; }
 .work-title { margin: 0; font-size: 16px; line-height: 1.45; color: #18181b; }
 .meta-line { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: #52525b; }
 .kw-row { font-size: 12px; color: #71717a; }
 .abstract { margin: 0; font-size: 13px; line-height: 1.65; color: #3f3f46; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.reason-box { background: #f8f8f5; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #52525b; line-height: 1.55; }
-.reason-label { font-weight: 600; color: #27272a; }
 .card-foot { margin-top: auto; padding-top: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.digest-box { background: #f4faf7; border: 1px solid #d7e5de; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #27272a; }
-.digest-one { font-weight: 600; color: #1b5e4a; margin-bottom: 4px; }
-.digest-box ul { margin: 0; padding-left: 16px; line-height: 1.55; color: #3f3f46; }
 .muted { color: #909399; font-size: 12px; }
 </style>

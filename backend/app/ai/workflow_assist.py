@@ -40,16 +40,14 @@ from app.models.business import (
     TaskBook,
 )
 from app.models.defense import (
-    ArchiveConsent,
-    ArchivePackage,
     DefenseAssignment,
     DefenseExaminer,
     DefenseSession,
-    ExcellenceNomination,
 )
-from app.models.enums import ArchiveStatus, ResultStatus, SessionStatus
+from app.models.enums import ResultStatus, SessionStatus
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.defense.service import is_blind_viewer
+from app.modules.excellence.showcase import AWARD_LEVEL_CN, showcase_rows
 from app.modules.taskbook.version import task_book_version
 from app.shared.cycle import get_active_cycle, latest_final_result
 from app.shared.terminology import (
@@ -839,49 +837,28 @@ class WorkflowAssistService:
         nom_id = payload.get("nomination_id")
         if not nom_id:
             raise BusinessException("缺少展品 nomination_id")
-        nom = self.db.get(ExcellenceNomination, int(nom_id))
-        if nom is None or nom.status != "APPROVED":
-            raise ResourceNotFoundException("优秀论文展品不存在或尚未公开")
-        res = latest_final_result(self.db, nom.cycle_id)
-        if (not res or res.status != ResultStatus.PUBLISHED.value or res.decision != "PASS"
-                or res.score is None or res.score != nom.final_score):
-            raise ConflictException("正式结论已变化，展品待复核")
-        cycle = self.db.get(GraduationCycle, nom.cycle_id)
-        topic = self.db.get(GraduationTopic, cycle.topic_id) if (cycle and cycle.topic_id) else None
-        pkg = self.db.scalar(
-            select(ArchivePackage).where(
-                ArchivePackage.cycle_id == nom.cycle_id,
-                ArchivePackage.status == ArchiveStatus.ARCHIVED.value,
-            )
-        )
-        consent = None
-        if pkg is not None:
-            consent = self.db.scalar(
-                select(ArchiveConsent)
-                .where(ArchiveConsent.package_id == pkg.id, ArchiveConsent.revoked_at.is_(None))
-                .order_by(ArchiveConsent.id.desc())
-                .limit(1)
-            )
-        can_meta = consent is not None and consent.visibility in ("METADATA", "FULL_TEXT")
+        stmt, c = showcase_rows()
+        work = self.db.scalar(stmt.where(c.id == int(nom_id)))
+        if work is None:
+            raise ConflictException("该展品已变化或不再展出，请刷新列表")
+        can_meta = work.consent_visibility in ("METADATA", "FULL_TEXT")
+        # 只将展馆公开可见的学术信息交给模型，不传个人身份、内部评审文字或成绩。
         safe_ctx = {
-            "title": (pkg.title if (pkg and pkg.title) else (topic.title if topic else "优秀毕设作品")),
-            "academic_year": nom.academic_year,
-            "award_level": "校级优秀" if nom.award_level == "UNIVERSITY" else "院级优秀",
-            "final_score": res.score,
-            "nomination_reason": nom.nomination_reason,
-            # 未授权 METADATA/FULL_TEXT 时严禁传摘要与关键词
-            "abstract": pkg.abstract if (pkg and can_meta) else None,
-            "keywords": pkg.keywords if (pkg and can_meta) else None,
+            "title": work.archive_title,
+            "academic_year": work.academic_year,
+            "award_level": AWARD_LEVEL_CN.get(work.award_level, work.award_level),
+            "abstract": work.abstract,
+            "keywords": work.keywords,
         }
         system = (
-            "你是全校优秀毕设展馆导览员。仅依据提供的已公开题录与推荐信息（绝不编造未提供内容），"
+            "你是全校优秀毕设展馆导览员。仅依据获奖题名、已公开摘要与关键词，无摘要时仅说明可以从题名了解的方向，不编造技术细节、效果或成绩，"
             "用简洁易懂的中文提炼 3 个可供低年级学生借鉴的亮点，输出 JSON: "
             "{\"one_liner\": \"一句话看懂亮点\", \"highlights\": [\"亮点1\", \"亮点2\", \"亮点3\"]}。\n"
             f"{term_clause}"
         )
         user_p = json.dumps(safe_ctx, ensure_ascii=False)
         mock = {
-            "one_liner": f"《{safe_ctx['title']}》荣获{safe_ctx['award_level']}（{res.score}分），以扎实工程闭环与清晰创新点脱颖而出。",
+            "one_liner": f"《{safe_ctx['title']}》荣获{safe_ctx['award_level']}。",
             "highlights": [
                 "选题紧扣真实场景痛点，目标与验收指标清晰可量化。",
                 "系统架构规范，文档与专业术语表达严谨，具备良好示范价值。",
