@@ -182,6 +182,7 @@ import { mergeTaskBook, type TaskBookDraft, type ScheduleItem } from '@/utils/ta
 import TerminologyChecker from '@/components/TerminologyChecker.vue'
 
 import { usePagedList } from '@/utils/usePagedList'
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import { formatDateTime } from '@/utils/datetime'
 import { downloadBlob } from '@/utils/download'
 
@@ -346,6 +347,7 @@ async function onExport(row: any) {
   } catch { /* 已提示 */ }
 }
 
+useReviewTarget(() => drawerVisible.value || saving.value, row => openEditor({ cycle_id: row.id }))
 onMounted(load)
 </script>
 

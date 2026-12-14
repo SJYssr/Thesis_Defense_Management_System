@@ -33,6 +33,7 @@ from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.material import router as material_router_module
 from app.modules.opening import router as opening_router_module
 from app.shared.lifecycle import build_full_lifecycle, student_workbench
+from app.shared.teacher_action import teacher_action
 
 
 class WorkflowLifecycleTest(unittest.TestCase):
@@ -103,12 +104,17 @@ class WorkflowLifecycleTest(unittest.TestCase):
         work = student_workbench(self.db, 201)
         self.assertEqual(work["next_action"]["cta_label"], "补充周报")
         self.assertIn("还需提交 1 次", work["next_action"]["description"])
+        action = teacher_action(self.db, 201, 1, build_full_lifecycle(self.db, 201))
+        self.assertIn("还需提交 1 次", action["reminder"])
         self.db.add(GuidanceRecord(id=74, guidance_date=date.today(), week_no=2, status="PENDING_FEEDBACK", **fields))
         self.db.commit()
         work = student_workbench(self.db, 201)
         self.assertEqual(work["cards"]["guidance_pending"], 1)
         self.assertEqual(work["next_action"]["route"], "/student/guidance")
         self.assertIn("等待导师批阅", work["next_action"]["description"])
+        action = teacher_action(self.db, 201, 1, build_full_lifecycle(self.db, 201))
+        self.assertEqual(action["route"], "/teacher/guidance?review=74")
+        self.assertFalse(action["can_remind"])
         self.assertEqual(work["todo_items"], [])
 
     def test_on_time_submission_overrides_stale_process_and_overdue_schedule(self):

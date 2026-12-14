@@ -211,9 +211,16 @@ check("学生无权看全局统计", r.json()["code"] == 40300)
 print("== 10. 通知与提醒 ==")
 r = client.get(f"{BASE}/notifications", headers=auth(s6))
 check("通知列表", r.json()["code"] == 0)
-r = client.post(f"{BASE}/teacher/students/{s1_profile}/reminders", headers=auth(t1),
-                json={"title": "毕业材料提交提醒", "content": "请于本月底前提交毕业论文与相关材料。"})
+draft_url = f"{BASE}/teacher/students/{s1_profile}"
+action = client.get(f"{draft_url}/progress", headers=auth(t1)).json()["data"]["teacher_action"]
+draft = {"title": "进度沟通", "content": "请核对进度，遇到困难请联系我。", "expected_context": action["context"]}
+r = client.post(f"{draft_url}/reminders", headers=auth(t1), json=draft)
 check("教师发送提醒", r.json()["code"] == 0, r.text[:200])
+r = client.post(f"{draft_url}/reminders", headers=auth(t1), json=draft)
+check("旧窗口重复发送被拦截", r.status_code == 409 and r.json()["code"] == 40900)
+changed = client.get(f"{draft_url}/progress", headers=auth(t1)).json()["data"]["teacher_action"]
+check("最新提醒和版本已更新", changed["last_reminder"]["content"] == draft["content"] and
+      changed["context"] != draft["expected_context"])
 r = client.get(f"{BASE}/notifications?unread_only=true", headers=auth(s1))
 check("学生收到提醒通知", r.json()["data"]["total"] >= 1)
 

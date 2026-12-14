@@ -177,31 +177,14 @@
       </el-table>
     </div>
 
-    <!-- 发送提醒弹窗 -->
-    <el-dialog v-model="reminderVisible" title="发送进度提醒" width="520px">
-      <el-form label-width="60px">
-        <el-form-item label="学生">
-          <span>{{ remindTarget?.student_name }}（{{ remindTarget?.student_no }}）</span>
-        </el-form-item>
-        <el-form-item label="标题">
-          <el-input v-model="reminderForm.title" />
-        </el-form-item>
-        <el-form-item label="内容">
-          <el-input v-model="reminderForm.content" type="textarea" :rows="4" maxlength="2000" show-word-limit />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="reminderVisible = false">取消</el-button>
-        <el-button type="primary" :loading="reminding" @click="sendReminder">发送</el-button>
-      </template>
-    </el-dialog>
+    <ProgressReminderDialog ref="reminder" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { usePageCharts } from '@/utils/usePageCharts'
-import { ElMessage } from 'element-plus'
+import ProgressReminderDialog from '@/components/ProgressReminderDialog.vue'
 import { Loading, MagicStick, Promotion } from '@element-plus/icons-vue'
 import { progressApi } from '@/api/business'
 import { useAiTasksStore } from '@/stores/aiTasks'
@@ -353,36 +336,12 @@ function useSuggestion() {
   const studentId = selectedId.value
   if (studentId === undefined || !preset) return
   const target = students.value.find(s => s.student_id === studentId)
-  if (target) remind(target, preset)
+  if (target) return remind(target, preset, analysis.value?.teacher_action?.context)
 }
 
-/* ---------- 发送提醒 ---------- */
-const reminderVisible = ref(false)
-const reminding = ref(false)
-const remindTarget = ref<any>(null)
-const reminderForm = reactive({ title: '', content: '' })
-
-function remind(row: any, preset?: string) {
-  if (reminding.value) return
-  remindTarget.value = row
-  reminderForm.title = '毕业设计进度提醒'
-  reminderForm.content = preset || `您当前处于「${row.current_stage_cn || '选题'}」阶段，请按计划推进毕设任务。`
-  reminderVisible.value = true
-}
-
-async function sendReminder() {
-  const target = remindTarget.value
-  if (!target || !reminderVisible.value || reminding.value) return
-  reminding.value = true
-  try {
-    await progressApi.sendReminder(target.student_id, { ...reminderForm })
-    ElMessage.success('提醒已发送')
-    reminderVisible.value = false
-  } catch {
-    /* 已提示 */
-  } finally {
-    reminding.value = false
-  }
+const reminder = ref<InstanceType<typeof ProgressReminderDialog>>()
+function remind(row: any, preset?: string, expected?: string) {
+  return reminder.value?.open(row, preset, expected)
 }
 
 onMounted(load)

@@ -199,7 +199,7 @@ export const progressApi = {
   mine: () => request.get('/student/progress'),
   teacherStudents: (params: Record<string, unknown>) => request.get('/teacher/students/progress', { params }),
   teacherStudentDetail: (id: number) => request.get(`/teacher/students/${id}/progress`),
-  sendReminder: (id: number, data: { title: string; content: string }) =>
+  sendReminder: (id: number, data: { title: string; content: string; expected_context?: string }) =>
     request.post(`/teacher/students/${id}/reminders`, data),
   adminList: (params: Record<string, unknown>) => request.get('/admin/progress', { params }),
   /** P7-B: 不传 academic_year 时后端按当前学年(academic_year_for)统计, 不再全学年累计 */

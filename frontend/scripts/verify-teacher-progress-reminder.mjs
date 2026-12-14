@@ -40,17 +40,26 @@ const pinia = createPinia()
 const store = createTaskStore(pinia)
 store.syncOwner(1)
 store.setCurrentRoute('/teacher/ai-progress')
-const view = runInNewContext(stripTypeScriptTypes(setup) + `
-  ;({ students, selectedId, analyse, stopAnalyse, analysis, analysisTime, busy, suggestedReminder,
-     useSuggestion, remind, reminderVisible, remindTarget, reminderForm, sendReminder })
-`, {
-  ref, computed, watch, reactive, nextTick, usePageCharts: () => () => {}, onMounted() {},
-  useAiTasksStore: () => store,
+const dialogSource = readFileSync(new URL('../src/components/ProgressReminderDialog.vue', import.meta.url), 'utf8')
+const dialogSetup = dialogSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+let liveAction = { context: 'current', can_remind: true, reminder: '按计划推进' }
+const dialog = runInNewContext(stripTypeScriptTypes(dialogSetup) +
+  ';({ open, visible, target, form, sendReminder, outdated, loading, action })', {
+  ref, computed, watch, reactive, onBeforeUnmount() {}, defineExpose() {}, currentSessionGeneration: () => 1,
   progressApi: {
-    sendReminder: (studentId, payload) => new Promise(resolve => { sends.push({ studentId, payload, resolve }) }),
+    teacherStudentDetail: async id => ({ data: { student_id: id, teacher_action: liveAction } }),
+    sendReminder: (studentId, payload) => new Promise((resolve, reject) => sends.push({ studentId, payload, resolve, reject })),
   },
   ElMessage: { success: () => {} },
 })
+const view = runInNewContext(stripTypeScriptTypes(setup) + `
+  ;({ students, selectedId, analyse, stopAnalyse, analysis, analysisTime, busy, suggestedReminder,
+     useSuggestion, remind, reminder })
+`, {
+  ref, computed, watch, reactive, nextTick, usePageCharts: () => () => {}, onMounted() {},
+  useAiTasksStore: () => store,
+})
+view.reminder.value = { open: dialog.open }
 view.students.value = [studentA, studentB]
 
 function start(studentId) {
@@ -84,8 +93,8 @@ failed.event('done', { status: 'FAILED' })
 failed.close()
 await settle()
 assert.ok(store.progressTasks[101].error)
-view.useSuggestion()
-assert.equal(view.reminderVisible.value, false, '同一学生重试失败不能继续使用旧建议')
+await view.useSuggestion()
+assert.equal(dialog.visible.value, false, '同一学生重试失败不能继续使用旧建议')
 
 const lateA = start(101)
 const freshB = start(102)
@@ -98,23 +107,40 @@ assert.equal(view.busy.value, true, '甲的完成不能影响乙正在加载的�
 finish(freshB, '仅发给学生乙')
 await settle()
 assert.equal(view.busy.value, false)
-view.useSuggestion()
-assert.equal(view.remindTarget.value.student_id, 102)
-assert.equal(view.reminderForm.content, '仅发给学生乙')
+await view.useSuggestion()
+assert.equal(dialog.target.value.student_id, 102)
+assert.equal(dialog.form.content, '仅发给学生乙')
 
 view.selectedId.value = 101
 assert.equal(view.suggestedReminder.value, '后台保存的甲建议')
-const sending = view.sendReminder()
-await view.sendReminder()
+const sending = dialog.sendReminder()
+await dialog.sendReminder()
 view.remind(studentA)
 assert.equal(sends.length, 1)
 assert.equal(sends[0].studentId, 102, '切换选中学生不改变已打开草稿的收件人')
 assert.equal(sends[0].payload.content, '仅发给学生乙')
-assert.equal(view.remindTarget.value.student_id, 102)
+assert.equal(dialog.target.value.student_id, 102)
 sends[0].resolve()
 await sending
-assert.equal(view.reminderVisible.value, false)
+assert.equal(dialog.visible.value, false)
 
+assert.equal(sends[0].payload.expected_context, 'current')
+await dialog.open(studentB, '旧进度下的建议', 'outdated')
+assert.equal(dialog.form.content, '按计划推进', '不沿用过期分析中的话术')
+dialog.form.content = '老师刚刚写的内容'
+const concurrent = dialog.sendReminder()
+liveAction = { context: 'submitted', can_remind: false, reminder: '' }
+sends.at(-1).reject({ response: { data: { code: 40900 } } })
+await concurrent
+assert.equal(dialog.form.content, '老师刚刚写的内容')
+assert.equal(dialog.outdated.value, true)
+assert.equal(dialog.action.value.context, 'submitted')
+await dialog.sendReminder()
+assert.equal(sends.length, 2, '进度变化自动重读后不可自动重发')
+dialog.visible.value = false
+await dialog.open(studentB, '请再提交一次')
+assert.equal(dialog.form.content, '', '已交待审不再填入催交建议')
+dialog.visible.value = false
 const stopped = start(101)
 view.stopAnalyse()
 assert.equal(stopped.signal.aborted, true)

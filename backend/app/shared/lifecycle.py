@@ -328,6 +328,7 @@ def build_full_lifecycle(db: Session, student_id: int, *, with_action: bool = Tr
         steps.append({
             "key": stage_enum.value,
             "step_no": step_no,
+            "record_id": obj.id if obj else None,
             "revising": status == "DRAFT" and bool(review_comment),
             "version": getattr(obj, "current_version", None),
             "label": label,
