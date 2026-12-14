@@ -145,8 +145,17 @@
               </div>
             </div>
 
+            <el-alert v-if="superseded" type="warning" :closable="false" show-icon
+              title="材料已更新，刚才的审批未生效。请核对最新版本。">
+              <template v-if="superseded.text">
+                <p class="old-draft">第 {{ superseded.version }} 版评语草稿 · {{ superseded.text }}</p>
+                <el-button v-if="!comment && canReview" size="small" @click="reuseDraft">沿用旧评语草稿</el-button>
+              </template>
+            </el-alert>
+            <RevisionPanel v-if="current.revision && canReview" :revision="current.revision" :fields="meta.fields"
+              @locate="focusField" />
             <div class="sec-title"><i class="sec-icon cyan" />{{ STAGE_CN[stage] }}内容</div>
-            <div v-for="f in meta.fields" :key="f.key" class="field-block">
+            <div v-for="f in meta.fields" :key="f.key" :id="`review-field-${f.key}`" tabindex="-1" class="field-block">
               <div class="field-label">{{ f.label }}</div>
               <div class="content-block">{{ current.content?.[f.key] || '未填写' }}</div>
             </div>
@@ -169,6 +178,7 @@
                 v-slot="{ result, apply }"
               >
                 <strong v-if="result.terminology?.issue_count">术语大小写提醒 {{ result.terminology.issue_count }} 处</strong>
+                <RevisionFollowups :items="result.followups" :fields="meta.fields" @locate="focusField" />
                 <div>{{ result.summary }}</div>
                 <ul v-if="result.weaknesses?.length">
                   <li v-for="(weakness, index) in result.weaknesses" :key="index">{{ weakness }}</li>
@@ -222,6 +232,8 @@ import { stageApi, type StageDecision } from '@/api/business'
 import ReviewHistory from '@/components/ReviewHistory.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
 import AiSuggestion from '@/components/AiSuggestion.vue'
+import RevisionPanel from '@/components/RevisionPanel.vue'
+import RevisionFollowups from '@/components/RevisionFollowups.vue'
 import { downloadBlob } from '@/utils/download'
 
 const diffVisible = ref(false)
@@ -340,6 +352,15 @@ async function loadSummary() {
 async function refresh() { await Promise.all([reload(), loadSummary()]) }
 
 const comment = ref('')
+const superseded = ref<{ version: number; text: string } | null>(null)
+function reuseDraft() {
+  if (superseded.value && !comment.value) comment.value = superseded.value.text
+}
+function focusField(key: string) {
+  const target = document.getElementById(`review-field-${key}`)
+  target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  target?.focus({ preventScroll: true })
+}
 function appendSuggestion(text: string) {
   comment.value = comment.value ? comment.value + '\n' + text : text
 }
@@ -358,6 +379,7 @@ const { visible: detailVisible, detail: current, failed: detailFailed, open, ret
 })
 
 function openDetail(row: any) {
+  superseded.value = null
   comment.value = ''
   return open(row.id)
 }
@@ -385,19 +407,24 @@ async function review(action: StageDecision) {
   try {
     const id = record.id
     if (isAdmin.value) {
-      if (action === 'approve') await stageApi.adminApprove(stage.value, id, text)
-      else await stageApi.adminReject(stage.value, id, text, action)
+      if (action === 'approve') await stageApi.adminApprove(stage.value, id, text, record.current_version)
+      else await stageApi.adminReject(stage.value, id, text, action, record.current_version)
     } else if (action === 'approve') {
-      await stageApi.approve(stage.value, id, text)
+      await stageApi.approve(stage.value, id, text, record.current_version)
     } else {
-      await stageApi.reject(stage.value, id, text, action)
+      await stageApi.reject(stage.value, id, text, action, record.current_version)
     }
     const doneCn: Record<StageDecision, string> = { approve: '已通过', request_revision: '已退回修改', reject: '已驳回' }
     ElMessage.success(doneCn[action])
     if (current.value === record) detailVisible.value = false
     await refresh()
-  } catch {
-    /* 已提示 */
+  } catch (error: any) {
+    if (error?.response?.data?.code === 40900 && detailVisible.value && current.value === record) {
+      superseded.value = { version: record.current_version, text: comment.value }
+      comment.value = ''
+      // 只重读详情，绝不重放审批请求。旧评语由审核人核对后自行沿用。
+      await Promise.all([open(record.id), refresh()])
+    }
   } finally {
     reviewing.value = false
   }
@@ -420,8 +447,8 @@ async function onBatch(approve: boolean) {
     { type: approve ? 'success' : 'warning' },
   )
   const results = await Promise.allSettled(pending.map(s => (isAdmin.value
-    ? (approve ? stageApi.adminApprove(stage.value, s.id, commentText) : stageApi.adminReject(stage.value, s.id, commentText))
-    : (approve ? stageApi.approve(stage.value, s.id, commentText) : stageApi.reject(stage.value, s.id, commentText)))))
+    ? (approve ? stageApi.adminApprove(stage.value, s.id, commentText, s.current_version) : stageApi.adminReject(stage.value, s.id, commentText, 'reject', s.current_version))
+    : (approve ? stageApi.approve(stage.value, s.id, commentText, s.current_version) : stageApi.reject(stage.value, s.id, commentText, 'reject', s.current_version)))))
   const success = results.filter(r => r.status === 'fulfilled').length
   ElMessage[success === pending.length ? 'success' : 'warning'](
     `成功${approve ? '通过' : '驳回'} ${success}/${pending.length} 份提交`)
@@ -434,6 +461,8 @@ useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
 </script>
 
 <style scoped>
+.old-draft { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 8px; }
+.field-block:focus { outline: 2px solid #287c60; outline-offset: 4px; border-radius: 5px; }
 /* 统计卡 */
 .stat-cards {
   display: grid;

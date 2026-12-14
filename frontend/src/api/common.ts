@@ -61,7 +61,7 @@ export const aiApi = {
   retryReport: (id: number, signal: AbortSignal) =>
     request.post(`/ai/defense/sessions/${id}/report/retry`, undefined, oralRequest(signal)),
   analyseProgress: (studentId: number) => request.post(`/ai/progress/student/${studentId}/analyse`),
-  precheck: (data: { stage: string; content?: Record<string, string> }, signal?: AbortSignal) => {
+  precheck: (data: { stage: string; content?: Record<string, string>; report_id?: number; version?: number }, signal?: AbortSignal) => {
     const options = { signal, _silent: true }
     return request.post('/ai/precheck', data, options)
   },

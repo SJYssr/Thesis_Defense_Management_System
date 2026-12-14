@@ -539,11 +539,14 @@ class WorkflowAssistService:
             raise PermissionDeniedException("仅教师或管理员可使用阶段报告 AI 辅审")
         stage = str(payload.get("stage") or "").lower()
         report_id = payload.get("report_id")
-        model_map = {"opening": OpeningReport, "midterm": MidtermReport, "final": FinalDefense}
-        model_cls = model_map.get(stage)
-        if not model_cls or not report_id:
+        from app.modules.stages.catalog import REPORT_STAGES
+        from app.modules.stages.engine import FIELD_LABELS_CN
+        from app.modules.stages.revisions import FOLLOWUP_PROMPT, revision_for
+
+        cfg = REPORT_STAGES.get(stage)
+        if not cfg or not report_id:
             raise BusinessException("参数无效：需要合法的 stage 与 report_id")
-        rep = self.db.get(model_cls, int(report_id))
+        rep = self.db.get(cfg.model, int(report_id))
         if rep is None:
             raise ResourceNotFoundException("阶段材料不存在")
         if user.role == "TEACHER" and rep.teacher_id != user.profile_id:
@@ -552,14 +555,9 @@ class WorkflowAssistService:
         if rep.status != "SUBMITTED" or payload.get("version", rep.current_version) != rep.current_version:
             raise BusinessException("材料已变更，请刷新后再审核")
 
-        field_map: dict[str, str] = {}
-        for col in rep.__table__.columns.keys():
-            if col in ("id", "student_id", "cycle_id", "topic_id", "teacher_id", "status", "review_comment",
-                       "current_version", "submitted_at", "reviewed_at", "created_at", "updated_at", "score"):
-                continue
-            val = getattr(rep, col, None)
-            if isinstance(val, str) and val.strip():
-                field_map[col] = val.strip()[:1200]
+        revision = revision_for(self.db, cfg, rep)
+        field_map = {key: value.strip()[:1200] for key in cfg.fields
+                     if isinstance(value := getattr(rep, key, None), str) and value.strip()}
         lint = lint_terminology(field_map)
 
         system = (
@@ -569,10 +567,12 @@ class WorkflowAssistService:
             "\"suggested_comment\": \"可直接发送给学生的结构化审核评语(100-220字)\"}。\n"
             f"{term_clause}"
         )
-        user_p = json.dumps({
-            "stage": stage, "version": rep.current_version,
-            "content": field_map, "terminology_issues": lint["issues"][:10],
-        }, ensure_ascii=False)
+        facts = {"stage": stage, "version": rep.current_version, "content": field_map,
+                 "terminology_issues": lint["issues"][:10]}
+        if revision:
+            facts["退回复查"] = revision.prompt(FIELD_LABELS_CN)
+            system += "\n" + FOLLOWUP_PROMPT
+        user_p = json.dumps(facts, ensure_ascii=False)
         mock = {
             "summary": f"该生提交了第 v{rep.current_version or 1} 版材料，整体结构较完整，技术路线与研究目标基本清晰。",
             "weaknesses": [
@@ -595,9 +595,15 @@ class WorkflowAssistService:
                 "weaknesses": _points(obj, "weaknesses"),
                 "suggested_comment": _text(obj, "suggested_comment"),
                 "terminology": lint,
+                "followups": revision.followups(obj.get("followups")) if revision else [],
             }
 
-        return system, user_p, {"terminology_issue_count": lint["issue_count"]}, mock, parser
+        meta = {"terminology_issue_count": lint["issue_count"]}
+        if revision:
+            meta["revision"] = revision.public()
+            mock["revision"] = revision.public()
+            mock["followups"] = []
+        return system, user_p, meta, mock, parser
 
     # ---------- 7. 现场答辩盲审安全 AI 追问建议 ----------
     def _defense_context(self, payload: dict, user: CurrentUser):
