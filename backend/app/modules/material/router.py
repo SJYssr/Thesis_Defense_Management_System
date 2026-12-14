@@ -34,6 +34,7 @@ from app.shared import sysconfig
 from app.shared.events import push_notification
 from app.shared.progress import ProgressService
 from app.shared.query import paginate, time_range_conditions
+from app.shared.review_list import review_page
 from app.shared.storage import read_upload, storage
 from app.shared.upload_policy import ensure_daily_quota, max_upload_size_mb, normalize_business
 from app.shared.workflow import GraduationWorkflowService
@@ -509,7 +510,8 @@ def withdraw_material(user: CurrentUser = Depends(require_student), db: Session 
 def teacher_materials(status: str | None = None, keyword: str | None = None,
                       date_from: str | None = None, date_to: str | None = None,
                       page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-                      user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
+                      user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db),
+                      include_summary: bool = False, pending_first: bool = False):
     """教师材料审核列表.
 
     - keyword: 模糊匹配 学生姓名 / 学号 / 题目名(OR, 见 KEYWORD_FIELDS);
@@ -520,12 +522,12 @@ def teacher_materials(status: str | None = None, keyword: str | None = None,
     - 过滤与分页全部在 SQL 内完成, total 是过滤后的总数(先过滤后分页).
     """
     filters = [GraduationMaterial.teacher_id == user.profile_id]
-    if status:
-        filters.append(GraduationMaterial.status.in_(status.split(",")))
-    filters.extend(time_range_conditions(GraduationMaterial.submitted_at, date_from, date_to))
-    rows, total = paginate(db, _list_stmt(), page=page, size=page_size,
-                           keyword=keyword, keyword_fields=KEYWORD_FIELDS, filters=filters)
-    return ResponseUtil.page(_material_items(db, rows), total, page, page_size)
+    return ResponseUtil.success(review_page(
+        db, _list_stmt(), GraduationMaterial, _material_items, filters=filters,
+        page=page, page_size=page_size, status=status, keyword=keyword, keyword_fields=KEYWORD_FIELDS,
+        timestamp=GraduationMaterial.submitted_at, date_from=date_from, date_to=date_to,
+        include_summary=include_summary, pending_first=pending_first,
+    ))
 
 
 @teacher_router.get("/{material_id}")

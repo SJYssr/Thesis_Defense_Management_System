@@ -39,7 +39,7 @@ from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.stages.revisions import revision_for
 from app.shared import state_machine as sm
 from app.shared.progress import ProgressService
-from app.shared.query import paginate
+from app.shared.review_list import review_page
 from app.shared.workflow import GraduationWorkflowService
 
 log = logging.getLogger("app.stages")
@@ -377,28 +377,32 @@ class StageEngine:
 
     # ---------- 教师/管理员 ----------
 
-    def _list_item(self, db: Session, report) -> dict:
-        stu = db.execute(
-            select(StudentProfile, SysUser).join(SysUser, SysUser.id == StudentProfile.user_id)
-            .where(StudentProfile.id == report.student_id)
-        ).first()
-        teacher_name = None
-        if report.teacher_id:
-            trow = db.execute(
-                select(SysUser.real_name).join(TeacherProfile, TeacherProfile.user_id == SysUser.id)
-                .where(TeacherProfile.id == report.teacher_id)
-            ).first()
-            teacher_name = trow[0] if trow else None
+    def _list_items(self, db: Session, reports: list) -> list[dict]:
+        if not reports:
+            return []
+        students = {sid: (name, number) for sid, name, number in db.execute(
+            select(StudentProfile.id, SysUser.real_name, StudentProfile.student_no)
+            .join(SysUser, SysUser.id == StudentProfile.user_id)
+            .where(StudentProfile.id.in_({r.student_id for r in reports}))
+        )}
+        teachers = {tid: name for tid, name in db.execute(
+            select(TeacherProfile.id, SysUser.real_name).join(SysUser, SysUser.id == TeacherProfile.user_id)
+            .where(TeacherProfile.id.in_({r.teacher_id for r in reports if r.teacher_id}))
+        )}
+        return [self._list_item(r, *students.get(r.student_id, (None, None)), teachers.get(r.teacher_id))
+                for r in reports]
+
+    def _list_item(self, report, student_name, student_no, teacher_name) -> dict:
         content = {f: getattr(report, f) for f in self.cfg.fields}
         if hasattr(report, "title"):
             content["title"] = report.title
         return {
             "id": report.id, "student_id": report.student_id,
-            "student_name": stu[1].real_name if stu else None,
-            "student_no": stu[0].student_no if stu else None,
+            "student_name": student_name,
+            "student_no": student_no,
             "teacher_id": report.teacher_id, "teacher_name": teacher_name,
             "cycle_id": getattr(report, "cycle_id", None),
-            "score": getattr(report, "score", None),
+            "score": None,  # 兼容旧字段，审核页不暴露历史终期表中的成绩。
             "status": report.status,
             "status_cn": STATUS_CN.get(report.status, report.status),
             "current_version": report.current_version,
@@ -410,7 +414,7 @@ class StageEngine:
 
     def review_detail(self, db: Session, view: ReviewView) -> dict:
         report = view.report
-        item = self._list_item(db, report)
+        item = self._list_items(db, [report])[0]
         item["can_edit"] = view.can_edit
         item["is_examiner"] = view.is_examiner
         item["review_history"] = self.review_history(db, report.student_id, report_id=report.id)
@@ -428,21 +432,26 @@ class StageEngine:
             .order_by(self.cfg.model.id.desc())
         )
 
+    def review_page(self, db: Session, status: str | None, page: int, page_size: int, keyword: str | None,
+                    *, filters: list, date_from: str | None = None, date_to: str | None = None,
+                    include_summary: bool = False, pending_first: bool = False) -> dict:
+        return review_page(
+            db, self._list_stmt(), self.cfg.model, self._list_items, filters=filters,
+            page=page, page_size=page_size, status=status, keyword=keyword, keyword_fields=self.KEYWORD_FIELDS,
+            timestamp=self.cfg.model.submitted_at, date_from=date_from, date_to=date_to,
+            include_summary=include_summary, pending_first=pending_first,
+        )
+
     def teacher_list(self, db: Session, teacher_profile_id: int, status: str | None,
                      page: int, page_size: int, keyword: str | None = None):
-        filters = [self.cfg.model.teacher_id == teacher_profile_id]
-        if status:
-            filters.append(self.cfg.model.status == status)
-        rows, total = paginate(db, self._list_stmt(), page=page, size=page_size, keyword=keyword,
-                               keyword_fields=self.KEYWORD_FIELDS, filters=filters)
-        return [self._list_item(db, r) for r in rows], total
+        data = self.review_page(db, status, page, page_size, keyword,
+                                filters=[self.cfg.model.teacher_id == teacher_profile_id])
+        return data["items"], data["total"]
 
     def admin_list(self, db: Session, status: str | None, page: int, page_size: int,
                    keyword: str | None = None):
-        filters = [self.cfg.model.status == status] if status else []
-        rows, total = paginate(db, self._list_stmt(), page=page, size=page_size, keyword=keyword,
-                               keyword_fields=self.KEYWORD_FIELDS, filters=filters)
-        return [self._list_item(db, r) for r in rows], total
+        data = self.review_page(db, status, page, page_size, keyword, filters=[])
+        return data["items"], data["total"]
 
     # ---------- 审核读/写 ----------
 
@@ -534,7 +543,7 @@ class StageEngine:
                           content=f"您的{self.cfg.label}已{_DECISION_CN[action]}。意见: {comment or '无'}",
                           business_type=self.cfg.business_type.value, business_id=report.id)
         db.commit()
-        return self._list_item(db, report)
+        return self._list_items(db, [report])[0]
 
     # ---------- 审核历史 ----------
 

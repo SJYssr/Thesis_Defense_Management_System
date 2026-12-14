@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.exceptions import BusinessException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import (
@@ -28,6 +28,7 @@ from app.shared import state_machine as sm
 from app.shared.cycle import get_active_cycle
 from app.shared.events import push_notification
 from app.shared.query import paginate
+from app.shared.review_list import review_page
 
 router = APIRouter(tags=["Guidance"])
 
@@ -55,22 +56,28 @@ class TeacherGuidanceConfirm(BaseModel):
     teacher_feedback: str = Field(min_length=2, max_length=4000)
 
 
-def _record_item(db: Session, rec: GuidanceRecord) -> dict:
-    sp = db.get(StudentProfile, rec.student_id)
-    stu_user = db.get(SysUser, sp.user_id) if sp else None
-    tp = db.get(TeacherProfile, rec.teacher_id)
-    tea_user = db.get(SysUser, tp.user_id) if tp else None
-    cycle = db.get(GraduationCycle, rec.cycle_id)
-    topic_title = db.scalar(select(GraduationTopic.title).where(GraduationTopic.id == cycle.topic_id)) if cycle and cycle.topic_id else None
-    return {
-        "id": rec.id,
+def _record_items(db: Session, records: list[GuidanceRecord]) -> list[dict]:
+    if not records:
+        return []
+    teacher = aliased(SysUser)
+    rows = db.execute(
+        select(GuidanceRecord.id, SysUser.real_name.label("student_name"), StudentProfile.student_no,
+               teacher.real_name.label("teacher_name"), GraduationTopic.title.label("topic_title"))
+        .select_from(GuidanceRecord)
+        .outerjoin(StudentProfile, StudentProfile.id == GuidanceRecord.student_id)
+        .outerjoin(SysUser, SysUser.id == StudentProfile.user_id)
+        .outerjoin(TeacherProfile, TeacherProfile.id == GuidanceRecord.teacher_id)
+        .outerjoin(teacher, teacher.id == TeacherProfile.user_id)
+        .outerjoin(GraduationCycle, GraduationCycle.id == GuidanceRecord.cycle_id)
+        .outerjoin(GraduationTopic, GraduationTopic.id == GraduationCycle.topic_id)
+        .where(GuidanceRecord.id.in_([r.id for r in records]))
+    ).mappings()
+    info = {row["id"]: dict(row) for row in rows}
+    return [{
+        **info[rec.id],
         "cycle_id": rec.cycle_id,
         "student_id": rec.student_id,
-        "student_name": stu_user.real_name if stu_user else None,
-        "student_no": sp.student_no if sp else None,
         "teacher_id": rec.teacher_id,
-        "teacher_name": tea_user.real_name if tea_user else None,
-        "topic_title": topic_title,
         "week_no": rec.week_no,
         "guidance_date": rec.guidance_date.isoformat() if rec.guidance_date else None,
         "mode": rec.mode,
@@ -81,7 +88,11 @@ def _record_item(db: Session, rec: GuidanceRecord) -> dict:
         "status_cn": STATUS_CN.get(rec.status, rec.status),
         "confirmed_at": rec.confirmed_at.isoformat() if rec.confirmed_at else None,
         "created_at": rec.created_at.isoformat() if rec.created_at else None,
-    }
+    } for rec in records]
+
+
+def _record_item(db: Session, rec: GuidanceRecord) -> dict:
+    return _record_items(db, [rec])[0]
 
 
 # ---------- 学生 ----------
@@ -111,7 +122,7 @@ def student_list_guidance(user: CurrentUser = Depends(require_student), db: Sess
         "min_required": min_required,
         "confirmed_count": confirmed,
         "pending_count": pending,
-        "items": [_record_item(db, r) for r in rows],
+        "items": _record_items(db, rows),
     })
 
 
@@ -161,25 +172,27 @@ def teacher_list_guidance(
     user: CurrentUser = Depends(require_teacher_or_admin),
     db: Session = Depends(get_db),
     record_id: int | None = None,
+    include_summary: bool = False,
+    pending_first: bool = False,
 ):
     conds = []
     if user.role == "TEACHER":
         conds.append(GuidanceRecord.teacher_id == user.profile_id)
     if record_id is not None:
         conds.append(GuidanceRecord.id == record_id)
-    if status:
-        conds.append(GuidanceRecord.status == status)
     stmt = (
         select(GuidanceRecord)
         .outerjoin(StudentProfile, StudentProfile.id == GuidanceRecord.student_id)
         .outerjoin(SysUser, SysUser.id == StudentProfile.user_id)
         .order_by(GuidanceRecord.status.desc(), GuidanceRecord.guidance_date.desc(), GuidanceRecord.id.desc())
     )
-    rows, total = paginate(
-        db, stmt, page=page, size=page_size, filters=conds,
-        keyword=keyword, keyword_fields=(SysUser.real_name, StudentProfile.student_no, GuidanceRecord.student_summary),
-    )
-    return ResponseUtil.page([_record_item(db, r) for r in rows], total, page, page_size)
+    return ResponseUtil.success(review_page(
+        db, stmt, GuidanceRecord, _record_items, filters=conds,
+        page=page, page_size=page_size, status=status, keyword=keyword,
+        keyword_fields=(SysUser.real_name, StudentProfile.student_no, GuidanceRecord.student_summary),
+        timestamp=GuidanceRecord.created_at, date_from=None, date_to=None,
+        include_summary=include_summary, pending_first=pending_first, pending="PENDING_FEEDBACK",
+    ))
 
 
 @router.get("/teacher/guidance-records/students")
@@ -351,7 +364,7 @@ def _export_guidance_docx(db: Session, cycle: GraduationCycle) -> StreamingRespo
         "teacher_name": tea_u.real_name if tea_u else "",
         "topic_title": topic.title if topic else "",
     }
-    data = build_guidance_log_docx(ctx, [_record_item(db, r) for r in recs])
+    data = build_guidance_log_docx(ctx, _record_items(db, recs))
     fname = f"过程指导记录表_{ctx['student_no'] or cycle.id}_{ctx['student_name'] or ''}.docx"
     return StreamingResponse(
         io.BytesIO(data),

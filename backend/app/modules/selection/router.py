@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.exceptions import BusinessException, ConflictException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_admin, require_student, require_teacher
@@ -27,7 +27,8 @@ from app.shared import audit
 from app.shared import state_machine as sm
 from app.shared.events import add_review_record, now, push_notification
 from app.shared.progress import ProgressService
-from app.shared.query import paginate, time_range_conditions
+from app.shared.query import paginate
+from app.shared.review_list import review_page
 from app.shared.workflow import GraduationWorkflowService
 
 router = APIRouter(prefix="/student/selections", tags=["Selection-Student"])
@@ -56,30 +57,33 @@ class ReviewRequest(BaseModel):
         default=None, description="审核结论: approve/reject; 选题不支持 request_revision")
 
 
-def _selection_item(db: Session, s: TopicSelection) -> dict:
-    topic = db.get(GraduationTopic, s.topic_id)
-    student_user = db.execute(
-        select(SysUser).join(StudentProfile, StudentProfile.user_id == SysUser.id).where(StudentProfile.id == s.student_id)
-    ).scalar_one_or_none()
-    teacher_name = None
-    if s.teacher_id:
-        teacher_name = db.execute(
-            select(SysUser.real_name).join(TeacherProfile, TeacherProfile.user_id == SysUser.id)
-            .where(TeacherProfile.id == s.teacher_id)
-        ).scalar()
-    reviewer = db.get(SysUser, s.reviewer_id) if s.reviewer_id else None
-    return {
-        "id": s.id, "cycle_id": s.cycle_id,
-        "topic_id": s.topic_id, "topic_title": topic.title if topic else None,
-        "teacher_id": s.teacher_id, "teacher_name": teacher_name, "status": s.status,
-        "student_reason": s.student_reason,
+def _selection_items(db: Session, selections: list[TopicSelection]) -> list[dict]:
+    if not selections:
+        return []
+    teacher = aliased(SysUser)
+    reviewer = aliased(SysUser)
+    details = db.execute(
+        _list_stmt().with_only_columns(
+            TopicSelection.id, GraduationTopic.title.label("topic_title"),
+            SysUser.real_name.label("student_name"), StudentProfile.student_no,
+            teacher.real_name.label("teacher_name"), reviewer.real_name.label("reviewer_name"),
+        )
+        .outerjoin(TeacherProfile, TeacherProfile.id == TopicSelection.teacher_id)
+        .outerjoin(teacher, teacher.id == TeacherProfile.user_id)
+        .outerjoin(reviewer, reviewer.id == TopicSelection.reviewer_id)
+        .where(TopicSelection.id.in_([s.id for s in selections]))
+    ).mappings()
+    info = {row["id"]: dict(row) for row in details}
+    return [{
+        **info[s.id], "cycle_id": s.cycle_id, "topic_id": s.topic_id,
+        "teacher_id": s.teacher_id, "status": s.status, "student_reason": s.student_reason,
         "review_comment": s.review_comment, "review_time": s.review_time.isoformat() if s.review_time else None,
-        "reviewer_name": reviewer.real_name if reviewer else None,
-        "student_id": s.student_id,
-        "student_name": student_user.real_name if student_user else None,
-        "student_no": student_user.username if student_user else None,
-        "created_at": s.created_at.isoformat() if s.created_at else None,
-    }
+        "student_id": s.student_id, "created_at": s.created_at.isoformat() if s.created_at else None,
+    } for s in selections]
+
+
+def _selection_item(db: Session, s: TopicSelection) -> dict:
+    return _selection_items(db, [s])[0]
 
 
 # ---------- 列表过滤(§9/D10: 全量下推 SQL, 先过滤后分页) ----------
@@ -192,9 +196,8 @@ def my_selections(user: CurrentUser = Depends(require_student), db: Session = De
         select(TopicSelection).where(TopicSelection.student_id == user.profile_id).order_by(TopicSelection.id.desc())
     ).scalars().all()
     return ResponseUtil.success([
-        {**_selection_item(db, s),
-         "is_current": bool(cycle and s.cycle_id == cycle.id and s.active_flag == 1)}
-        for s in rows
+        {**item, "is_current": bool(cycle and s.cycle_id == cycle.id and s.active_flag == 1)}
+        for s, item in zip(rows, _selection_items(db, rows), strict=True)
     ])
 
 
@@ -223,7 +226,7 @@ def teacher_selections(status: str | None = None, keyword: str | None = None,
                        date_from: str | None = None, date_to: str | None = None,
                        page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                        user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db),
-                       record_id: int | None = None):
+                       record_id: int | None = None, include_summary: bool = False, pending_first: bool = False):
     """教师选题审核列表.
 
     - keyword: 模糊匹配 学生姓名 / 学号 / 题目名(OR, 见 KEYWORD_FIELDS);
@@ -235,12 +238,12 @@ def teacher_selections(status: str | None = None, keyword: str | None = None,
     filters = [TopicSelection.teacher_id == user.profile_id]
     if record_id is not None:
         filters.append(TopicSelection.id == record_id)
-    if status:
-        filters.append(TopicSelection.status == status)
-    filters.extend(time_range_conditions(TopicSelection.created_at, date_from, date_to))
-    rows, total = paginate(db, _list_stmt(), page=page, size=page_size,
-                           keyword=keyword, keyword_fields=KEYWORD_FIELDS, filters=filters)
-    return ResponseUtil.page([_selection_item(db, s) for s in rows], total, page, page_size)
+    return ResponseUtil.success(review_page(
+        db, _list_stmt(), TopicSelection, _selection_items, filters=filters,
+        page=page, page_size=page_size, status=status, keyword=keyword, keyword_fields=KEYWORD_FIELDS,
+        timestamp=TopicSelection.created_at, date_from=date_from, date_to=date_to,
+        include_summary=include_summary, pending_first=pending_first, pending="PENDING",
+    ))
 
 
 def _review_selection(db: Session, selection_id: int, user: CurrentUser,
@@ -318,7 +321,7 @@ def admin_selections(status: str | None = None, keyword: str | None = None,
                      date_from: str | None = None, date_to: str | None = None,
                      page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                      _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db),
-                     record_id: int | None = None):
+                     record_id: int | None = None, include_summary: bool = False, pending_first: bool = False):
     """管理员全局选题列表(与 teacher_selections 同口径, 无归属约束).
 
     - keyword: 模糊匹配 学生姓名 / 学号 / 题目名(OR, 见 KEYWORD_FIELDS);
@@ -328,12 +331,12 @@ def admin_selections(status: str | None = None, keyword: str | None = None,
     filters = []
     if record_id is not None:
         filters.append(TopicSelection.id == record_id)
-    if status:
-        filters.append(TopicSelection.status == status)
-    filters.extend(time_range_conditions(TopicSelection.created_at, date_from, date_to))
-    rows, total = paginate(db, _list_stmt(), page=page, size=page_size,
-                           keyword=keyword, keyword_fields=KEYWORD_FIELDS, filters=filters)
-    return ResponseUtil.page([_selection_item(db, s) for s in rows], total, page, page_size)
+    return ResponseUtil.success(review_page(
+        db, _list_stmt(), TopicSelection, _selection_items, filters=filters,
+        page=page, page_size=page_size, status=status, keyword=keyword, keyword_fields=KEYWORD_FIELDS,
+        timestamp=TopicSelection.created_at, date_from=date_from, date_to=date_to,
+        include_summary=include_summary, pending_first=pending_first, pending="PENDING",
+    ))
 
 
 @admin_router.post("/{selection_id}/approve")

@@ -6,9 +6,9 @@
         <p>批阅指导学生提交的周报进展，或主动登记线上/线下过程指导记录</p>
       </div>
       <div class="head-actions">
-        <el-input v-model="query.keyword" placeholder="搜索学生姓名 / 学号 / 内容" clearable style="width: 230px" @keyup.enter="onSearch" />
+        <el-input v-model="query.keyword" @input="keywordChanged" placeholder="搜索学生姓名 / 学号 / 内容" clearable style="width: 230px" @keyup.enter="onSearch" />
         <el-select v-model="query.status" placeholder="全部状态" clearable style="width: 130px" @change="onSearch">
-          <el-option label="待导师批阅" value="PENDING_FEEDBACK" />
+          <el-option :label="`待导师批阅（${counts.pending ?? '—'}）`" value="PENDING_FEEDBACK" />
           <el-option label="导师已确认" value="CONFIRMED" />
         </el-select>
         <el-button type="primary" @click="onSearch">查询</el-button>
@@ -19,6 +19,7 @@
       </div>
     </header>
 
+    <p v-if="deferred" role="status">有新消息，完成当前操作或取消勾选后会自动更新周报。</p>
     <div class="table-card">
       <el-table v-loading="loading" :data="rows" empty-text="暂无过程指导记录" @selection-change="(val: any[]) => selectedRows = val">
         <el-table-column type="selection" width="42" :selectable="(row: any) => row.status === 'PENDING_FEEDBACK'" />
@@ -144,7 +145,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { guidanceApi } from '@/api/business'
 import AiDraftSuggestion from '@/components/AiDraftSuggestion.vue'
-import { usePagedList } from '@/utils/usePagedList'
+import { useReviewList } from '@/utils/reviewList'
 
 import { downloadBlob } from '@/utils/download'
 
@@ -152,10 +153,11 @@ const selectedRows = ref<any[]>([])
 const selectedPendingIds = computed(() => selectedRows.value.filter((r) => r.status === 'PENDING_FEEDBACK').map((r) => r.id))
 
 async function batchConfirm() {
-  if (!selectedPendingIds.value.length) return
+  const ids = [...selectedPendingIds.value]
+  if (!ids.length) return
   try {
     const { value } = await ElMessageBox.prompt(
-      `将为选中的 ${selectedPendingIds.value.length} 条待批阅周报填写统一指导意见并确认：`,
+      `将为选中的 ${ids.length} 条待批阅周报填写统一指导意见并确认：`,
       '批量批阅确认',
       {
         inputType: 'textarea',
@@ -163,7 +165,7 @@ async function batchConfirm() {
         inputValidator: (v: string) => (v && v.trim().length >= 2) || '请至少输入 2 个字指导意见',
       },
     )
-    const res: any = await guidanceApi.teacherBatchConfirm(selectedPendingIds.value, value.trim())
+    const res: any = await guidanceApi.teacherBatchConfirm(ids, value.trim())
     ElMessage.success(res?.message || '批量确认完成')
     selectedRows.value = []
     await reload()
@@ -177,15 +179,9 @@ async function exportStudentDocx(row: any) {
   } catch { /* 已提示 */ }
 }
 
-const query = reactive({ keyword: '', status: '' })
-const { page, pageSize, rows, total, loading, load, reload, search: onSearch } = usePagedList<any>(
-  guidanceApi.teacherList,
-  () => ({
-    keyword: query.keyword.trim() || undefined,
-    status: query.status || undefined,
-  }),
-  15,
-)
+const { query, page, pageSize, rows, total, loading, counts, load, refresh: reload, keywordChanged,
+  search: onSearch, deferred } = useReviewList(guidanceApi.teacherList,
+  () => confirmVisible.value || createVisible.value || saving.value || selectedRows.value.length > 0, 15)
 
 const saving = ref(false)
 const confirmVisible = ref(false)

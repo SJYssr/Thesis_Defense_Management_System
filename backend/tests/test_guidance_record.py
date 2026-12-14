@@ -105,6 +105,11 @@ class GuidanceRecordTest(unittest.TestCase):
         ))
         self.assertEqual(r1["data"]["status"], "PENDING_FEEDBACK")
         rec1_id = r1["data"]["id"]
+        queue = _body(teacher_list_guidance(
+            user=self.teacher, db=self.db, page=1, page_size=1, keyword="文献", pending_first=True, include_summary=True,
+        ))["data"]
+        self.assertEqual(queue["summary"], {"all": 1, "by_status": {"PENDING_FEEDBACK": 1}})
+        self.assertEqual(queue["items"][0]["id"], rec1_id)
 
         # 他人教师不能批阅
         with self.assertRaises(PermissionDeniedException):

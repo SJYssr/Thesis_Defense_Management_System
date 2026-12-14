@@ -3,7 +3,10 @@ import type { PageResult } from '@/types/api'
 
 type PageLoader<T> = (params: Record<string, unknown>, signal: AbortSignal) => Promise<{ data: PageResult<T> }>
 
-export function usePagedList<T>(fetchPage: PageLoader<T>, filters: () => Record<string, unknown>, initialSize: number) {
+export function usePagedList<T>(
+  fetchPage: PageLoader<T>, filters: () => Record<string, unknown>, initialSize: number,
+  acceptPage?: (data: PageResult<T>) => void,
+) {
   const page = ref(1)
   const pageSize = ref(initialSize)
   const rows = shallowRef<T[]>([])
@@ -23,6 +26,7 @@ export function usePagedList<T>(fetchPage: PageLoader<T>, filters: () => Record<
     loading.value = true
     const done = fetchPage(params, controller.signal).then(({ data }) => {
       if (controller.signal.aborted) return
+      acceptPage?.(data)
       rows.value = data.items
       total.value = data.total
       rowOffset.value = (params.page - 1) * params.page_size
