@@ -1008,11 +1008,25 @@ workflow_call("POST", f"/defense-sessions/{session}/start", admin)
 workflow_call("POST", f"/defense-assignments/{seat}/seat", admin, json={"seat_status": "ATTENDED"})
 review = workflow_call("GET", f"/defense-assignments/{seat}/review", t1)
 scores = {weight["name"]: 88 for weight in review["rubric"]["weights"]}
+preview_url = f"/defense-assignments/{seat}/result-preview"
+publish_url = f"/defense-assignments/{seat}/publish-result"
 for token in (t1, t2):
+    form = workflow_call("GET", f"/defense-assignments/{seat}/review", token)
     workflow_call("POST", f"/defense-assignments/{seat}/scores/submit", token,
-                  json={"scores": scores, "comment": "完整毕业链路评审"})
-result = workflow_call("POST", "/defense-results/generate", admin, json={"assignment_id": seat})["id"]
-workflow_call("POST", f"/defense-results/{result}/publish", admin)
+                  json={"scores": scores, "comment": "完整毕业链路评审", "expected_draft": form["draft_key"]})
+    if token == t1:
+        early = workflow_call("GET", preview_url, admin)
+        check("第一份评分不足以发布且不自动生成结论", not early["publishable"] and not early["exists"])
+check("教师和学生不能访问学院汇总预览", all(
+    client.get(BASE + preview_url, headers=auth(token)).status_code == 403 for token in (s7, t1)))
+score_note = workflow_call("GET", "/notifications", admin)["items"]
+check("评分齐备只交接一次且直达管理员核对席位", sum(
+    item.get("path") == f"/admin/score-review?review={seat}" for item in score_note) == 1)
+preview = workflow_call("GET", preview_url, admin)
+check("完整预览不生成正式结论", preview["score"] == 88 and preview["publishable"] and not preview["exists"])
+stale_publish = client.post(BASE + publish_url, headers=auth(admin), json={"expected_context": early["context_key"]})
+check("拒绝按旧版预览发布", stale_publish.status_code == 409)
+result = workflow_call("POST", publish_url, admin, json={"expected_context": preview["context_key"]})["id"]
 eligibility = workflow_call("GET", "/student/archive/eligibility", s7)
 check("归档可直接复用已提交论文", eligibility["eligible"] and any(f["file_id"] == file_id for f in eligibility["files"]))
 prefill = eligibility["suggested"]
@@ -1062,9 +1076,19 @@ workflow_call("POST", f"/defense-results/{result}/calculate", admin)
 workflow_call("POST", f"/defense-results/{result}/publish", admin)
 progress = workflow_call("GET", "/student/progress", s7)
 check("撤回后可复算重新发布并恢复毕业状态", progress["progress_percent"] == 100 and bool(progress["completed_at"]))
-score_detail = workflow_call("GET", f"/defense-results/{result}/preview", admin)["detail"]
-for score in score_detail:
-    workflow_call("POST", f"/examiner-scores/{score['score_id']}/reopen", admin, json={"reason": "逐评委复核完整链路"})
+published = workflow_call("GET", f"/defense-results/{result}/preview", admin)
+score_detail = published["detail"]
+target_score = next(score for score in score_detail if score["examiner_id"] == 1)
+workflow_call("POST", f"/examiner-scores/{target_score['score_id']}/reopen", admin,
+              json={"reason": "请核对报告证据", "expected_context": published["context_key"]})
+review_again = workflow_call("GET", preview_url, admin)
+check("单独复核不影响另一位评委", len(review_again["detail"]) == 1 and
+      review_again["detail"][0]["examiner_id"] == 2 and "RECHECK_PENDING" in review_again["blockers"])
+teacher_alerts = workflow_call("GET", "/notifications", t1)["items"]
+check("指定复核评委收到席位直达通知", any(
+    n.get("path") == f"/teacher/review-workbench?review={seat}" for n in teacher_alerts))
+other_score = next(score for score in score_detail if score["examiner_id"] == 2)
+workflow_call("POST", f"/examiner-scores/{other_score['score_id']}/reopen", admin, json={"reason": "逐评委复核完整链路"})
 progress = workflow_call("GET", "/student/progress", s7)
 check("重开全部评委评分后毕业状态立即回退", progress["progress_percent"] <= 90 and not progress.get("completed_at"))
 for token in (t1, t2):

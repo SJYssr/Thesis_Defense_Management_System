@@ -78,20 +78,25 @@ export const deferralApi = {
 export const reviewApi = {
   myQueue: () => request.get('/defense-assignments/mine'),
   getReview: (assignmentId: number, signal?: AbortSignal) => request.get(`/defense-assignments/${assignmentId}/review`, { signal }),
-  saveDraft: (assignmentId: number, data: { scores: Record<string, number>; comment?: string }) =>
+  saveDraft: (assignmentId: number, data: { scores: Record<string, number>; comment?: string; expected_draft?: string }) =>
     request.put(`/defense-assignments/${assignmentId}/review`, data),
-  submitScore: (assignmentId: number, data: { scores: Record<string, number>; comment?: string }) =>
+  submitScore: (assignmentId: number, data: { scores: Record<string, number>; comment?: string; expected_draft?: string }) =>
     request.post(`/defense-assignments/${assignmentId}/scores/submit`, data),
   saveMinutes: (assignmentId: number, qa_minutes: string) =>
     request.put(`/defense-assignments/${assignmentId}/minutes`, { qa_minutes }),
   results: (sessionId?: number) => request.get('/defense-results', { params: sessionId ? { session_id: sessionId } : {} }),
+  resultPreview: (assignmentId: number) => request.get(`/defense-assignments/${assignmentId}/result-preview`),
+  publishPreview: (assignmentId: number, expected_context: string) =>
+    request.post(`/defense-assignments/${assignmentId}/publish-result`, { expected_context }),
   generateResult: (assignmentId: number) => request.post('/defense-results/generate', { assignment_id: assignmentId }),
   // PENDING -> READY; 重复复算返回 40003, 因此按钮只在 result.status === 'PENDING' 时出现
   calculate: (resultId: number) => request.post(`/defense-results/${resultId}/calculate`),
   preview: (resultId: number) => request.get(`/defense-results/${resultId}/preview`),
   publish: (resultId: number) => request.post(`/defense-results/${resultId}/publish`),
-  withdraw: (resultId: number, reason: string) => request.post(`/defense-results/${resultId}/withdraw`, { reason }),
-  reopen: (scoreId: number, reason: string) => request.post(`/examiner-scores/${scoreId}/reopen`, { reason }),
+  withdraw: (resultId: number, reason: string, expected_context: string) =>
+    request.post(`/defense-results/${resultId}/withdraw`, { reason, expected_context }),
+  reopen: (scoreId: number, reason: string, expected_context: string) =>
+    request.post(`/examiner-scores/${scoreId}/reopen`, { reason, expected_context }),
   exportResultsXlsx: (params?: { academic_year?: string; session_id?: number }) =>
     request.get('/defense-results/export-xlsx', { params, responseType: 'blob' }),
   exportResultDocx: (resultId: number) =>
