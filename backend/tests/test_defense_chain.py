@@ -160,7 +160,8 @@ class SessionStateMachineTest(unittest.TestCase):
 
         session = _session(self.db)
         _examiners(self.db)
-        with patch.object(router, "push_notification") as added, patch.object(service, "push_notification") as published:
+        with patch("app.shared.workflow_notifications.push_notification") as added, \
+                patch.object(service, "push_notification") as published:
             router.add_assignments(session.id, router.AssignmentAdd(cycle_ids=[1]), ADMIN, self.db)
             added.assert_not_called()
             router.publish_session(session.id, ADMIN, self.db)
@@ -541,6 +542,38 @@ class ResultStateMachineTest(unittest.TestCase):
 
 
 # ---------------- 6. 并发发布(真实 PostgreSQL) ----------------
+
+@unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离的 PostgreSQL 测试库")
+class ConcurrentEnrollmentTest(unittest.TestCase):
+    def test_different_non_overlapping_sessions_cannot_both_enroll_one_student(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.modules.defense import router
+
+        engine = self.enterContext(postgres_schema())
+        with Session(engine) as db:
+            _setup(db)
+            _session(db, sid=31, start=datetime.now() + timedelta(days=1))
+            _session(db, sid=32, start=datetime.now() + timedelta(days=3))
+            db.commit()
+        barrier = threading.Barrier(2)
+
+        def enroll(sid):
+            with Session(engine) as db:
+                db.connection()
+                barrier.wait(timeout=10)
+                try:
+                    router.add_assignments(sid, router.AssignmentAdd(cycle_ids=[1]), ADMIN, db)
+                    return "added"
+                except ConflictException:
+                    db.rollback()
+                    return "conflict"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(enroll, [31, 32]), ["added", "conflict"])
+        with Session(engine) as db:
+            self.assertEqual(db.scalar(select(func.count(DefenseAssignment.id))), 1)
+
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离的 PostgreSQL 测试库")
 class ConcurrentPublishTest(unittest.TestCase):

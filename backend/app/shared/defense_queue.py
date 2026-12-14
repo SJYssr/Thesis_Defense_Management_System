@@ -1,6 +1,7 @@
 """正式答辩待办。只投影席位和交接时间，不读取分数、评语或论文内容。"""
 from sqlalchemy import and_, case, func, select
 
+from app.models.business import GraduationCycle, GraduationMaterial
 from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseResult, DefenseSession, ExaminerScore
 from app.models.enums import ResultStatus, ScoreStatus, SeatStatus, SessionStatus
 from app.shared.cycle import active_cycle_ids
@@ -36,3 +37,18 @@ def score_queue(*, examiner_id: int | None = None):
     return (stmt.having(func.sum(case((submitted, 0), else_=1)) == 0)
             .where(~select(score.id).where(score.assignment_id == seat.id, pending_recheck())
                    .correlate(seat).exists()))
+
+
+def scheduling_queue():
+    """材料已审核且尚无终期席位时移交教务核验。已有场次的缺席、延期和重答辩走二辩名单。"""
+    material, cycle = GraduationMaterial, GraduationCycle
+    scheduled = (select(DefenseAssignment.id)
+                 .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+                 .where(DefenseAssignment.cycle_id == cycle.id, DefenseSession.stage == "FINAL",
+                        DefenseSession.status != SessionStatus.CANCELLED.value).exists())
+    return (select(cycle.id.label("record_id"), cycle.student_id, cycle.academic_year,
+                   func.coalesce(material.reviewed_at, material.updated_at, material.created_at).label("since"))
+            .join(material, material.cycle_id == cycle.id)
+            .where(cycle.id.in_(active_cycle_ids()), cycle.topic_id.is_not(None), ~scheduled,
+                   material.student_id == cycle.student_id, material.topic_id == cycle.topic_id,
+                   material.status == "APPROVED"))

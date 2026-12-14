@@ -5,6 +5,7 @@
 import io
 import json
 from datetime import datetime
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
@@ -22,10 +23,8 @@ from app.models.business import (
     GraduationCycle,
     GraduationMaterial,
     GraduationTopic,
-    GuidanceRecord,
     MidtermReport,
     OpeningReport,
-    TaskBook,
 )
 from app.models.defense import (
     DefenseAssignment,
@@ -41,6 +40,7 @@ from app.models.defense import (
 from app.models.enums import ResultStatus, ScoreStatus, SeatStatus, SessionStatus
 from app.models.system import OperationLog
 from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.modules.defense.eligibility import eligibility_report, needs_retake
 from app.modules.defense.score_workflow import (
     build_preview,
     check_preview,
@@ -92,7 +92,8 @@ from app.modules.defense.service import (
     withdraw_result as withdraw_result_flow,
 )
 from app.shared import state_machine as sm
-from app.shared.cycle import attendance_phase
+from app.shared.cycle import active_cycle_ids, attendance_phase
+from app.shared.defense_queue import scheduling_queue
 from app.shared.events import push_notification
 from app.shared.query import paginate
 from app.shared.workflow_notifications import notify_workflow
@@ -157,6 +158,7 @@ class SessionCreate(BaseModel):
     online_link: str | None = Field(default=None, max_length=512)
     capacity: int = Field(default=10, ge=1, le=200)
     is_blind: bool = False
+    candidate_cycle_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 class SessionPatch(BaseModel):
@@ -202,7 +204,12 @@ def create_session(body: SessionCreate, user: CurrentUser = Depends(require_admi
                        online_link=body.online_link, capacity=body.capacity,
                        is_blind=bool(body.is_blind),
                        status=SessionStatus.DRAFT.value, created_by=user.id)
-    db.add(s)
+    # 资格待办发起的创建与入席要么同时成功，要么不留下空草稿。
+    with db.begin_nested():
+        db.add(s)
+        db.flush()
+        if body.candidate_cycle_id is not None:
+            _add_assignments(db, s, AssignmentAdd(cycle_ids=[body.candidate_cycle_id], source="handoff"))
     db.commit()
     return ResponseUtil.success(_admin_session_detail(db, s), message="场次草稿已创建")
 
@@ -271,7 +278,7 @@ def retake_candidates(
         .outerjoin(DefenseResult, DefenseResult.assignment_id == DefenseAssignment.id)
         .where(
             GraduationCycle.academic_year == year,
-            GraduationCycle.status == "ACTIVE",
+            GraduationCycle.id.in_(active_cycle_ids()),
             DefenseSession.stage == stage,
             DefenseSession.status != SessionStatus.CANCELLED.value,
         )
@@ -285,19 +292,7 @@ def retake_candidates(
 
     candidates = []
     for cycle_id, (a, s, c, r) in latest_by_cycle.items():
-        # 若该学生最新席位仍处在未结束场次且状态为 SCHEDULED/ATTENDED, 则无需再次排入二辩
-        if s.status in (
-            SessionStatus.DRAFT.value,
-            SessionStatus.READY.value,
-            SessionStatus.PUBLISHED.value,
-            SessionStatus.IN_PROGRESS.value,
-        ) and a.seat_status in (SeatStatus.SCHEDULED.value, SeatStatus.ATTENDED.value):
-            continue
-        needs_retake = (
-            (r is not None and r.status == ResultStatus.PUBLISHED.value and r.decision in ("FAIL", "POSTPONED"))
-            or a.seat_status in (SeatStatus.ABSENT.value, SeatStatus.POSTPONED.value, SeatStatus.RETAKE.value)
-        )
-        if not needs_retake:
+        if not needs_retake(a, s, r):
             continue
         info = assignment_item(db, a, c)
         reason = (
@@ -326,195 +321,45 @@ def eligibility_check(
     stage: str = Query(default="FINAL", pattern="^(OPENING|MIDTERM|FINAL)$"),
     _: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
+    cycle_id: int | None = None,
 ):
-    """答辩资格审查「红绿灯」清单(G4): 批量核验选题/任务书/指导次数/前置阶段报告/查重率五项达标情况."""
-    from app.shared import sysconfig
+    """按当前流程实例核对资格。教务从单人待办进入时只取该生，并带回可用草稿。"""
     from app.shared.cycle import academic_year_for
 
-    year = academic_year or academic_year_for(db)
-    cfg = sysconfig.get_all(db, use_cache=False)
-    require_tb = cfg.get("require_task_book_ack") == "true"
-    min_guidance = int(cfg.get("min_guidance_records") or 0)
-    max_plag = float(cfg.get("max_plagiarism_rate") or 30)
-    enforce_plag = cfg.get("enforce_plagiarism_gate") == "true"
+    cycle = db.get(GraduationCycle, cycle_id) if cycle_id is not None else None
+    year = academic_year or (cycle.academic_year if cycle else academic_year_for(db))
+    report = eligibility_report(db, year, stage, selected=[cycle_id] if cycle_id is not None else None)
+    if cycle and report["items"]:
+        row = report["items"][0]
+        handoff = scheduling_queue().subquery()
+        row["awaiting_schedule"] = stage == "FINAL" and db.scalar(
+            select(handoff.c.record_id).where(handoff.c.record_id == cycle_id)) is not None
+        if row["awaiting_schedule"] and row["all_passed"]:
+            report["drafts"] = _matching_drafts(db, cycle)
+    return ResponseUtil.success(report)
 
-    cycles = db.execute(
-        select(GraduationCycle).where(
-            GraduationCycle.academic_year == year,
-            GraduationCycle.status == "ACTIVE",
-            GraduationCycle.topic_id.is_not(None),
-        ).order_by(GraduationCycle.id.asc())
-    ).scalars().all()
-    if not cycles:
-        return ResponseUtil.success({
-            "academic_year": year,
-            "stage": stage,
-            "thresholds": {
-                "require_task_book_ack": require_tb,
-                "min_guidance_records": min_guidance,
-                "max_plagiarism_rate": max_plag,
-                "enforce_plagiarism_gate": enforce_plag,
-            },
-            "summary": {"total": 0, "passed": 0, "unscheduled_passed": 0, "already_scheduled": 0},
-            "items": [],
-        })
 
-    cycle_ids = [c.id for c in cycles]
-    stu_ids = [c.student_id for c in cycles]
-    tea_ids = {c.teacher_id for c in cycles if c.teacher_id}
-    topic_ids = {c.topic_id for c in cycles if c.topic_id}
+def _matching_drafts(db: Session, cycle: GraduationCycle) -> list[dict]:
+    """建议有空位、符合盲审回避且与学生已有安排不重叠的近期终期草稿。写入时再次校验。"""
+    from sqlalchemy.orm import aliased
 
-    stu_map = {
-        sp.id: (u.real_name, sp.student_no)
-        for sp, u in db.execute(
-            select(StudentProfile, SysUser).join(SysUser, SysUser.id == StudentProfile.user_id)
-            .where(StudentProfile.id.in_(stu_ids))
-        ).all()
-    }
-    tea_map = dict(db.execute(
-        select(TeacherProfile.id, SysUser.real_name)
-        .join(SysUser, SysUser.id == TeacherProfile.user_id)
-        .where(TeacherProfile.id.in_(tea_ids))
-    ).all()) if tea_ids else {}
-    topic_map = dict(db.execute(
-        select(GraduationTopic.id, GraduationTopic.title).where(GraduationTopic.id.in_(topic_ids))
-    ).all()) if topic_ids else {}
-
-    tb_map = {
-        tb.student_id: tb.status
-        for tb in db.scalars(select(TaskBook).where(TaskBook.student_id.in_(stu_ids))).all()
-    }
-    guidance_counts = dict(db.execute(
-        select(GuidanceRecord.student_id, func.count(GuidanceRecord.id))
-        .where(GuidanceRecord.student_id.in_(stu_ids), GuidanceRecord.status == "CONFIRMED")
-        .group_by(GuidanceRecord.student_id)
-    ).all())
-    opening_map = {
-        r.student_id: r.status
-        for r in db.scalars(select(OpeningReport).where(OpeningReport.student_id.in_(stu_ids))).all()
-    }
-    midterm_map = {
-        r.student_id: r.status
-        for r in db.scalars(select(MidtermReport).where(MidtermReport.student_id.in_(stu_ids))).all()
-    }
-    final_map = {
-        r.student_id: r.status
-        for r in db.scalars(select(FinalDefense).where(FinalDefense.student_id.in_(stu_ids))).all()
-    }
-    mat_map = {
-        m.student_id: (m.status, float(m.plagiarism_rate) if m.plagiarism_rate is not None else None)
-        for m in db.scalars(select(GraduationMaterial).where(GraduationMaterial.student_id.in_(stu_ids))).all()
-    }
-    scheduled_cycles = set(db.scalars(
-        select(DefenseAssignment.cycle_id)
-        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
-        .where(
-            DefenseAssignment.cycle_id.in_(cycle_ids),
-            DefenseSession.stage == stage,
-            DefenseSession.status != SessionStatus.CANCELLED.value,
-            DefenseAssignment.seat_status.in_([SeatStatus.SCHEDULED.value, SeatStatus.ATTENDED.value]),
-        )
-    ).all())
-
-    items = []
-    passed_cnt = 0
-    unscheduled_passed_cnt = 0
-    for c in cycles:
-        sname, sno = stu_map.get(c.student_id, ("—", "—"))
-        topic_ok = c.topic_id is not None
-
-        tb_status = tb_map.get(c.student_id)
-        tb_acked = tb_status == "ACKNOWLEDGED"
-        task_book_ok = tb_acked or (not require_tb)
-        tb_detail = "已签收" if tb_acked else ("未签收(未开硬门槛)" if not require_tb else "未签收")
-
-        g_cnt = int(guidance_counts.get(c.student_id, 0))
-        guidance_ok = g_cnt >= min_guidance
-        g_detail = f"{g_cnt}/{min_guidance} 次" if min_guidance > 0 else f"{g_cnt} 次"
-
-        op_st = opening_map.get(c.student_id, "NOT_SUBMITTED")
-        mid_st = midterm_map.get(c.student_id, "NOT_SUBMITTED")
-        fin_st = final_map.get(c.student_id, "NOT_SUBMITTED")
-        if stage == "OPENING":
-            stage_reports_ok = op_st in ("SUBMITTED", "APPROVED")
-            stage_detail = "开题已交" if stage_reports_ok else "开题未提交"
-        elif stage == "MIDTERM":
-            stage_reports_ok = (op_st == "APPROVED") and (mid_st in ("SUBMITTED", "APPROVED"))
-            stage_detail = "开题通过且中期已交" if stage_reports_ok else (
-                "开题未通过" if op_st != "APPROVED" else "中期未提交"
-            )
-        else:
-            stage_reports_ok = (
-                op_st == "APPROVED" and mid_st == "APPROVED" and fin_st in ("SUBMITTED", "APPROVED")
-            )
-            missing_parts = []
-            if op_st != "APPROVED":
-                missing_parts.append("开题未过")
-            if mid_st != "APPROVED":
-                missing_parts.append("中期未过")
-            if fin_st not in ("SUBMITTED", "APPROVED"):
-                missing_parts.append("终期未交")
-            stage_detail = "前置阶段齐全" if stage_reports_ok else "、".join(missing_parts)
-
-        _, plag_rate = mat_map.get(c.student_id, (None, None))
-        if stage != "FINAL":
-            plagiarism_ok = True
-            plag_detail = "非终期免查"
-        elif plag_rate is not None:
-            plagiarism_ok = plag_rate <= max_plag
-            plag_detail = f"{plag_rate:.1f}% (≤{max_plag:g}%)" if plagiarism_ok else f"{plag_rate:.1f}% 超标(>{max_plag:g}%)"
-        else:
-            plagiarism_ok = not enforce_plag
-            plag_detail = "未登记(未开硬门槛)" if not enforce_plag else "未登记查重率"
-
-        all_passed = topic_ok and task_book_ok and guidance_ok and stage_reports_ok and plagiarism_ok
-        already_scheduled = c.id in scheduled_cycles
-        if all_passed:
-            passed_cnt += 1
-            if not already_scheduled:
-                unscheduled_passed_cnt += 1
-
-        items.append({
-            "cycle_id": c.id,
-            "student_id": c.student_id,
-            "student_name": sname,
-            "student_no": sno,
-            "topic_title": topic_map.get(c.topic_id, "—"),
-            "teacher_name": tea_map.get(c.teacher_id, "—"),
-            "already_scheduled": already_scheduled,
-            "all_passed": all_passed,
-            "checks": {
-                "topic_ok": topic_ok,
-                "task_book_ok": task_book_ok,
-                "task_book_detail": tb_detail,
-                "guidance_ok": guidance_ok,
-                "guidance_count": g_cnt,
-                "guidance_detail": g_detail,
-                "stage_reports_ok": stage_reports_ok,
-                "stage_reports_detail": stage_detail,
-                "plagiarism_ok": plagiarism_ok,
-                "plagiarism_rate": plag_rate,
-                "plagiarism_detail": plag_detail,
-            },
-        })
-
-    return ResponseUtil.success({
-        "academic_year": year,
-        "stage": stage,
-        "thresholds": {
-            "require_task_book_ack": require_tb,
-            "min_guidance_records": min_guidance,
-            "max_plagiarism_rate": max_plag,
-            "enforce_plagiarism_gate": enforce_plag,
-        },
-        "summary": {
-            "total": len(items),
-            "passed": passed_cnt,
-            "unscheduled_passed": unscheduled_passed_cnt,
-            "already_scheduled": len(scheduled_cycles),
-        },
-        "items": items,
-    })
+    draft = DefenseSession
+    other = aliased(DefenseSession)
+    occupied = (select(func.count(DefenseAssignment.id)).where(DefenseAssignment.session_id == draft.id)
+                .correlate(draft).scalar_subquery())
+    overlap = (select(DefenseAssignment.id).join(other, other.id == DefenseAssignment.session_id)
+               .where(DefenseAssignment.cycle_id == cycle.id, other.status != SessionStatus.CANCELLED.value,
+                      DefenseAssignment.seat_status != SeatStatus.POSTPONED.value,
+                      other.starts_at < draft.ends_at, other.ends_at > draft.starts_at).correlate(draft).exists())
+    supervisor = (select(DefenseExaminer.id).where(DefenseExaminer.session_id == draft.id,
+                                                   DefenseExaminer.teacher_id == cycle.teacher_id)
+                  .correlate(draft).exists())
+    choices = select(draft.id, draft.title, draft.location, draft.starts_at, draft.capacity, occupied.label("used")).where(
+        draft.academic_year == cycle.academic_year, draft.stage == "FINAL", draft.status == SessionStatus.DRAFT.value,
+        draft.ends_at > datetime.now(), occupied < draft.capacity, ~overlap, or_(draft.is_blind.is_(False), ~supervisor),
+    ).order_by(draft.starts_at, draft.id).limit(8)
+    return [{"id": r.id, "title": r.title or f"场次 #{r.id}", "location": r.location or "线上",
+             "starts_at": r.starts_at.isoformat(), "remaining": r.capacity - r.used} for r in db.execute(choices)]
 
 
 @router.get("/defense-sessions/{session_id}")
@@ -691,6 +536,7 @@ def patch_session(session_id: int, body: SessionPatch, user: CurrentUser = Depen
 
 class AssignmentAdd(BaseModel):
     cycle_ids: list[int] = Field(min_length=1, description="流程实例ID列表")
+    source: Literal["manual", "qualified", "handoff", "retake"] = "manual"
 
 
 class ExaminerAdd(BaseModel):
@@ -709,18 +555,37 @@ def _editable_roster(db: Session, session_id: int) -> DefenseSession:
 def add_assignments(session_id: int, body: AssignmentAdd, user: CurrentUser = Depends(require_admin),
                     db: Session = Depends(get_db)):
     s = _editable_roster(db, session_id)
+    added = _add_assignments(db, s, body)
+    db.commit()
+    return ResponseUtil.success({"added": added}, message=f"已排入 {len(added)} 名学生")
+
+
+def _add_assignments(db: Session, s: DefenseSession, body: AssignmentAdd) -> list[int]:
     assigned = set(db.scalars(select(DefenseAssignment.cycle_id)
                               .where(DefenseAssignment.session_id == s.id).with_for_update()))
     new_ids = [cid for cid in dict.fromkeys(body.cycle_ids) if cid not in assigned]
     if len(assigned) + len(new_ids) > s.capacity:
         raise BusinessException(f"超出场次容量: 已排{len(assigned)}, 容量{s.capacity}")
+    # 场次锁保护本场容量。再按编号顺序锁学生流程，避免两个不同场次同时排入同一人。
+    cycles = {row.id: row for row in db.scalars(select(GraduationCycle).where(
+        GraduationCycle.id.in_(new_ids), GraduationCycle.id.in_(active_cycle_ids()),
+        GraduationCycle.academic_year == s.academic_year).order_by(GraduationCycle.id)
+        .with_for_update().execution_options(populate_existing=True))}
+    if len(new_ids) != len(cycles):
+        raise BusinessException("仅可排入本场次学年的在读学生")
+    if body.source == "handoff":
+        if not new_ids or s.stage != "FINAL" or s.status != SessionStatus.DRAFT.value or s.ends_at <= datetime.now(s.ends_at.tzinfo):
+            raise ConflictException("场次已经变更，请重新核对终期草稿")
+        waiting = scheduling_queue().subquery()
+        if set(db.scalars(select(waiting.c.record_id).where(waiting.c.record_id.in_(new_ids)))) != set(new_ids):
+            raise ConflictException("材料或排期已变化，请重新核对该生资格")
+    if new_ids and body.source in ("qualified", "handoff"):
+        rows = eligibility_report(db, s.academic_year, s.stage, selected=new_ids)["items"]
+        if {r["cycle_id"] for r in rows if r["all_passed"] and not r["already_scheduled"]} != set(new_ids):
+            raise ConflictException("学生资格或排期已变化，请刷新后重新选择")
     added = []
     for cycle_id in new_ids:
-        cycle = db.get(GraduationCycle, cycle_id)
-        if cycle is None:
-            raise ResourceNotFoundException(f"流程实例#{cycle_id}不存在")
-        if cycle.academic_year != s.academic_year or cycle.status != "ACTIVE":
-            raise BusinessException("仅可排入本场次学年的在读学生")
+        cycle = cycles[cycle_id]
         # 快速失败: 学生与其他有效场次时间冲突时直接拒绝(发布前仍会整体复检)
         student_conflicts = [c for c in _student_conflicts(db, s, cycle_id)]
         if student_conflicts:
@@ -735,31 +600,30 @@ def add_assignments(session_id: int, body: AssignmentAdd, user: CurrentUser = De
             if sup_in_panel is not None:
                 raise ConflictException("盲审回避：该学生的直属导师已在本场次评委名单中，请先调整评委或更换场次")
         anon_code = next_anonymous_code(db, s) if s.is_blind else None
-        prior_same_stage = db.scalar(
-            select(DefenseAssignment.id)
+        prior = db.execute(
+            select(DefenseAssignment, DefenseSession, DefenseResult)
             .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
-            .where(
-                DefenseAssignment.cycle_id == cycle_id,
-                DefenseSession.stage == s.stage,
-                DefenseSession.status != SessionStatus.CANCELLED.value,
-            )
-            .limit(1)
-        )
+            .outerjoin(DefenseResult, DefenseResult.assignment_id == DefenseAssignment.id)
+            .where(DefenseAssignment.cycle_id == cycle_id, DefenseSession.stage == s.stage,
+                   DefenseSession.status != SessionStatus.CANCELLED.value)
+            .order_by(DefenseAssignment.id.desc()).limit(1)
+        ).first()
+        if prior and not needs_retake(*prior):
+            raise ConflictException("该生本阶段已有答辩安排或有效结论，不能重复排入")
+        if not prior and body.source == "retake":
+            raise ConflictException("该生不在本阶段二辩候选名单，请刷新")
         a = DefenseAssignment(
             session_id=s.id, cycle_id=cycle_id, seat_status=SeatStatus.SCHEDULED.value,
-            anonymous_code=anon_code, is_retake=prior_same_stage is not None,
+            anonymous_code=anon_code, is_retake=prior is not None,
         )
         db.add(a)
         db.flush()
         added.append(a.id)
         if s.status in (SessionStatus.PUBLISHED.value, SessionStatus.IN_PROGRESS.value):
-            sp_user = db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id))
-            if sp_user:
-                push_notification(db, user_id=sp_user, type="SYSTEM", business_type="DEFENSE_SESSION", business_id=s.id,
-                                  title=f"答辩排期通知: {STAGE_CN.get(s.stage, s.stage)}",
-                                  content=f"您已安排参加 {s.starts_at:%Y-%m-%d %H:%M} 的答辩, 地点: {s.location or '线上'}")
-    db.commit()
-    return ResponseUtil.success({"added": added}, message=f"已排入 {len(added)} 名学生")
+            notify_workflow(db, student_id=cycle.student_id, business_type="DEFENSE_SESSION", business_id=s.id,
+                            title=f"答辩排期通知: {STAGE_CN.get(s.stage, s.stage)}",
+                            content=f"您已安排参加 {s.starts_at:%Y-%m-%d %H:%M} 的答辩, 地点: {s.location or '线上'}")
+    return added
 
 
 def _student_conflicts(db: Session, session: DefenseSession, cycle_id: int) -> list[dict]:
@@ -931,7 +795,6 @@ def _ensure_scoring_owner(db: Session, s: DefenseSession, user: CurrentUser) -> 
 
 def _authorized_materials(db: Session, a: DefenseAssignment, stage: str, *, blind: bool = False) -> dict:
     """评委可见的评审材料: 该场次阶段所需的流程材料(只读, 最小必要; 盲审模式服务端脱敏)."""
-    from app.models.business import FinalDefense, GraduationMaterial, MidtermReport, OpeningReport
     from app.models.system import SysFile
 
     cycle = db.get(GraduationCycle, a.cycle_id)

@@ -17,6 +17,7 @@ export function useReviewTarget(
   busy: () => boolean,
   open: (row: { id: number }) => void,
   readPage?: PageReader,
+  key: 'review' | 'candidate' = 'review',
 ) {
   const route = useRoute()
   const router = useRouter()
@@ -31,10 +32,10 @@ export function useReviewTarget(
   watch(busy, value => { if (value) cancel() }, { flush: 'sync' })
   watch(() => route.fullPath, async fullPath => {
     cancel()
-    if (route.path !== path || !('review' in route.query)) return
-    const id = reviewRecordId(route.query.review)
+    if (route.path !== path || !(key in route.query)) return
+    const id = reviewRecordId(route.query[key])
     const query = { ...route.query }
-    delete query.review
+    delete query[key]
     const consume = () => {
       if (route.fullPath === fullPath) void router.replace({ path, query, hash: route.hash })
     }

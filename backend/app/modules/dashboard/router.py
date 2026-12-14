@@ -431,6 +431,7 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
         text = {
             "topic": f"题目《{(row.title or '')[:22]}》待发布",
             "archive": f"{who}的毕业成果归档待确认",
+            "schedule": f"{who}的毕业材料已通过，待核对答辩资格",
             "score": f"{who}的答辩评分已齐，待核对",
         }.get(row.kind, f"{who}的{label}待处理")
         todos.append({"text": text, "cat": label, "date": row.since.date().isoformat() if row.since else "",

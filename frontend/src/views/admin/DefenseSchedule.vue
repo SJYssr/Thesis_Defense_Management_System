@@ -22,6 +22,8 @@ const years = ref<string[]>([])
 const activeYear = ref('')
 const createVisible = ref(false)
 const creating = ref(false)
+type EligibleStudent = { cycle_id: number; student_name: string; student_no: string; all_passed: boolean; awaiting_schedule: boolean }
+const createCandidate = ref<EligibleStudent>()
 const opening = ref(false)
 let detailRequest = 0
 onScopeDispose(() => { detailRequest++; listSequence++ })
@@ -61,9 +63,11 @@ async function loadStats() {
   stats.value = res.data
 }
 
-function openCreate() {
-  Object.assign(createForm, { academic_year: query.academic_year || activeYear.value,
-    stage: 'MIDTERM', title: '', date: '', startTime: '09:00', endTime: '12:00', location: '', online_link: '', capacity: 10, is_blind: false })
+function openCreate(candidate?: EligibleStudent) {
+  createCandidate.value = candidate
+  eligibilityVisible.value = false
+  Object.assign(createForm, { academic_year: candidate ? eligibilityData.value.academic_year : query.academic_year || activeYear.value,
+    stage: candidate ? 'FINAL' : 'MIDTERM', title: '', date: '', startTime: '09:00', endTime: '12:00', location: '', online_link: '', capacity: 10, is_blind: false })
   createVisible.value = true
 }
 
@@ -77,9 +81,9 @@ async function create() {
       academic_year: createForm.academic_year, stage: createForm.stage, title: createForm.title,
       starts_at: `${date}T${createForm.startTime}:00`, ends_at: `${date}T${createForm.endTime}:00`,
       location: createForm.location, online_link: createForm.online_link, capacity: createForm.capacity,
-      is_blind: createForm.is_blind,
+      is_blind: createForm.is_blind, candidate_cycle_id: createCandidate.value?.cycle_id,
     })
-    ElMessage.success('场次草稿已创建，请安排评委和学生')
+    ElMessage.success(createCandidate.value ? '草稿已创建，学生已排入，请安排评委' : '场次草稿已创建，请安排评委和学生')
     createVisible.value = false
     detailRequest++
     detail.value = data
@@ -87,6 +91,12 @@ async function create() {
     query.academic_year = data.academic_year
     page.value = 1
     await Promise.all([load(), loadStats()])
+  } catch (error: any) {
+    if (createCandidate.value && error?.response?.status === 409) {
+      const id = createCandidate.value.cycle_id
+      createVisible.value = false
+      await openEligibility(id)
+    }
   } finally { creating.value = false }
 }
 
@@ -179,12 +189,17 @@ const selectedTeacher = ref<number | null>(null)
 const examinerRole = ref('EXAMINER')
 let candidateRequest = 0
 
-const onlyEligible = ref(false)
+const onlyEligible = ref(true)
+const eligibilityTarget = ref<number>()
+const draftId = ref<number>()
+let eligibilityRequest = 0
+onScopeDispose(() => { eligibilityRequest++; candidateRequest++ })
 const eligibilityVisible = ref(false)
 const eligibilityLoading = ref(false)
 const eligibilityStage = ref('FINAL')
 const eligibilityOnlyReady = ref(false)
 const eligibilityData = ref<any>(null)
+const candidate = computed<EligibleStudent | undefined>(() => eligibilityTarget.value ? eligibilityData.value?.items[0] : undefined)
 
 const filteredEligibility = computed(() => {
   const items = eligibilityData.value?.items || []
@@ -192,22 +207,46 @@ const filteredEligibility = computed(() => {
   return items.filter((it: any) => it.all_passed && !it.already_scheduled)
 })
 
-async function openEligibility() {
+async function openEligibility(cycleId?: number) {
+  eligibilityTarget.value = cycleId
+  eligibilityOnlyReady.value = false
   eligibilityVisible.value = true
-  eligibilityStage.value = query.stage || 'FINAL'
+  eligibilityStage.value = cycleId ? 'FINAL' : query.stage || 'FINAL'
   await loadEligibility()
 }
 
 async function loadEligibility() {
+  const request = ++eligibilityRequest
+  eligibilityData.value = null
+  draftId.value = undefined
   eligibilityLoading.value = true
   try {
     const res = await defenseApi.eligibilityCheck({
-      academic_year: query.academic_year || activeYear.value || undefined,
-      stage: eligibilityStage.value,
+      academic_year: eligibilityTarget.value ? undefined : query.academic_year || activeYear.value || undefined,
+      stage: eligibilityStage.value, cycle_id: eligibilityTarget.value,
     })
+    if (request !== eligibilityRequest || !eligibilityVisible.value) return
     eligibilityData.value = res.data
+    draftId.value = res.data?.drafts?.[0]?.id
   } catch { /* 已提示 */ }
-  finally { eligibilityLoading.value = false }
+  finally { if (request === eligibilityRequest) eligibilityLoading.value = false }
+}
+
+async function enrollCandidate() {
+  const id = draftId.value
+  const row = candidate.value
+  if (!id || !row?.awaiting_schedule || !row.all_passed || savingMembers.value) return
+  savingMembers.value = true
+  try {
+    await defenseApi.addAssignments(id, [row.cycle_id], 'handoff')
+    ElMessage.success('已排入草稿，核对名单并发布后学生才会收到通知')
+    eligibilityVisible.value = false
+    query.academic_year = eligibilityData.value.academic_year
+    page.value = 1
+    await Promise.all([openDetail({ id }), load(), loadStats()])
+  } catch {
+    if (eligibilityVisible.value) await loadEligibility()
+  } finally { savingMembers.value = false }
 }
 
 const deferralVisible = ref(false)
@@ -311,6 +350,7 @@ async function loadCandidates() {
 
 function openPicker(mode: 'students' | 'retake' | 'examiner') {
   picker.value = mode
+  onlyEligible.value = true
   keyword.value = ''
   candidatePage.value = 1
   candidateTotal.value = 0
@@ -332,7 +372,8 @@ async function saveMembers() {
   savingMembers.value = true
   try {
     if ((mode === 'students' || mode === 'retake') && selectedCycles.value.length) {
-      await defenseApi.addAssignments(sessionId, selectedCycles.value)
+      const source = mode === 'retake' ? 'retake' : onlyEligible.value ? 'qualified' : 'manual'
+      await defenseApi.addAssignments(sessionId, selectedCycles.value, source)
       ElMessage.success(mode === 'retake' ? '二辩候选学生已排入场次' : '学生已排入场次')
     } else if (mode === 'examiner' && selectedTeacher.value) {
       await defenseApi.addExaminer(sessionId, { teacher_id: selectedTeacher.value, examiner_role: examinerRole.value })
@@ -412,13 +453,13 @@ async function refreshDetailAndList(id: number) {
 const scheduleBusy = () => publishing.value || opening.value || creating.value || createVisible.value || detailVisible.value ||
   eligibilityVisible.value || deferralVisible.value || rescheduleVisible.value || savingMembers.value
 useReviewTarget(scheduleBusy, row => { void openDetail(row) })
+useReviewTarget(scheduleBusy, row => { void openEligibility(row.id) }, undefined, 'candidate')
 useWorkflowRefresh(() => Promise.all([load(), loadStats(), loadDeferrals()]), scheduleBusy)
 onMounted(async () => {
   const { data } = await academicYearApi.list()
   years.value = data.years
   activeYear.value = data.active_year
-  query.academic_year = data.active_year
-  createForm.academic_year = data.active_year
+  if (!query.academic_year) query.academic_year = data.active_year
   await Promise.all([load(), loadStats(), loadDeferrals()])
 })
 </script>
@@ -443,11 +484,11 @@ onMounted(async () => {
       <div class="tab-bar">
         <div class="tabs"><div class="tab active">答辩排期</div></div>
         <div class="tab-actions">
-          <el-button @click="openEligibility">资格审查红绿灯</el-button>
+          <el-button @click="openEligibility()">资格审查红绿灯</el-button>
           <el-badge :value="pendingDeferralCount" :hidden="!pendingDeferralCount">
             <el-button @click="openDeferralDrawer">缓答辩审批</el-button>
           </el-badge>
-          <el-button type="primary" @click="openCreate">+ 新建场次</el-button>
+          <el-button type="primary" @click="openCreate()">+ 新建场次</el-button>
         </div>
       </div>
 
@@ -588,7 +629,8 @@ onMounted(async () => {
         <el-button @click="searchCandidates">查询</el-button>
       </div>
       <div v-if="picker === 'students'" style="margin-top: 8px">
-        <el-checkbox v-model="onlyEligible" @change="searchCandidates">仅显示资格审查全绿且未排期的学生</el-checkbox>
+        <el-checkbox v-model="onlyEligible" @change="selectedCycles = []; searchCandidates()">仅显示资格审查全绿且未排期的学生</el-checkbox>
+        <div v-if="!onlyEligible" class="muted">已显示全部在读学生，请人工核对资格。已有有效席位的学生无法重复排入。</div>
       </div>
       <div v-loading="candidateLoading" class="person-list">
         <label v-for="person in candidates" :key="person.id || person.number" class="person-option">
@@ -637,9 +679,11 @@ onMounted(async () => {
     </el-dialog>
     <el-dialog v-model="createVisible" title="新建答辩场次" width="min(520px, 94vw)">
       <el-form label-width="90px">
-        <el-form-item label="学年"><el-input v-model="createForm.academic_year" style="width: 200px" /></el-form-item>
+        <el-alert v-if="createCandidate" :closable="false" type="info" class="enroll-notice"
+                  :title="`将同时排入 ${createCandidate.student_name}（${createCandidate.student_no}），发布后通知学生。`" />
+        <el-form-item label="学年"><el-input v-model="createForm.academic_year" :disabled="!!createCandidate" style="width: 200px" /></el-form-item>
         <el-form-item label="阶段">
-          <el-select v-model="createForm.stage" style="width: 200px">
+          <el-select v-model="createForm.stage" :disabled="!!createCandidate" style="width: 200px">
             <el-option label="开题答辩" value="OPENING" /><el-option label="中期答辩" value="MIDTERM" /><el-option label="终期答辩" value="FINAL" />
           </el-select>
         </el-form-item>
@@ -660,27 +704,45 @@ onMounted(async () => {
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="creating" @click="create">创建草稿</el-button>
+        <el-button type="primary" :loading="creating" @click="create">{{ createCandidate ? '创建草稿并排入' : '创建草稿' }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 答辩资格审查红绿灯抽屉 -->
-    <el-drawer v-model="eligibilityVisible" size="min(960px, 100vw)" :title="`答辩资格审查红绿灯（${query.academic_year || activeYear}）`">
+    <el-drawer v-model="eligibilityVisible" :before-close="(done: () => void) => { if (!savingMembers) done() }" size="min(960px, 100vw)" :title="`答辩资格审查红绿灯（${eligibilityData?.academic_year || query.academic_year || activeYear}）`">
       <div class="elig-toolbar">
-        <el-select v-model="eligibilityStage" style="width: 130px" @change="loadEligibility">
+        <el-select v-model="eligibilityStage" :disabled="!!eligibilityTarget" style="width: 130px" @change="loadEligibility">
           <el-option label="开题答辩" value="OPENING" />
           <el-option label="中期答辩" value="MIDTERM" />
           <el-option label="终期答辩" value="FINAL" />
         </el-select>
-        <el-checkbox v-model="eligibilityOnlyReady">仅看资格全绿且未排期</el-checkbox>
-        <el-button @click="loadEligibility">刷新</el-button>
+        <el-checkbox v-if="!eligibilityTarget" v-model="eligibilityOnlyReady">仅看资格全绿且未排期</el-checkbox>
+        <el-button :disabled="savingMembers" @click="loadEligibility">刷新</el-button>
         <div v-if="eligibilityData?.summary" class="muted" style="margin-left:auto">
           共 {{ eligibilityData.summary.total }} 人 · 达标 <b>{{ eligibilityData.summary.passed }}</b> 人 · 未排期达标 <b>{{ eligibilityData.summary.unscheduled_passed }}</b> 人 · 已排期 {{ eligibilityData.summary.already_scheduled }} 人
         </div>
       </div>
       <div v-loading="eligibilityLoading">
-        <el-empty v-if="!filteredEligibility.length" description="暂无符合条件的学生记录" />
-        <el-table v-else :data="filteredEligibility" size="small">
+        <section v-if="candidate" class="enroll-notice">
+          <el-alert v-if="!candidate.awaiting_schedule" type="info" :closable="false" title="排期或材料状态已变化，这条待办无需再次处理。" />
+          <el-alert v-else-if="!candidate.all_passed" type="warning" :closable="false" title="资格尚未达标，请先核对下方标红项目。" />
+          <template v-else>
+            <div class="muted">{{ candidate.student_name }}（{{ candidate.student_no }}）符合终期答辩条件。排入草稿后，发布时再通知学生。</div>
+            <div class="enroll-actions">
+              <template v-if="eligibilityData.drafts?.length">
+                <el-select v-model="draftId" aria-label="可用终期草稿" :disabled="savingMembers" style="flex: 1; min-width: min(270px, 100%)">
+                  <el-option v-for="draft in eligibilityData.drafts" :key="draft.id" :value="draft.id"
+                    :label="`${draft.starts_at.slice(0, 16).replace('T', ' ')} · ${draft.title} · ${draft.location} · 余 ${draft.remaining} 位`" />
+                </el-select>
+                <el-button type="primary" :loading="savingMembers" @click="enrollCandidate">排入草稿</el-button>
+              </template>
+              <span v-else class="muted">暂无符合条件的终期草稿</span>
+              <el-button :type="eligibilityData.drafts?.length ? 'default' : 'primary'" :disabled="savingMembers" @click="openCreate(candidate)">新建终期场次</el-button>
+            </div>
+          </template>
+        </section>
+        <el-empty v-if="!filteredEligibility.length && !eligibilityLoading" :description="eligibilityTarget ? '该生已不在当前流程，请返回待办查看最新状态' : '暂无符合条件的学生记录'" />
+        <el-table v-else-if="filteredEligibility.length" :data="filteredEligibility" size="small">
           <el-table-column label="学生" width="120">
             <template #default="{ row }">
               <strong>{{ row.student_name }}</strong>
@@ -759,6 +821,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.enroll-notice { margin: 12px 0 16px; }
+.enroll-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.enroll-actions .el-button { margin-left: 0; }
 .stat-cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 14px; margin-bottom: 18px; }
 .stat-card { background: #fff; border-radius: 10px; padding: 14px 18px; box-shadow: 0 1px 4px rgba(30, 60, 114, 0.06); }
 .stat-label { font-size: 12px; color: #909399; }

@@ -19,7 +19,7 @@ from app.models.business import (
 from app.models.defense import ArchivePackage, DefenseDeferralRequest, ExcellenceNomination
 from app.shared import sysconfig
 from app.shared.cycle import academic_year_for, active_cycle_ids
-from app.shared.defense_queue import score_queue
+from app.shared.defense_queue import scheduling_queue, score_queue
 from app.shared.task_book_queue import task_book_queue
 from app.shared.topic_proposals import pending_proposals
 from app.shared.workflow_links import workflow_path
@@ -158,6 +158,19 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
             "route": workflow_path(user.role, "DEFENSE_ASSIGNMENT", grade.record_id),
             "cta": "进入评分" if teacher else "核对成绩", "level": "high",
         }))
+
+    if not teacher:
+        waiting = scheduling_queue().subquery()
+        first = db.execute(select(waiting.c.record_id, waiting.c.since, func.count().over().label("total"))
+                           .where(waiting.c.academic_year == year)
+                           .order_by(waiting.c.since, waiting.c.record_id).limit(1)).first()
+        if first:
+            counts["排期核对"] = first.total
+            queue.append((first.since.isoformat() if first.since else "", {
+                "title": f"终期排期待核对 · {first.total} 项", "detail": "毕业材料已通过，可核对资格并选择可用草稿。",
+                "route": workflow_path("ADMIN", "DEFENSE_ELIGIBILITY", first.record_id),
+                "cta": "核对答辩资格", "level": "high",
+            }))
 
     high = db.scalar(select(func.count()).select_from(GraduationProcess).where(
         GraduationProcess.cycle_id.in_(assigned), GraduationProcess.risk_level == "HIGH",
