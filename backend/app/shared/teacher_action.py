@@ -93,7 +93,8 @@ def teacher_action(db: Session, student_id: int, sender_id: int, lifecycle: dict
     context = [sender_id, student_id, cycle.id if cycle else None, kind, record_id, key,
                [(gid, state, updated.isoformat() if updated else None) for gid, state, updated in guidance],
                lifecycle["progress_percent"], lifecycle["risk_level"], lifecycle["risk_reason"],
-               step and step["status"], step and step.get("version"), lifecycle["deadline_info"],
+               step and step["status"], step and step.get("version"), step and step.get("submitted_at"),
+               lifecycle["deadline_info"],
                title, detail, reminder, last.id if last else None]
     return {
         "title": title, "detail": detail, "route": route, "cta": cta,

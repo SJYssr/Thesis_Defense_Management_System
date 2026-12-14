@@ -2,6 +2,8 @@
 
 论文(THESIS)提交后自动创建 AI 知识文档记录并触发 RAG 入库(roadmap 三十二章).
 """
+import hashlib
+import json
 import logging
 from datetime import date, time, timedelta
 from datetime import datetime as dt
@@ -62,6 +64,7 @@ class ReviewRequest(BaseModel):
     """
 
     comment: str | None = Field(default=None, max_length=500)
+    expected_submission: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     decision: REVIEW_DECISION | None = Field(
         default=None, description="审核结论: approve/reject/request_revision")
 
@@ -74,6 +77,7 @@ def _get_or_create(db: Session, student_id: int, expected_cycle_id: int | None =
         raise ConflictException("毕业材料已切换，请刷新页面后重试")
     m = db.execute(
         select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
+        .with_for_update().execution_options(populate_existing=True)
     ).scalar_one_or_none() if cycle else None
     if m and (m.student_id != student_id or (cycle.topic_id is not None and m.topic_id != cycle.topic_id)):
         raise BusinessException("材料与当前毕业流程不一致，请联系管理员核对", 40900)
@@ -154,6 +158,23 @@ def _list_stmt():
     )
 
 
+def _submission_key(m: GraduationMaterial, files: list[dict], submit_id: int | None) -> str:
+    """同一材料可撤回重交，即使附件完全相同，新的提交留痕也会使旧审核失效。"""
+    data = [
+        m.id, m.student_id, m.teacher_id, m.cycle_id, m.status, submit_id,
+        m.submitted_at.isoformat() if m.submitted_at else None,
+        m.plagiarism_rate, m.plagiarism_source, m.plagiarism_report_file_id,
+        [(f["id"], f["file_id"], f["material_type"]) for f in files],
+    ]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def _check_submission(db: Session, m: GraduationMaterial, expected: str | None) -> None:
+    """写路径已锁定父记录并完成归属校验，校验之后仍由状态机判断可执行动作。"""
+    if expected is not None and _material_item(db, m)["submission_key"] != expected:
+        raise ConflictException("材料已更新，请核对最新附件和审核状态后重试。")
+
+
 def _material_items(db: Session, materials: list[GraduationMaterial]) -> list[dict]:
     if not materials:
         return []
@@ -185,6 +206,15 @@ def _material_items(db: Session, materials: list[GraduationMaterial]) -> list[di
             "original_name": f.original_name, "size": f.size, "extension": f.extension,
             "url": f"/api/v1/files/{f.id}/download",
         })
+    submitted = {
+        (material_id, student_id): submit_id
+        for material_id, student_id, submit_id in db.execute(
+            select(ReviewRecord.business_id, ReviewRecord.student_id, func.max(ReviewRecord.id))
+            .where(ReviewRecord.business_type == BusinessType.GRADUATION_MATERIAL.value,
+                   ReviewRecord.action.in_(("SUBMIT", "RESUBMIT")), ReviewRecord.business_id.in_(ids))
+            .group_by(ReviewRecord.business_id, ReviewRecord.student_id)
+        )
+    }
     max_plag = sysconfig.get_int(db, "max_plagiarism_rate", 30)
     enforce_plag = sysconfig.get_bool(db, "enforce_plagiarism_gate", False)
     plag_file_ids = [m.plagiarism_report_file_id for m in materials if getattr(m, "plagiarism_report_file_id", None)]
@@ -194,6 +224,7 @@ def _material_items(db: Session, materials: list[GraduationMaterial]) -> list[di
     } if plag_file_ids else {}
     return [{
         **items[m.id], "cycle_id": m.cycle_id, "student_id": m.student_id, "teacher_id": m.teacher_id, "status": m.status,
+        "submission_key": _submission_key(m, items[m.id]["files"], submitted.get((m.id, m.student_id))),
         "status_cn": STATUS_CN.get(m.status, m.status), "review_comment": m.review_comment,
         "plagiarism_rate": m.plagiarism_rate,
         "plagiarism_source": m.plagiarism_source,
@@ -336,7 +367,11 @@ def delete_material_file(mf_id: int, user: CurrentUser = Depends(require_student
     mf = db.get(GraduationMaterialFile, mf_id)
     if mf is None:
         raise ResourceNotFoundException("材料文件不存在")
-    m = db.get(GraduationMaterial, mf.material_id)
+    m = db.get(GraduationMaterial, mf.material_id, with_for_update=True, populate_existing=True)
+    # 等待父记录锁期间，同一文件可能已被其他窗口删除。
+    mf = db.get(GraduationMaterialFile, mf_id, populate_existing=True)
+    if mf is None or (m is not None and mf.material_id != m.id):
+        raise ResourceNotFoundException("材料文件不存在")
     if m is None or m.student_id != user.profile_id:
         raise PermissionDeniedException("无权操作该材料")
     cycle = GraduationWorkflowService.get_active_cycle(db, user.profile_id)
@@ -417,12 +452,14 @@ def upload_plagiarism_report(
 
 @router.post("/submit")
 def submit_material(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
-                    expected_cycle_id: Annotated[int | None, Query(ge=1)] = None):
+                    expected_cycle_id: Annotated[int | None, Query(ge=1)] = None,
+                    expected_submission: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
     from app.shared.task_policy import ensure_task_submission_open
 
     GraduationWorkflowService.require_can_submit_material(db, user.profile_id)
     ensure_task_submission_open(db, user.profile_id, "MATERIAL")
     m = _get_or_create(db, user.profile_id, expected_cycle_id)
+    _check_submission(db, m, expected_submission)
     if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
         raise BusinessException("当前状态不允许提交")
     missing = GraduationWorkflowService.material_requirements(db, m)
@@ -444,16 +481,21 @@ def submit_material(user: CurrentUser = Depends(require_student), db: Session = 
 
 
 @router.post("/withdraw")
-def withdraw_material(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+def withdraw_material(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
+                      expected_submission: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
     """学生撤回待审核的毕业材料为草稿，允许增删文件后重新提交."""
     from app.shared.cycle import get_active_cycle
 
     cycle = get_active_cycle(db, user.profile_id)
     m = db.execute(
         select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
+        .with_for_update().execution_options(populate_existing=True)
     ).scalar_one_or_none() if cycle else None
     if m is None:
         raise BusinessException("尚未提交毕业材料，无需撤回")
+    if m.student_id != user.profile_id:
+        raise PermissionDeniedException("无权操作该材料")
+    _check_submission(db, m, expected_submission)
     sm.transition(db, sm.MATERIAL, m, "withdraw", user)
     ProgressService.recompute(db, user.profile_id, cycle_id=m.cycle_id)
     db.commit()
@@ -479,7 +521,7 @@ def teacher_materials(status: str | None = None, keyword: str | None = None,
     """
     filters = [GraduationMaterial.teacher_id == user.profile_id]
     if status:
-        filters.append(GraduationMaterial.status == status)
+        filters.append(GraduationMaterial.status.in_(status.split(",")))
     filters.extend(time_range_conditions(GraduationMaterial.submitted_at, date_from, date_to))
     rows, total = paginate(db, _list_stmt(), page=page, size=page_size,
                            keyword=keyword, keyword_fields=KEYWORD_FIELDS, filters=filters)
@@ -495,18 +537,19 @@ def teacher_material_detail(material_id: int, user: CurrentUser = Depends(requir
 
 
 def _review_material(db: Session, material_id: int, user: CurrentUser,
-                     decision: str, comment: str | None):
+                     decision: str, comment: str | None, expected_submission: str | None = None):
     """审核核心: 三值显式结论 → state_machine MATERIAL 动作.
 
     approve / reject / request_revision 与转移表一一对应; 不再用"comment 是否为空"推断。
     """
     if decision not in ("approve", "reject", "request_revision"):
         raise BusinessException("审核结论非法")
-    m = db.get(GraduationMaterial, material_id)
+    m = db.get(GraduationMaterial, material_id, with_for_update=True, populate_existing=True)
     if m is None:
         raise ResourceNotFoundException("材料不存在")
     if user.role != "ADMIN" and m.teacher_id != user.profile_id:
         raise ResourceNotFoundException("材料不存在")
+    _check_submission(db, m, expected_submission)
     if m.status != "SUBMITTED":
         raise BusinessException("该材料不在待审核状态")
 
@@ -532,14 +575,14 @@ def _review_material(db: Session, material_id: int, user: CurrentUser,
 def approve_material(material_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_teacher),
                      db: Session = Depends(get_db)):
     decision = "request_revision" if body.decision == "request_revision" else "approve"
-    return ResponseUtil.success(_review_material(db, material_id, user, decision, body.comment))
+    return ResponseUtil.success(_review_material(db, material_id, user, decision, body.comment, body.expected_submission))
 
 
 @teacher_router.post("/{material_id}/reject")
 def reject_material(material_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_teacher),
                     db: Session = Depends(get_db)):
     decision = "request_revision" if body.decision == "request_revision" else "reject"
-    return ResponseUtil.success(_review_material(db, material_id, user, decision, body.comment))
+    return ResponseUtil.success(_review_material(db, material_id, user, decision, body.comment, body.expected_submission))
 
 
 # ---------- 管理员 ----------
@@ -631,11 +674,11 @@ def admin_material_filters(_: CurrentUser = Depends(require_admin), db: Session 
 def admin_approve(material_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_admin),
                   db: Session = Depends(get_db)):
     decision = "request_revision" if body.decision == "request_revision" else "approve"
-    return ResponseUtil.success(_review_material(db, material_id, user, decision, body.comment))
+    return ResponseUtil.success(_review_material(db, material_id, user, decision, body.comment, body.expected_submission))
 
 
 @admin_router.post("/{material_id}/reject")
 def admin_reject(material_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_admin),
                  db: Session = Depends(get_db)):
     decision = "request_revision" if body.decision == "request_revision" else "reject"
-    return ResponseUtil.success(_review_material(db, material_id, user, decision, body.comment))
+    return ResponseUtil.success(_review_material(db, material_id, user, decision, body.comment, body.expected_submission))

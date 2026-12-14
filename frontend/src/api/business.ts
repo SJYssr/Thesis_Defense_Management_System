@@ -181,17 +181,23 @@ export const materialApi = {
       headers: { 'Content-Type': 'multipart/form-data' },
     })
   },
-  submit: (cycleId?: number) => request.post('/student/material/submit', undefined, { params: { expected_cycle_id: cycleId } }),
-  withdraw: () => request.post('/student/material/withdraw'),
+  submit: (cycleId: number, expected: string) => request.post('/student/material/submit', undefined, {
+    params: { expected_cycle_id: cycleId, expected_submission: expected },
+  }),
+  withdraw: (expected: string) => request.post('/student/material/withdraw', undefined, { params: { expected_submission: expected } }),
   teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/materials', { params, signal }),
   teacherDetail: (id: number, signal?: AbortSignal) => request.get(`/teacher/materials/${id}`, { signal }),
-  approve: (id: number, comment?: string) => request.post(`/teacher/materials/${id}/approve`, { comment }),
-  reject: (id: number, comment?: string) => request.post(`/teacher/materials/${id}/reject`, { comment }),
+  approve: (id: number, comment: string | undefined, expected: string) =>
+    request.post(`/teacher/materials/${id}/approve`, { comment, expected_submission: expected }),
+  reject: (id: number, comment: string | undefined, expected: string, decision: 'reject' | 'request_revision' = 'reject') =>
+    request.post(`/teacher/materials/${id}/reject`, { comment, expected_submission: expected, decision }),
   adminList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/admin/materials', { params, signal }),
   adminStats: (academicYear?: string) => request.get('/admin/materials/stats', { params: { academic_year: academicYear } }),
   adminFilters: () => request.get('/admin/materials/filters'),
-  adminApprove: (id: number, comment?: string) => request.post(`/admin/materials/${id}/approve`, { comment }),
-  adminReject: (id: number, comment?: string) => request.post(`/admin/materials/${id}/reject`, { comment }),
+  adminApprove: (id: number, comment: string | undefined, expected: string) =>
+    request.post(`/admin/materials/${id}/approve`, { comment, expected_submission: expected }),
+  adminReject: (id: number, comment: string | undefined, expected: string, decision: 'reject' | 'request_revision' = 'reject') =>
+    request.post(`/admin/materials/${id}/reject`, { comment, expected_submission: expected, decision }),
 }
 
 // ---------- 进度 ----------

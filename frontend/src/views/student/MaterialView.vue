@@ -32,6 +32,10 @@ const policyFailed = ref(false)
 const busy = computed(() => !!uploading.value || deletingId.value !== null || submitting.value || withdrawing.value || savingPlagiarism.value || uploadingPlagReport.value)
 const canEdit = computed(() => !!view.value?.can_edit && !readFailed.value)
 const canWithdraw = computed(() => !!view.value?.can_withdraw && !readFailed.value)
+const unsavedPlagiarism = computed(() => !!view.value && (
+  (plagRate.value ?? null) !== (view.value.plagiarism_rate ?? null)
+  || plagSource.value !== (view.value.plagiarism_source || '中国知网')
+))
 let mounted = true
 
 /**
@@ -194,17 +198,21 @@ async function removeFile(row: any) {
 async function submit() {
   if (!canEdit.value || busy.value) return
   if (view.value?.submission_block || view.value?.missing_requirements?.length) return
+  const { cycle_id, submission_key } = view.value
+  if (!submission_key) { await load(); return }
+  if (unsavedPlagiarism.value) { ElMessage.warning('请先保存修改的查重信息'); return }
   submitting.value = true
   try {
     await ElMessageBox.confirm('提交后将进入教师审核流程, 确定提交?', '提示', { type: 'warning' })
     if (!mounted) return
-    const res = await materialApi.submit(view.value?.cycle_id)
+    if (view.value?.submission_key !== submission_key) return
+    const res = await materialApi.submit(cycle_id, submission_key)
     if (!mounted) return
     view.value = { ...view.value, ...res.data }
     ElMessage.success('已提交，等待教师审核')
     await load()
-  } catch {
-    /* 用户取消或请求层已提示 */
+  } catch (error: any) {
+    if (mounted && error?.response?.data?.code === 40900) await load()
   } finally {
     submitting.value = false
   }
@@ -212,6 +220,8 @@ async function submit() {
 
 async function withdraw() {
   if (!canWithdraw.value || busy.value) return
+  const key = view.value.submission_key
+  if (!key) { await load(); return }
   try {
     await ElMessageBox.confirm('确定撤回已提交的毕业材料为草稿吗？撤回后可继续增删文件并重新提交。', '撤回修改', {
       type: 'warning',
@@ -221,16 +231,16 @@ async function withdraw() {
   } catch {
     return
   }
-  if (!mounted) return
+  if (!mounted || view.value?.submission_key !== key) return
   withdrawing.value = true
   try {
-    const res = await materialApi.withdraw()
+    const res = await materialApi.withdraw(key)
     if (!mounted) return
     view.value = { ...view.value, ...res.data }
     ElMessage.success('已撤回为草稿，可修改文件后重新提交')
     await load()
-  } catch {
-    /* 请求层已提示 */
+  } catch (error: any) {
+    if (mounted && error?.response?.data?.code === 40900) await load()
   } finally {
     withdrawing.value = false
   }
@@ -275,6 +285,10 @@ onBeforeUnmount(() => { mounted = false })
           <el-button size="small" :loading="withdrawing" :disabled="busy" @click="runWrite(withdraw)">撤回修改</el-button>
         </div>
 
+        <el-alert v-if="canEdit && view.review_comment && ['REJECTED', 'RESUBMIT_REQUIRED'].includes(view.status)"
+          title="请按审核意见修改后重新提交" type="warning" :closable="false" show-icon>
+          {{ view.review_comment }}
+        </el-alert>
         <SubmissionWindowNotice
           v-if="canEdit && view.submission_block" :block="view.submission_block"
           :record-id="view.id" :cycle-id="view.cycle_id" :busy="busy" :read="materialApi.mine"
@@ -331,9 +345,10 @@ onBeforeUnmount(() => { mounted = false })
             </FileDownload>
           </div>
         </div>
+        <p v-if="canEdit && unsavedPlagiarism" class="upload-hint" role="status">查重信息有修改，请先保存再提交审核。</p>
         <div class="form-actions">
           <el-button v-if="aiEnabled" @click="$router.push('/student/ai-knowledge')">查看知识准备</el-button>
-          <el-button v-if="canEdit" type="primary" :disabled="busy || !!view.submission_block || !!view.missing_requirements?.length" :loading="submitting" @click="runWrite(submit)">提交审核</el-button>
+          <el-button v-if="canEdit" type="primary" :disabled="busy || unsavedPlagiarism || !!view.submission_block || !!view.missing_requirements?.length" :loading="submitting" @click="runWrite(submit)">提交审核</el-button>
         </div>
       </template>
     </section>

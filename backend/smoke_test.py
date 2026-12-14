@@ -939,8 +939,26 @@ if indexed and source_doc:
     other = client.post(f"{BASE}/ai/defense/questions/generate", headers=auth(s6),
                         json={"document_ids": [source_doc["id"]]})
     check("其他学生不能指定该源码包出题", 400 <= other.status_code < 500)
-workflow_call("POST", "/student/material/submit", s7)
-workflow_call("POST", f"/teacher/materials/{material['id']}/approve", t1, json={"comment": "材料齐全"})
+stale = client.post(f"{BASE}/student/material/submit", headers=auth(s7),
+                    params={"expected_submission": material["submission_key"]})
+check("新增源码后旧窗口不能直接提交未核对的附件", stale.status_code == 409 and stale.json()["code"] == 40900)
+first = workflow_call("POST", "/student/material/submit", s7,
+                      params={"expected_submission": source_material["submission_key"]})
+old_key = {"expected_submission": first["submission_key"]}
+withdrawn = workflow_call("POST", "/student/material/withdraw", s7, params=old_key)
+again = workflow_call("POST", "/student/material/submit", s7, params={"expected_submission": withdrawn["submission_key"]})
+review_path = f"/teacher/materials/{material['id']}"
+instructor = workflow_call("GET", review_path, t1)
+administrator = workflow_call("GET", "/admin/materials", admin, params={"record_id": material["id"]})["items"][0]
+check("毕业材料重交后两端审核看到同一条新提交", first["submission_key"] != again["submission_key"]
+      == instructor["submission_key"] == administrator["submission_key"])
+for token, path in ((t1, f"{review_path}/approve"), (admin, f"/admin/materials/{material['id']}/reject"),
+                    (s7, "/student/material/withdraw")):
+    kwargs = {"params": old_key} if token == s7 else {"json": {**old_key, "comment": "过期审核"}}
+    stale = client.post(f"{BASE}{path}", headers=auth(token), **kwargs)
+    check(f"重交后拒绝旧窗口 {path}", stale.status_code == 409 and stale.json()["code"] == 40900)
+workflow_call("POST", f"{review_path}/approve", t1,
+              json={"comment": "材料齐全", "expected_submission": instructor["submission_key"]})
 progress = workflow_call("GET", "/student/progress", s7)
 check("仅材料通过不能判定毕业", progress["progress_percent"] <= 90 and not progress.get("completed_at"))
 cycle_id = progress["formal_defense"]["cycle_id"]
