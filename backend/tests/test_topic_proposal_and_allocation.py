@@ -1,11 +1,12 @@
 """P0.1 测试: 学生自拟题目申报/审批立项 + 教务未选题一键调剂."""
 import json
 import unittest
+from unittest.mock import patch
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BusinessException, ConflictException
+from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException
 from app.core.permissions import CurrentUser
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
@@ -17,10 +18,13 @@ from app.models.business import (
 )
 from app.models.system import Notification, OperationLog, ReviewRecord
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+from app.modules.announcement.router import my_notifications
 from app.modules.selection.router import (
     AllocateSelectionRequest,
+    ApplyRequest,
     admin_allocate_selection,
     admin_unassigned_students,
+    apply_selection,
 )
 from app.modules.topic.router import (
     ProposalReviewRequest,
@@ -30,7 +34,10 @@ from app.modules.topic.router import (
     propose_topic,
     reject_proposal,
     teacher_proposals,
+    withdraw_proposal,
 )
+from app.shared import state_machine as sm
+from app.shared.review_queue import review_queue
 
 ADMIN = CurrentUser(id=99, username="admin", real_name="教务管理员", role="ADMIN", profile_id=None)
 
@@ -139,6 +146,58 @@ class TopicProposalAndAllocationTest(unittest.TestCase):
         # 学生查看自己的自拟申报记录
         mine = _body(my_proposals(user=self.student1, db=self.db))
         self.assertEqual(len(mine["data"]), 2)
+
+    def _proposal(self):
+        body = StudentProposalRequest(teacher_id=10, title="自拟自动化审批交接", description="评估不同审批路径和撤回时的状态一致性。")
+        return _body(propose_topic(body, user=self.student1, db=self.db))["data"]["id"]
+
+    def test_proposal_notice_scope_and_legacy_collision(self):
+        pid = self._proposal()
+        self.db.add_all([
+            Notification(user_id=1, business_type="TOPIC_SELECTION", business_id=pid, title="学生自拟题目待审批: 旧申报"),
+            Notification(user_id=1, business_type="TOPIC_SELECTION", business_id=pid, title="新选题申请: 常规申请"),
+        ])
+        self.db.commit()
+        rows = _body(my_notifications(page=1, page_size=10, user=self.teacher, db=self.db))["data"]["items"]
+        target = f"/teacher/topics?review={pid}"
+        self.assertEqual(sum(row["path"] == target for row in rows), 2)
+        self.assertIn(f"/teacher/selections?review={pid}", {row["path"] for row in rows})
+        ctx, actions, _ = review_queue(self.db, self.teacher)
+        self.assertEqual(ctx["待办"]["自拟题目审批"], 1)
+        self.assertEqual(actions[0]["route"], target)
+        self.assertNotIn("自拟自动化审批交接", str(ctx))
+        outsider = CurrentUser(id=9, username="other", real_name="其他导师", role="TEACHER", profile_id=19)
+        other = _body(teacher_proposals(page=1, page_size=5, record_id=pid, user=outsider, db=self.db))["data"]
+        self.assertEqual(other["total"], 0)
+
+    def test_withdrawn_proposal_unlocks_ordinary_selection(self):
+        pid = self._proposal()
+        self.db.add(GraduationTopic(id=50, teacher_id=10, title="普通题目", max_students=1, status="PUBLISHED"))
+        self.db.commit()
+        regular = ApplyRequest(topic_id=50, reason="已完成技术预研，希望申请普通题目。")
+        with self.assertRaises(ConflictException):
+            apply_selection(regular, user=self.student1, db=self.db)
+        with self.assertRaises(ConflictException):
+            admin_allocate_selection(AllocateSelectionRequest(student_id=20, topic_id=50), user=ADMIN, db=self.db)
+        with self.assertRaises(ConflictException):
+            withdraw_proposal(pid, user=self.student2, db=self.db)
+        with self.assertRaises(PermissionDeniedException):
+            sm.transition(self.db, sm.TOPIC, self.db.get(GraduationTopic, pid), "withdraw_proposal", self.student2)
+        self.assertEqual(_body(withdraw_proposal(pid, user=self.student1, db=self.db))["data"]["status"], "PROPOSAL_WITHDRAWN")
+        for review in (approve_proposal, reject_proposal):
+            with self.assertRaises(ConflictException):
+                review(pid, ProposalReviewRequest(comment="旧页面"), user=self.teacher, db=self.db)
+        self.assertNotIn("自拟题目审批", review_queue(self.db, self.teacher)[0]["待办"])
+        self.assertEqual(_body(apply_selection(regular, user=self.student1, db=self.db))["code"], 0)
+
+    def test_proposal_approval_hands_off_to_required_task(self):
+        pid = self._proposal()
+        with patch("app.shared.task_book_queue.sysconfig.get_bool", return_value=True):
+            decision = _body(approve_proposal(pid, ProposalReviewRequest(), user=self.teacher, db=self.db))["data"]
+        sel = self.db.get(TopicSelection, decision["selection_id"])
+        self.assertEqual(decision["next_task_cycle"], sel.cycle_id)
+        self.assertEqual(sel.status, "APPROVED")
+        self.assertEqual(self.db.get(GraduationTopic, pid).status, "CLOSED")
 
     def test_admin_unassigned_and_allocate_selection(self):
         pub_topic = GraduationTopic(

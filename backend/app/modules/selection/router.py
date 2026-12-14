@@ -23,13 +23,14 @@ from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationTopic, TopicSelection
 from app.models.enums import BusinessType
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
-from app.shared import audit, sysconfig
+from app.shared import audit
 from app.shared import state_machine as sm
 from app.shared.events import add_review_record, now, push_notification
 from app.shared.progress import ProgressService
 from app.shared.query import paginate
 from app.shared.review_list import review_page
-from app.shared.task_book_queue import task_book_queue
+from app.shared.task_book_queue import needs_task_book
+from app.shared.topic_proposals import pending_proposals
 from app.shared.workflow import GraduationWorkflowService
 from app.shared.workflow_notifications import notify_workflow
 
@@ -134,6 +135,8 @@ def apply_selection(body: ApplyRequest, user: CurrentUser = Depends(require_stud
     if student is None:
         raise ResourceNotFoundException("学生档案不存在")
     GraduationWorkflowService.require_can_apply_selection(db, user.profile_id)
+    if db.scalar(pending_proposals().where(GraduationTopic.proposer_student_id == user.profile_id)):
+        raise ConflictException("已有自拟题目待审批。如需改选普通题目，请先在题目中心撤回自拟申报。")
 
     # 选题时间窗校验(roadmap 八十五章"允许选题时间"): 以当前激活学年配置为准
     ProgressService.ensure_selection_window_open(db)
@@ -191,14 +194,17 @@ def apply_selection(body: ApplyRequest, user: CurrentUser = Depends(require_stud
 
 @router.get("")
 def my_selections(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-    from app.shared.cycle import get_active_cycle
+    from app.shared.cycle import academic_year_for, get_active_cycle
 
     cycle = get_active_cycle(db, user.profile_id)
+    current_year = academic_year_for(db)
     rows = db.execute(
         select(TopicSelection).where(TopicSelection.student_id == user.profile_id).order_by(TopicSelection.id.desc())
     ).scalars().all()
     return ResponseUtil.success([
-        {**item, "is_current": bool(cycle and s.cycle_id == cycle.id and s.active_flag == 1)}
+        {**item, "is_current": bool(cycle and s.cycle_id == cycle.id and s.active_flag == 1),
+         "blocks_application": bool(cycle and cycle.academic_year == current_year and s.cycle_id == cycle.id
+                                    and s.active_flag == 1 and s.status in ("PENDING", "APPROVED"))}
         for s, item in zip(rows, _selection_items(db, rows), strict=True)
     ])
 
@@ -246,13 +252,6 @@ def teacher_selections(status: str | None = None, keyword: str | None = None,
         timestamp=TopicSelection.created_at, date_from=date_from, date_to=date_to,
         include_summary=include_summary, pending_first=pending_first, pending="PENDING",
     ))
-
-
-def _needs_task_book(db: Session, selection: TopicSelection) -> bool:
-    if not sysconfig.get_bool(db, "require_task_book_ack", False):
-        return False
-    return db.execute(task_book_queue(selection.teacher_id).where(
-        GraduationCycle.id == selection.cycle_id)).first() is not None
 
 
 def _review_selection(db: Session, selection_id: int, user: CurrentUser,
@@ -305,7 +304,7 @@ def _review_selection(db: Session, selection_id: int, user: CurrentUser,
                       title=f"选题审核结果: {topic.title if topic else ''}",
                       content=f"{'通过' if approve else '驳回'}。审核意见: {comment or '无'}",
                       business_type=BusinessType.TOPIC_SELECTION.value, business_id=s.id)
-    task_cycle = s.cycle_id if approve and _needs_task_book(db, s) else None
+    task_cycle = s.cycle_id if approve and needs_task_book(db, s) else None
     if task_cycle and user.role == "ADMIN":
         notify_workflow(db, teacher_id=s.teacher_id, title="教务已通过选题，请下发任务书",
                         content="学生完成签收后才能填写开题报告，请核对任务书内容并下发。",
@@ -419,6 +418,8 @@ def admin_unassigned_students(
         keyword=keyword, keyword_fields=(SysUser.real_name, StudentProfile.student_no, SysUser.username),
     )
 
+    proposals = {t.proposer_student_id: t.title for t in db.scalars(pending_proposals().where(
+        GraduationTopic.proposer_student_id.in_([sp.id for sp in rows])))} if rows else {}
     items = []
     for sp in rows:
         u = db.get(SysUser, sp.user_id)
@@ -445,6 +446,7 @@ def admin_unassigned_students(
             "college_name": college_name,
             "major_id": sp.major_id,
             "major_name": major_name,
+            "pending_proposal_title": proposals.get(sp.id),
             "has_pending_selection": pending is not None,
             "pending_topic_title": pending.title if pending else None,
         })
@@ -464,6 +466,8 @@ def admin_allocate_selection(body: AllocateSelectionRequest, user: CurrentUser =
     ).scalar_one_or_none()
     if sp is None:
         raise ResourceNotFoundException("学生档案不存在")
+    if db.scalar(pending_proposals().where(GraduationTopic.proposer_student_id == sp.id)):
+        raise ConflictException("学生有待审的自拟申报，请先由导师处理或学生撤回，再调剂选题。")
     student_user = db.get(SysUser, sp.user_id)
     if student_user is None or student_user.deleted_at is not None or student_user.status != 1:
         raise BusinessException("该学生账号已停用或不存在")
@@ -528,7 +532,7 @@ def admin_allocate_selection(body: AllocateSelectionRequest, user: CurrentUser =
         business_type=BusinessType.TOPIC_SELECTION.value, business_id=sel.id,
     )
     if teacher_user_id:
-        needs_book = _needs_task_book(db, sel)
+        needs_book = needs_task_book(db, sel)
         push_notification(
             db, user_id=teacher_user_id, type="REVIEW_RESULT",
             title=f"教务调剂学生通知: {student_user.real_name}",

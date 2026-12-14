@@ -6,6 +6,7 @@ export const topicApi = {
   list: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/topics', { params, signal }),
   detail: (id: number) => request.get(`/topics/${id}`),
   propose: (data: Record<string, unknown>) => request.post('/student/topics/propose', data),
+  withdrawProposal: (id: number) => request.post(`/student/topics/${id}/withdraw`),
   myProposals: () => request.get('/student/topics/my-proposals'),
   teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/topics', { params, signal }),
   teacherProposals: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/topics/proposals', { params, signal }),

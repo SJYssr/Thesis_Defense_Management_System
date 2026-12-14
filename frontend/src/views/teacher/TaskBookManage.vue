@@ -338,7 +338,9 @@ async function onSave(andIssue: boolean) {
       ElMessage.success('任务书草稿已保存')
     }
     drawerVisible.value = false
-    if (andIssue && route.path === '/teacher/task-books' && route.query.from === 'selection') {
+    if (andIssue && route.path === '/teacher/task-books' && route.query.from === 'proposal') {
+      await router.replace({ path: '/teacher/topics', query: { tab: 'proposals' } })
+    } else if (andIssue && route.path === '/teacher/task-books' && route.query.from === 'selection') {
       await router.replace('/teacher/selections')
     } else await reload()
   } catch (error: any) {

@@ -29,7 +29,7 @@ def notify_workflow(db: Session, *, business_type: str, business_id: int, title:
             else:
                 return
             for uid in db.scalars(recipients):
-                push_notification(db, user_id=uid, type=category, title=title, content=content,
+                push_notification(db, user_id=uid, type=category, title=title[:255], content=content,
                                   business_type=business_type, business_id=business_id)
     except Exception as exc:
         logger.warning("站内通知未送达 business=%s record=%s error=%s", business_type, business_id, type(exc).__name__)

@@ -299,13 +299,17 @@ onMounted(async () => {
         </el-table-column>
         <el-table-column label="当前申请状态" min-width="180">
           <template #default="{ row }">
-            <span v-if="row.has_pending_selection" class="status-tag s-pending" :title="row.pending_topic_title">有待审申请：{{ row.pending_topic_title }}</span>
+            <span v-if="row.pending_proposal_title" class="status-tag s-pending">自拟待审：{{ row.pending_proposal_title }}</span>
+            <span v-else-if="row.has_pending_selection" class="status-tag s-pending" :title="row.pending_topic_title">有待审申请：{{ row.pending_topic_title }}</span>
             <span v-else class="status-tag s-failed">尚未申请</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="100" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openAllocateDialog(row)">调剂选题</el-button>
+            <el-tooltip v-if="row.pending_proposal_title" content="请等待导师审核或由学生撤回申报">
+              <span>待处理申报</span>
+            </el-tooltip>
+            <el-button v-else link type="primary" size="small" @click="openAllocateDialog(row)">调剂选题</el-button>
           </template>
         </el-table-column>
       </el-table>

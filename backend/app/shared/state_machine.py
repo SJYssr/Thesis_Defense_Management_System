@@ -146,6 +146,7 @@ _RULES: tuple[Rule, ...] = (
     Rule(TOPIC, "publish", frozenset({"DRAFT"}), "PUBLISHED", _REVIEWER),
     Rule(TOPIC, "close", frozenset({"PUBLISHED"}), "CLOSED", _REVIEWER),
     Rule(TOPIC, "reopen", frozenset({"CLOSED"}), "PUBLISHED", _ADMIN),
+    Rule(TOPIC, "withdraw_proposal", frozenset({"PROPOSED"}), "PROPOSAL_WITHDRAWN", _STUDENT),
     Rule(TOPIC, "propose_approve", frozenset({"PROPOSED"}), "PUBLISHED", _REVIEWER),
     Rule(TOPIC, "propose_reject", frozenset({"PROPOSED"}), "PROPOSAL_REJECTED", _REVIEWER, require_comment=True),
     # --- 选题 ---
@@ -311,6 +312,8 @@ def _assert_permission(rule: Rule, obj: Any, actor: Any) -> None:
         return
     actor_profile = getattr(actor, "profile_id", None)
     if role == "STUDENT":
+        if rule.entity == TOPIC and (not actor_profile or actor_profile != getattr(obj, "proposer_student_id", None)):
+            raise PermissionDeniedException("只能撤回本人申报的自拟题目")
         owner = getattr(obj, "student_id", None)
         if owner is not None:
             if actor_profile is None or owner != actor_profile:

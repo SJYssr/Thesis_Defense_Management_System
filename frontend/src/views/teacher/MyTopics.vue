@@ -30,13 +30,14 @@
     <!-- 学生自拟审批面板 -->
     <div v-if="activeTab === 'proposals'" class="table-card">
       <div class="proposal-toolbar">
-        <el-input v-model="propQuery.keyword" placeholder="搜索学生姓名 / 学号 / 自拟题目" clearable style="width: 260px" @keyup.enter="loadProposals" />
-        <el-select v-model="propQuery.status" placeholder="全部状态" clearable style="width: 140px" @change="loadProposals">
+        <el-input v-model="propQuery.keyword" placeholder="搜索学生姓名 / 学号 / 自拟题目" clearable style="width: 260px" @keyup.enter="searchProposals" />
+        <el-select v-model="propQuery.status" placeholder="全部状态" clearable style="width: 140px" @change="searchProposals">
           <el-option label="待审批" value="PROPOSED" />
           <el-option label="已批准立项" value="CLOSED" />
           <el-option label="已退回" value="PROPOSAL_REJECTED" />
+          <el-option label="已撤回" value="PROPOSAL_WITHDRAWN" />
         </el-select>
-        <el-button type="primary" @click="loadProposals">查询</el-button>
+        <el-button type="primary" @click="searchProposals">查询</el-button>
       </div>
       <el-table v-loading="propLoading" :data="proposalRows" class="topic-table" empty-text="暂无学生自拟题目申报">
         <el-table-column label="申报学生" width="130">
@@ -64,8 +65,8 @@
         </el-table-column>
         <el-table-column label="状态" width="96" align="center">
           <template #default="{ row }">
-            <span class="status-tag" :class="row.status === 'PROPOSED' ? 's-pending' : row.status === 'PROPOSAL_REJECTED' ? 's-closed' : 's-published'">
-              {{ row.status === 'PROPOSED' ? '待审批' : row.status === 'PROPOSAL_REJECTED' ? '已退回' : '已立项' }}
+            <span class="status-tag" :class="row.status === 'PROPOSED' ? 's-pending' : row.status === 'CLOSED' ? 's-published' : 's-closed'">
+              {{ proposalLabel(row.status) }}
             </span>
           </template>
         </el-table-column>
@@ -74,14 +75,14 @@
         </el-table-column>
         <el-table-column label="操作" width="150" align="center">
           <template #default="{ row }">
-            <template v-if="row.status === 'PROPOSED'">
-              <el-button link type="primary" size="small" @click="onApproveProposal(row)">批准立项</el-button>
-              <el-button link type="danger" size="small" @click="onRejectProposal(row)">退回</el-button>
-            </template>
-            <span v-else class="muted">已处理</span>
+            <el-button link type="primary" size="small" @click="openProposal(row)">
+              {{ row.status === 'PROPOSED' ? '审核申报' : '查看详情' }}
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination v-model:current-page="propPage" :page-size="propSize" :total="propTotal"
+        layout="total, prev, pager, next" hide-on-single-page @current-change="loadProposals" />
     </div>
 
     <!-- 主体两栏 -->
@@ -161,9 +162,9 @@
             </el-table-column>
             <el-table-column label="操作" width="134" align="center">
               <template #default="{ row }">
-                <el-button v-if="row.status !== 'CLOSED'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
+                <el-button v-if="row.origin !== 'STUDENT' && row.status !== 'CLOSED'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
                 <el-button link type="primary" size="small" @click="viewDetail(row)">详情</el-button>
-                <el-dropdown trigger="hover" class="more-drop">
+                <el-dropdown v-if="row.origin !== 'STUDENT'" trigger="hover" class="more-drop">
                   <el-button link type="primary" size="small">更多<el-icon><ArrowDown /></el-icon></el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
@@ -255,6 +256,41 @@
         </div>
     </el-dialog>
 
+    <el-dialog v-model="proposalVisible" title="学生自拟题目" width="min(640px, 92vw)" destroy-on-close
+      :show-close="!deciding" :close-on-click-modal="false" :close-on-press-escape="!deciding">
+      <template v-if="proposal">
+        <strong>{{ proposal.title }}</strong>
+        <p>{{ proposal.proposer_student_name }} · {{ proposal.proposer_student_no }} · {{ proposalLabel(proposal.status) }}</p>
+        <h4 class="detail-sub">背景与研究内容</h4>
+        <p class="detail-text">{{ proposal.description }}</p>
+        <h4 class="detail-sub">预期成果与要求</h4>
+        <p class="detail-text">{{ proposal.requirements || '未填写' }}</p>
+        <p v-if="proposal.proposal_comment">审核意见：{{ proposal.proposal_comment }}</p>
+        <el-alert v-if="staleProposal" type="warning" :closable="false" title="学生已撤回或其他窗口已处理，未提交本次意见。">
+          <p v-if="proposalComment">本窗口的意见：{{ proposalComment }}</p>
+        </el-alert>
+        <template v-if="!staleProposal && proposal.status === 'PROPOSED'">
+          <AiSuggestion v-if="proposalVisible && !deciding && proposal.title.trim().length >= 4"
+            scene="topic_audit" title="选题体检" :auto="true" :delay="1100"
+            :payload="{ topic_id: proposal.id, title: proposal.title, description: proposal.description, requirements: proposal.requirements }"
+            v-slot="{ result }">
+            <p>{{ result.verdict }}</p>
+            <ul><li v-for="risk in result.risks" :key="risk">{{ risk }}</li></ul>
+            <p v-for="item in result.similar_topics" :key="item.topic_id">相近题目 · {{ item.title }}</p>
+          </AiSuggestion>
+          <el-input v-model="proposalComment" type="textarea" :rows="3" maxlength="500" show-word-limit
+            :disabled="deciding" placeholder="填写审核意见。退回时请说明修改方向，批准后自动完成选题。" />
+        </template>
+      </template>
+      <template #footer>
+        <el-button :disabled="deciding" @click="proposalVisible = false">关闭</el-button>
+        <template v-if="!staleProposal && proposal?.status === 'PROPOSED'">
+          <el-button type="danger" plain :disabled="deciding || !proposalComment.trim()" @click="decide(false)">退回修改</el-button>
+          <el-button type="primary" :disabled="deciding" @click="decide(true)">批准并立项</el-button>
+        </template>
+      </template>
+    </el-dialog>
+
     <!-- 查看详情 -->
     <el-dialog v-model="detailVisible" :title="detail?.title" width="620px">
       <el-descriptions :column="2" border>
@@ -280,9 +316,14 @@ import { Search, Refresh, Plus, VideoPlay, Delete, ArrowDown } from '@element-pl
 import { STAT_ICONS } from '@/components/statIcons'
 import TopicAuditSuggestion from '@/components/TopicAuditSuggestion.vue'
 import { topicApi } from '@/api/business'
+import { useRoute, useRouter } from 'vue-router'
+import AiSuggestion from '@/components/AiSuggestion.vue'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import { usePagedList } from '@/utils/usePagedList'
 
 interface TopicItem {
+  origin: string
   id: number; title: string; description: string | null; requirements: string | null
   topic_type: string | null; difficulty: string | null; max_students: number
   approved_count: number; pending_count: number; status: string
@@ -305,59 +346,75 @@ const DIFF_CN: Record<string, string> = { EASY: '简单', MEDIUM: '中等', HARD
 
 const saving = ref(false)
 const activeTab = ref<'mine' | 'proposals'>('mine')
-const propLoading = ref(false)
-const proposalRows = ref<any[]>([])
+const route = useRoute()
+const router = useRouter()
+interface Proposal extends TopicItem {
+  proposer_student_name: string
+  proposer_student_no: string
+  proposal_comment?: string
+}
 const pendingProposalsCount = ref(0)
-const propQuery = reactive({ keyword: '', status: '' })
+const propQuery = reactive({ keyword: '', status: 'PROPOSED' })
+const { rows: proposalRows, loading: propLoading, total: propTotal, page: propPage, pageSize: propSize,
+  load: loadProposals, search: searchProposals, reload: reloadProposals } = usePagedList<Proposal>(
+    topicApi.teacherProposals,
+    () => ({ status: propQuery.status || undefined, keyword: propQuery.keyword.trim() || undefined }), 10)
+const proposal = ref<Proposal>()
+const proposalVisible = ref(false)
+const proposalComment = ref('')
+const deciding = ref(false)
+const staleProposal = ref(false)
+const proposalStatuses: Record<string, string> = {
+  PROPOSED: '待审批', PROPOSAL_REJECTED: '已退回', PROPOSAL_WITHDRAWN: '已撤回', CLOSED: '已立项',
+}
+function proposalLabel(status: string) { return proposalStatuses[status] || status }
 
-async function loadProposals() {
-  propLoading.value = true
-  try {
-    const res = await topicApi.teacherProposals({
-      page: 1,
-      page_size: 50,
-      status: propQuery.status || undefined,
-      keyword: propQuery.keyword.trim() || undefined,
-    })
-    proposalRows.value = res.data.items || []
-    const pendingRes = await topicApi.teacherProposals({ page: 1, page_size: 1, status: 'PROPOSED' })
-    pendingProposalsCount.value = pendingRes.data.total || 0
-  } finally {
-    propLoading.value = false
+async function refreshProposals() {
+  const res = await topicApi.teacherProposals({ page: 1, page_size: 1, status: 'PROPOSED' })
+  pendingProposalsCount.value = res.data.total || 0
+  if (activeTab.value === 'proposals') {
+    await reloadProposals()
+    if (!proposalRows.value.length && propPage.value > 1) await searchProposals()
   }
 }
 function switchToProposals() {
   activeTab.value = 'proposals'
-  loadProposals()
+  void loadProposals()
 }
-async function onApproveProposal(row: any) {
-  try {
-    const { value } = await ElMessageBox.prompt(
-      `批准后将自动为 ${row.proposer_student_name} 完成选题立项并进入开题阶段，可填写审核意见（选填）：`,
-      '批准学生自拟题目',
-      { confirmButtonText: '确认立项', cancelButtonText: '取消', inputPlaceholder: '如：课题方向明确，同意立项' },
-    )
-    await topicApi.approveProposal(row.id, value || undefined)
-    ElMessage.success('已批准立项并自动完成学生选题')
-    await Promise.all([loadProposals(), refresh()])
-  } catch { /* 取消或已提示 */ }
+function openProposal(row: Proposal) {
+  if (activeTab.value !== 'proposals') switchToProposals()
+  staleProposal.value = false
+  proposal.value = row
+  proposalComment.value = ''
+  proposalVisible.value = true
 }
-async function onRejectProposal(row: any) {
+async function decide(approve: boolean) {
+  const row = proposal.value
+  if (!row || row.status !== 'PROPOSED' || deciding.value || staleProposal.value) return
+  const comment = proposalComment.value.trim()
+  if (!approve && !comment) return
+  deciding.value = true
   try {
-    const { value } = await ElMessageBox.prompt(
-      `请填写退回「${row.title}」的修改意见或原因（必填）：`,
-      '退回自拟题目申报',
-      {
-        confirmButtonText: '确认退回',
-        cancelButtonText: '取消',
-        inputPlaceholder: '请说明需要调整的方向或范围',
-        inputValidator: (v: string) => Boolean(v && v.trim()) || '退回意见不能为空',
-      },
-    )
-    await topicApi.rejectProposal(row.id, value.trim())
-    ElMessage.success('已退回学生自拟申报')
-    await loadProposals()
-  } catch { /* 取消或已提示 */ }
+    const res = approve
+      ? await topicApi.approveProposal(row.id, comment || undefined)
+      : await topicApi.rejectProposal(row.id, comment)
+    ElMessage.success(approve ? '已批准立项并完成选题' : '已退回，学生可沿用原稿修改')
+    const cycle = res.data?.next_task_cycle
+    const follow = approve && proposalVisible.value && route.path === '/teacher/topics'
+      && Number.isSafeInteger(cycle) && cycle > 0 && !selected.value.length
+    proposalVisible.value = false
+    if (follow) {
+      await router.push({ path: '/teacher/task-books', query: { review: String(cycle), from: 'proposal' } })
+    } else await Promise.all([refreshProposals(), refresh()])
+  } catch (error: any) {
+    if (error?.response?.status === 409) {
+      const latest = await topicApi.teacherProposals({ page: 1, page_size: 1, record_id: row.id })
+      const current = latest.data.items[0]
+      staleProposal.value = current?.status !== 'PROPOSED'
+      if (current) proposal.value = current
+      await refreshProposals()
+    }
+  } finally { deciding.value = false }
 }
 const selected = ref<TopicRow[]>([])
 const summary = reactive({ total: 0, published: 0, draft: 0, closed: 0 })
@@ -508,7 +565,7 @@ async function onBatchClose() {
   await refresh()
 }
 async function onBatchDelete() {
-  const deletable = selected.value.filter(s => s.status !== 'PUBLISHED')
+  const deletable = selected.value.filter(s => s.origin !== 'STUDENT' && s.status !== 'PUBLISHED')
   if (!deletable.length) { ElMessage.warning('已发布题目不可删除，请先勾选草稿或已下架题目'); return }
   await ElMessageBox.confirm(`确定删除选中的 ${deletable.length} 个题目吗？`, '批量删除', { type: 'warning' })
   const results = await Promise.allSettled(deletable.map(s => topicApi.remove(s.id)))
@@ -517,11 +574,12 @@ async function onBatchDelete() {
   await refresh()
 }
 
+const dialogBusy = () => formVisible.value || detailVisible.value || proposalVisible.value || deciding.value || selected.value.length > 0
+useReviewTarget(dialogBusy, row => openProposal(row as Proposal), topicApi.teacherProposals)
+useWorkflowRefresh(() => Promise.all([refresh(), refreshProposals()]), dialogBusy)
 onMounted(() => {
-  refresh()
-  topicApi.teacherProposals({ page: 1, page_size: 1, status: 'PROPOSED' })
-    .then(res => { pendingProposalsCount.value = res.data.total || 0 })
-    .catch(() => {})
+  if (route.query.tab === 'proposals') activeTab.value = 'proposals'
+  void Promise.allSettled([refresh(), refreshProposals()])
 })
 </script>
 

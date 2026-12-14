@@ -16,10 +16,13 @@ from app.models.system import OperationLog
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import audit
 from app.shared import state_machine as sm
-from app.shared.events import now, push_notification
+from app.shared.events import now
 from app.shared.progress import ProgressService
 from app.shared.query import paginate
+from app.shared.task_book_queue import needs_task_book
+from app.shared.topic_proposals import pending_proposals
 from app.shared.workflow import GraduationWorkflowService
+from app.shared.workflow_notifications import notify_workflow
 
 router = APIRouter(prefix="/topics", tags=["Topic"])
 
@@ -146,7 +149,7 @@ class ProposalReviewRequest(BaseModel):
 def propose_topic(body: StudentProposalRequest, user: CurrentUser = Depends(require_student),
                   db: Session = Depends(get_db)):
     """学生申报自拟题目: 提交给意向导师审核, 批准后自动立项并完成选题."""
-    from app.shared.cycle import academic_year_for, get_active_cycle
+    from app.shared.cycle import academic_year_for
     from app.shared.task_policy import ensure_task_submission_open
 
     sp = db.execute(
@@ -154,30 +157,15 @@ def propose_topic(body: StudentProposalRequest, user: CurrentUser = Depends(requ
     ).scalar_one_or_none()
     if sp is None:
         raise ResourceNotFoundException("学生档案不存在")
+    if len(body.title.strip()) < 2 or len(body.description.strip()) < 10:
+        raise BusinessException("自拟题目至少 2 个字，背景与研究内容至少 10 个字")
 
     GraduationWorkflowService.require_can_apply_selection(db, user.profile_id)
     ProgressService.ensure_selection_window_open(db)
     ensure_task_submission_open(db, user.profile_id, "SELECTION", academic_year_for(db))
 
-    cycle = get_active_cycle(db, user.profile_id)
-    if cycle is not None:
-        pending_sel = db.execute(
-            select(TopicSelection.id).where(
-                TopicSelection.cycle_id == cycle.id,
-                TopicSelection.active_flag == 1,
-                TopicSelection.status.in_(("PENDING", "APPROVED")),
-            )
-        ).first()
-        if pending_sel is not None:
-            raise ConflictException("您当前已有待审核或已通过的选题记录, 请勿重复申报自拟题目")
-
-    existing_prop = db.execute(
-        select(GraduationTopic.id).where(
-            GraduationTopic.proposer_student_id == user.profile_id,
-            GraduationTopic.status == "PROPOSED",
-            GraduationTopic.deleted_at.is_(None),
-        )
-    ).first()
+    # 与普通选题共用当前学年的资格校验。上一届已通过的记录不阻塞本届重做。
+    existing_prop = db.scalar(pending_proposals().where(GraduationTopic.proposer_student_id == user.profile_id))
     if existing_prop is not None:
         raise ConflictException("您已有待审核的自拟题目申报, 请等待导师审批或退回后再重新提交")
 
@@ -205,13 +193,11 @@ def propose_topic(body: StudentProposalRequest, user: CurrentUser = Depends(requ
     db.add(topic)
     db.flush()
 
-    push_notification(
-        db,
-        user_id=teacher[1].id,
-        type="REVIEW_RESULT",
+    notify_workflow(
+        db, teacher_id=topic.teacher_id, category="REVIEW_RESULT",
         title=f"学生自拟题目待审批: {topic.title}",
         content=f"学生 {user.real_name} 向您申报了自拟题目「{topic.title}」, 请前往题目管理审核",
-        business_type=BusinessType.TOPIC_SELECTION.value,
+        business_type=BusinessType.TOPIC_PROPOSAL.value,
         business_id=topic.id,
     )
     audit.record(
@@ -236,6 +222,22 @@ def my_proposals(user: CurrentUser = Depends(require_student), db: Session = Dep
     return ResponseUtil.success([_topic_item(db, t) for t in rows])
 
 
+@student_router.post("/{topic_id}/withdraw")
+def withdraw_proposal(topic_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+    row = db.scalar(pending_proposals().where(
+        GraduationTopic.id == topic_id, GraduationTopic.proposer_student_id == user.profile_id,
+    ).with_for_update())
+    if row is None:
+        raise ConflictException("该申报不在您的待审列表，请刷新题目中心")
+    sm.transition(db, sm.TOPIC, row, "withdraw_proposal", user)
+    audit.record(db, user, "TOPIC", "WITHDRAW_PROPOSAL", commit=False, detail={"topic_id": row.id})
+    notify_workflow(db, teacher_id=row.teacher_id, category="REVIEW_RESULT",
+                    title="学生已撤回自拟题目", content=f"「{row.title}」已由申报人撤回，无需再审批。",
+                    business_type=BusinessType.TOPIC_PROPOSAL.value, business_id=row.id)
+    db.commit()
+    return ResponseUtil.success({"topic_id": row.id, "status": row.status}, message="自拟题目已撤回")
+
+
 # ---------- 教师管理 ----------
 
 teacher_router = APIRouter(prefix="/teacher/topics", tags=["Topic-Teacher"])
@@ -246,6 +248,8 @@ def my_topics(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=10
               keyword: str | None = None, topic_type: str | None = None,
               user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
     conds = [GraduationTopic.teacher_id == user.profile_id, GraduationTopic.deleted_at.is_(None)]
+    if not status:
+        conds.append(GraduationTopic.status.in_(("DRAFT", "PUBLISHED", "CLOSED")))
     if status:
         conds.append(GraduationTopic.status == status)
     else:
@@ -261,13 +265,16 @@ def my_topics(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=10
 @teacher_router.get("/proposals")
 def teacher_proposals(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                       status: str | None = None, keyword: str | None = None,
-                      user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
+                      user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db),
+                      record_id: int | None = None):
     """导师查看发给自己的学生自拟题目申报列表."""
     conds = [
         GraduationTopic.teacher_id == user.profile_id,
         GraduationTopic.origin == "STUDENT",
         GraduationTopic.deleted_at.is_(None),
     ]
+    if record_id is not None:
+        conds.append(GraduationTopic.id == record_id)
     if status:
         conds.append(GraduationTopic.status == status)
     stmt = (
@@ -301,7 +308,7 @@ def approve_proposal(topic_id: int, body: ProposalReviewRequest,
     if t.origin != "STUDENT" or t.proposer_student_id is None:
         raise BusinessException("该题目不是学生自拟申报")
     if t.status != "PROPOSED":
-        raise BusinessException("该自拟申报已处理")
+        raise ConflictException("该自拟申报已处理或撤回，请查看最新状态")
 
     proposer_id = t.proposer_student_id
     db.execute(select(StudentProfile.id).where(StudentProfile.id == proposer_id).with_for_update())
@@ -343,15 +350,12 @@ def approve_proposal(topic_id: int, body: ProposalReviewRequest,
     if sm.can(sm.TOPIC, "close", t, user):
         sm.transition(db, sm.TOPIC, t, "close", user)
 
-    student_user_id = db.execute(
-        select(StudentProfile.user_id).where(StudentProfile.id == proposer_id)
-    ).scalar()
-    push_notification(
-        db,
-        user_id=student_user_id,
-        type="REVIEW_RESULT",
+    task_cycle = sel.cycle_id if needs_task_book(db, sel) else None
+    next_step = "请等待导师下发任务书后签收" if task_cycle else "可进入开题阶段"
+    notify_workflow(
+        db, student_id=proposer_id, category="REVIEW_RESULT",
         title=f"自拟题目审核通过: {t.title}",
-        content=f"导师已批准您的自拟题目并完成立项，可直接进入下一阶段。审核意见：{comment}",
+        content=f"导师已批准您的自拟题目并完成立项，{next_step}。审核意见：{comment}",
         business_type=BusinessType.TOPIC_SELECTION.value,
         business_id=sel.id,
     )
@@ -360,7 +364,8 @@ def approve_proposal(topic_id: int, body: ProposalReviewRequest,
         detail={"topic_id": t.id, "selection_id": sel.id, "student_id": proposer_id, "title": t.title},
     )
     db.commit()
-    return ResponseUtil.success({"topic_id": t.id, "selection_id": sel.id}, message="自拟题目已批准并自动完成选题立项")
+    return ResponseUtil.success({"topic_id": t.id, "selection_id": sel.id, "next_task_cycle": task_cycle},
+                                message="自拟题目已批准并自动完成选题立项")
 
 
 @teacher_router.post("/{topic_id}/reject-proposal")
@@ -376,21 +381,18 @@ def reject_proposal(topic_id: int, body: ProposalReviewRequest,
     PermissionService.ensure_teacher_owns_topic(db, user, topic_id)
     if t.origin != "STUDENT" or t.proposer_student_id is None:
         raise BusinessException("该题目不是学生自拟申报")
+    if t.status != "PROPOSED":
+        raise ConflictException("该自拟申报已处理或撤回，请查看最新状态")
     comment = (body.comment or "").strip()
     if not comment:
         raise BusinessException("驳回自拟题目必须填写修改意见或原因")
 
     sm.transition(db, sm.TOPIC, t, "propose_reject", user, comment=comment)
-    student_user_id = db.execute(
-        select(StudentProfile.user_id).where(StudentProfile.id == t.proposer_student_id)
-    ).scalar()
-    push_notification(
-        db,
-        user_id=student_user_id,
-        type="REVIEW_RESULT",
+    notify_workflow(
+        db, student_id=t.proposer_student_id, category="REVIEW_RESULT",
         title=f"自拟题目已退回: {t.title}",
         content=f"导师未通过您的自拟题目申报，意见：{comment}。您可修改后重新申报或选择题目中心的课题。",
-        business_type=BusinessType.TOPIC_SELECTION.value,
+        business_type=BusinessType.TOPIC_PROPOSAL.value,
         business_id=t.id,
     )
     audit.record(
@@ -415,6 +417,8 @@ def update_topic(topic_id: int, body: TopicUpdateRequest, user: CurrentUser = De
     if t is None or t.deleted_at is not None:
         raise ResourceNotFoundException("题目不存在")
     PermissionService.ensure_teacher_owns_topic(db, user, topic_id)
+    if t.origin == "STUDENT":
+        raise BusinessException("学生自拟申报仅支持审批或退回，不能代为修改原稿")
     if t.status == "CLOSED":
         raise BusinessException("题目已关闭,不能修改")
     approved = db.execute(
@@ -436,6 +440,8 @@ def delete_topic(topic_id: int, user: CurrentUser = Depends(require_teacher), db
     if t is None or t.deleted_at is not None:
         raise ResourceNotFoundException("题目不存在")
     PermissionService.ensure_teacher_owns_topic(db, user, topic_id)
+    if t.origin == "STUDENT":
+        raise BusinessException("学生自拟申报需保留审批历史，不能直接删除")
     blocking = db.execute(
         select(func.count(TopicSelection.id)).where(
             TopicSelection.topic_id == topic_id,
@@ -520,8 +526,11 @@ def admin_list_topics(page: int = Query(1, ge=1), page_size: int = Query(20, ge=
                       major_id: int | None = None, college_id: int | None = None,
                       teacher_name: str | None = None, topic_type: str | None = None,
                       published_from: datetime | None = None, published_to: datetime | None = None,
-                      _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+                      _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db),
+                      record_id: int | None = None):
     conds = [GraduationTopic.deleted_at.is_(None)]
+    if record_id is not None:
+        conds.append(GraduationTopic.id == record_id)
     if keyword:
         conds.append(or_(GraduationTopic.title.icontains(keyword), GraduationTopic.description.icontains(keyword)))
     if status:
@@ -563,6 +572,8 @@ def admin_create_topic(body: AdminTopicRequest, user: CurrentUser = Depends(requ
 def admin_update_topic(topic_id: int, body: AdminTopicRequest,
                        user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     topic = _admin_topic_or_404(db, topic_id, for_update=True)
+    if topic.origin == "STUDENT":
+        raise BusinessException("学生自拟申报不能代为修改，请由意向导师处理")
     if topic.status == "CLOSED":
         raise BusinessException("已关闭题目不能修改")
     _validate_admin_topic_refs(db, body)
@@ -628,6 +639,8 @@ def admin_publish_topic(topic_id: int, user: CurrentUser = Depends(require_admin
 @admin_router.delete("/{topic_id}")
 def admin_delete_topic(topic_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     topic = _admin_topic_or_404(db, topic_id)
+    if topic.origin == "STUDENT":
+        raise BusinessException("学生自拟申报需保留审批历史，不能直接删除")
     selection_count = db.execute(select(func.count(TopicSelection.id)).where(
         TopicSelection.topic_id == topic_id,
         TopicSelection.status.in_(["PENDING", "APPROVED"]),

@@ -57,6 +57,9 @@
             <el-option label="已发布" value="PUBLISHED" />
             <el-option label="待发布" value="DRAFT" />
             <el-option label="已关闭" value="CLOSED" />
+            <el-option label="待导师审批" value="PROPOSED" />
+            <el-option label="已退回" value="PROPOSAL_REJECTED" />
+            <el-option label="已撤回" value="PROPOSAL_WITHDRAWN" />
           </el-select>
         </div>
         <div class="filter-item">
@@ -124,9 +127,9 @@
         </el-table-column>
         <el-table-column label="操作" width="116" align="center">
           <template #default="{ row }">
-            <el-button v-if="row.rawStatus !== 'CLOSED'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
+            <el-button v-if="row.origin !== 'STUDENT' && row.rawStatus !== 'CLOSED'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" size="small" @click="viewDetail(row)">查看</el-button>
-            <el-button link type="danger" size="small" @click="onDelete(row)">删除</el-button>
+            <el-button v-if="row.origin !== 'STUDENT'" link type="danger" size="small" @click="onDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -202,6 +205,10 @@
       <p class="detail-text">{{ detail?.description || '暂无描述' }}</p>
       <h4 style="margin: 16px 0 8px">选题要求</h4>
       <p class="detail-text">{{ detail?.requirements || '暂无要求' }}</p>
+      <template #footer>
+        <el-button :disabled="publishing" @click="detailVisible = false">关闭</el-button>
+        <el-button v-if="detail?.rawStatus === 'DRAFT'" type="primary" :loading="publishing" @click="publishDraft">发布题目</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -212,6 +219,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { STAT_ICONS } from '@/components/statIcons'
 import { topicApi } from '@/api/business'
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import { usePagedList } from '@/utils/usePagedList'
 import { userAdminApi } from '@/api/common'
 import { downloadBlob } from '@/utils/download'
@@ -220,6 +228,7 @@ interface CollegeOption { id: number; name: string }
 interface MajorOption { id: number; name: string; college_id: number }
 interface TeacherOption { profile_id: number; real_name: string }
 interface TopicItem {
+  origin: string
   id: number; title: string; description: string | null; requirements: string | null
   topic_type: string | null; major_id: number | null; major_name: string | null
   college_name: string | null; teacher_id: number; teacher_name: string | null
@@ -253,17 +262,24 @@ const statCards = computed(() => [
   { label: '关联教师数', value: summary.teacher_count, icon: STAT_ICONS.person, color: '#ef4444', bg: '#fee7ed' },
   { label: '涉及专业数', value: summary.major_count, icon: STAT_ICONS.doc, color: '#8b5cf6', bg: '#edeafd' },
 ])
-const pagedRows = computed<TopicRow[]>(() => rows.value.map((r, i) => ({
+const statusLabels: Record<string, string> = {
+  PUBLISHED: '已发布', DRAFT: '待发布', CLOSED: '已关闭', PROPOSED: '待导师审批',
+  PROPOSAL_REJECTED: '已退回', PROPOSAL_WITHDRAWN: '已撤回',
+}
+function displayRow(r: TopicItem, i: number): TopicRow {
+  return {
   ...r, index: rowOffset.value + i + 1,
   college: r.college_name || '—', major: r.major_name || '—',
   type: r.topic_type || '其他', teacher: r.teacher_name || '—',
   expect: r.max_students, chosen: r.approved_count,
   rawStatus: r.status,
-  status: r.status === 'PUBLISHED' ? '已发布' : r.status === 'DRAFT' ? '待发布' : '已关闭',
+  status: statusLabels[r.status] || r.status,
   publishTime: r.publish_time?.slice(0, 10) || '—',
   typeClass: TYPE_CLASS[r.topic_type || ''] || 't-gray',
-  statusClass: r.status === 'DRAFT' ? 's-pending' : r.status === 'CLOSED' ? 's-closed' : 's-published',
-})))
+  statusClass: ['DRAFT', 'PROPOSED'].includes(r.status) ? 's-pending' : r.status === 'PUBLISHED' ? 's-published' : 's-closed',
+  }
+}
+const pagedRows = computed(() => rows.value.map(displayRow))
 
 function filterParams() {
     const end = query.dateRange?.[1] ? new Date(query.dateRange[1] + 'T00:00:00Z') : null
@@ -336,6 +352,19 @@ async function onDelete(row: TopicRow) {
   ElMessage.success('删除成功')
   await refresh()
 }
+const publishing = ref(false)
+useReviewTarget(() => detailVisible.value || dialogVisible.value || publishing.value || selected.value.length > 0,
+  row => viewDetail(displayRow(row as TopicItem, 0)), topicApi.adminList)
+async function publishDraft() {
+  if (!detail.value || publishing.value || detail.value.rawStatus !== 'DRAFT') return
+  publishing.value = true
+  try {
+    await topicApi.adminPublish(detail.value.id)
+    detailVisible.value = false
+    ElMessage.success('题目已发布，学生可以申请')
+    await refresh()
+  } finally { publishing.value = false }
+}
 async function onBatchPublish() {
   const drafts = selected.value.filter(s => s.rawStatus === 'DRAFT')
   if (!drafts.length) { ElMessage.warning('请先勾选待发布题目'); return }
@@ -348,6 +377,7 @@ async function onBatchPublish() {
 }
 async function onBatchDelete() {
   if (!selected.value.length) { ElMessage.warning('请先勾选要删除的题目'); return }
+  if (selected.value.some(s => s.origin === 'STUDENT')) { ElMessage.warning('请取消勾选需要保留审批记录的自拟题目'); return }
   await ElMessageBox.confirm(`确定删除选中的 ${selected.value.length} 个题目吗？`, '提示', { type: 'warning' })
   const results = await Promise.allSettled(selected.value.map(s => topicApi.adminRemove(s.id)))
   const success = results.filter(r => r.status === 'fulfilled').length

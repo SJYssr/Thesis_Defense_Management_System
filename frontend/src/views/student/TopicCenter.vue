@@ -8,17 +8,20 @@
         <p>浏览全部已发布题目，每个学生仅可最终选择一个题目</p>
       </div>
       <div class="heading-right">
-        <el-button type="primary" plain @click="openPropose">申报自拟题目</el-button>
+        <el-button type="primary" plain :disabled="applicationBlocked" @click="openPropose()">申报自拟题目</el-button>
         <el-button @click="$router.push('/student/selection')">查看我的选题</el-button>
         <ViewModeToggle v-model="viewMode" storage-key="gx:view:student-topics" />
       </div>
     </header>
 
+    <el-alert v-if="pendingProposal || applicationStatus" :closable="false" type="info" show-icon
+      :title="pendingProposal ? '自拟题目待导师审批。如需改选，请先撤回申报。'
+        : applicationStatus === 'APPROVED' ? '你已完成本学年选题，可在我的选题查看结果。' : '你已有待审选题，请在我的选题查看或撤回。'" />
+
     <!-- 我的自拟题目申报状态 -->
     <div v-if="proposals.length" class="proposal-strip">
       <div class="ps-head">
         <strong>我的自拟题目申报（{{ proposals.length }}）</strong>
-        <el-button link type="primary" size="small" @click="openPropose">再次申报</el-button>
       </div>
       <div class="ps-list">
         <div v-for="p in proposals" :key="p.id" class="ps-row">
@@ -27,6 +30,8 @@
             <span class="ps-meta">意向导师：{{ p.teacher_name || '—' }} · {{ p.topic_type || '综合' }}</span>
             <p v-if="p.proposal_comment" class="ps-comment">审核意见：{{ p.proposal_comment }}</p>
           </div>
+          <el-button v-if="p.status === 'PROPOSED'" type="danger" link :disabled="withdrawing" @click="withdraw(p)">撤回申报</el-button>
+          <el-button v-else-if="p.id === proposals[0]?.id && canRevise(p)" type="primary" link @click="openPropose(p)">沿用原稿修改</el-button>
           <span class="ps-badge" :class="proposalClass(p.status)">{{ proposalStatusCn(p.status) }}</span>
         </div>
       </div>
@@ -107,7 +112,7 @@
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
               <el-button v-if="row.approved_count >= row.max_students" link disabled size="small">名额已满</el-button>
-              <el-button v-else link type="primary" size="small" @click="openApply(row)">申请选题</el-button>
+              <el-button v-else link type="primary" size="small" :disabled="applicationBlocked" @click="openApply(row)">申请选题</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -137,7 +142,7 @@
               <div class="tc-actions">
                 <el-button size="small" @click="openDetail(t)">详情</el-button>
                 <el-button v-if="t.approved_count >= t.max_students" size="small" disabled>名额已满</el-button>
-                <el-button v-else size="small" type="primary" @click="openApply(t)">申请选题</el-button>
+                <el-button v-else size="small" type="primary" :disabled="applicationBlocked" @click="openApply(t)">申请选题</el-button>
               </div>
             </div>
           </article>
@@ -171,7 +176,7 @@
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
         <el-button
-          v-if="current && current.approved_count < current.max_students"
+          v-if="current && current.approved_count < current.max_students" :disabled="applicationBlocked"
           type="primary"
           @click="detailVisible = false; openApply(current)"
         >申请该题目</el-button>
@@ -193,6 +198,7 @@
 
     <!-- 申报自拟题目 -->
     <el-dialog v-model="proposeVisible" title="申报自拟题目" width="600px" append-to-body destroy-on-close>
+      <el-alert v-if="revisionNote" :title="'上次退回意见：' + revisionNote" :closable="false" type="warning" />
       <el-form label-position="top">
         <el-form-item label="意向指导教师" required>
           <el-select v-model="proposeForm.teacher_id" filterable placeholder="请选择意向指导教师" style="width: 100%">
@@ -246,9 +252,11 @@
 <script setup lang="ts">
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { topicApi, selectionApi } from '@/api/business'
 import { userAdminApi } from '@/api/common'
+import { useRoute } from 'vue-router'
+import { reviewRecordId, useReviewTarget } from '@/utils/useReviewTarget'
 import { usePagedList } from '@/utils/usePagedList'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import TopicAuditSuggestion from '@/components/TopicAuditSuggestion.vue'
@@ -280,22 +288,51 @@ const proposeForm = reactive({
 
 function proposalStatusCn(s: string) {
   if (s === 'PROPOSED') return '待导师审批'
+  if (s === 'PROPOSAL_WITHDRAWN') return '已撤回'
   if (s === 'PROPOSAL_REJECTED') return '已退回修改'
   return '已批准立项'
 }
 function proposalClass(s: string) {
   if (s === 'PROPOSED') return 'ps-pending'
-  if (s === 'PROPOSAL_REJECTED') return 'ps-rejected'
+  if (['PROPOSAL_WITHDRAWN', 'PROPOSAL_REJECTED'].includes(s)) return 'ps-rejected'
   return 'ps-approved'
 }
+const route = useRoute()
+const revisionNote = ref('')
+const applicationStatus = ref('')
+const withdrawing = ref(false)
+const pendingProposal = computed(() => proposals.value.some(p => p.status === 'PROPOSED'))
+const applicationBlocked = computed(() => !!applicationStatus.value || pendingProposal.value || withdrawing.value)
+const canRevise = (p: any) => !applicationBlocked.value && ['PROPOSAL_REJECTED', 'PROPOSAL_WITHDRAWN'].includes(p.status)
+let loadVersion = 0
 async function loadProposals() {
-  try {
-    proposals.value = (await topicApi.myProposals()).data || []
-  } catch { /* 忽略 */ }
+  const request = ++loadVersion
+  const [mine, selections] = await Promise.all([topicApi.myProposals(), selectionApi.mine()])
+  if (request !== loadVersion) return
+  proposals.value = mine.data || []
+  applicationStatus.value = selections.data?.find((item: any) => item.blocks_application)?.status || ''
 }
-function openPropose() {
-  Object.assign(proposeForm, { teacher_id: null, title: '', topic_type: '软件开发', difficulty: 'MEDIUM', description: '', requirements: '' })
+function openPropose(row?: any) {
+  if (applicationBlocked.value) return
+  revisionNote.value = row?.proposal_comment || ''
+  Object.assign(proposeForm, {
+    teacher_id: row?.teacher_id ?? null, title: row?.title || '', topic_type: row?.topic_type || '软件开发',
+    difficulty: row?.difficulty || 'MEDIUM', description: row?.description || '', requirements: row?.requirements || '',
+  })
   proposeVisible.value = true
+}
+async function withdraw(row: any) {
+  if (withdrawing.value) return
+  withdrawing.value = true
+  try {
+    await ElMessageBox.confirm('撤回后导师将无法继续审批。可沿用该稿重新申报，或改选已发布题目。', '撤回自拟题目',
+      { confirmButtonText: '确认撤回', cancelButtonText: '取消' })
+    await topicApi.withdrawProposal(row.id)
+    ElMessage.success('已撤回，原稿已保留')
+    await loadProposals()
+  } catch (err: any) {
+    if (err?.response?.status === 409) await loadProposals()
+  } finally { withdrawing.value = false }
 }
 async function submitPropose() {
   if (!proposeForm.teacher_id) { ElMessage.warning('请选择意向指导教师'); return }
@@ -346,6 +383,7 @@ const applyForm = reactive({ topic_id: 0, reason: '' })
 const applying = ref(false)
 
 function openApply(row: any) {
+  if (applicationBlocked.value) return
   applyTarget.value = row
   applyForm.topic_id = row.id
   applyForm.reason = ''
@@ -362,7 +400,8 @@ async function submitApply() {
     await selectionApi.apply({ ...applyForm })
     ElMessage.success('选题申请已提交，请等待教师审核')
     applyVisible.value = false
-    await reload()
+    applicationStatus.value = 'PENDING'
+    await Promise.all([reload(), loadProposals()])
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -372,13 +411,21 @@ async function submitApply() {
 
 onMounted(async () => {
   load()
-  loadProposals()
+  if (!reviewRecordId(route.query.review)) void loadProposals()
   try { majors.value = (await userAdminApi.majors()).data } catch { /* 忽略 */ }
   try { teachers.value = (await userAdminApi.teachers()).data || [] } catch { /* 忽略 */ }
 })
 
-useWorkflowRefresh(() => Promise.all([reload(), loadProposals()]),
-  () => detailVisible.value || proposeVisible.value || applyVisible.value || applying.value || proposing.value)
+const busy = () => detailVisible.value || proposeVisible.value || applyVisible.value || applying.value || proposing.value || withdrawing.value
+useWorkflowRefresh(() => Promise.all([reload(), loadProposals()]), busy)
+// 只从最新一份被退回的申报恢复原稿，旧通知不能自动开启重复申请。
+useReviewTarget(busy, row => {
+  const latest = proposals.value[0]
+  if (latest?.id === row.id && canRevise(latest)) openPropose(latest)
+}, async () => {
+  await loadProposals()
+  return { data: { items: proposals.value } }
+})
 </script>
 
 <style scoped>
