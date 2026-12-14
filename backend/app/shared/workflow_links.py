@@ -29,7 +29,8 @@ def workflow_path(role: str, business_type: str | None, record_id: int | None = 
     if not page:
         return None
     path = f"/{role.lower()}/{page}"
-    detail = business_type in _STAGES or (role == "TEACHER" and business_type == "GUIDANCE_RECORD")
+    detail = (business_type in _STAGES or (role == "TEACHER" and business_type == "GUIDANCE_RECORD")
+              or (role == "ADMIN" and business_type == "ARCHIVE_PACKAGE"))
     if role != "STUDENT" and detail and type(record_id) is int and 0 < record_id < 2**53:
         return f"{path}?review={record_id}"
     return path

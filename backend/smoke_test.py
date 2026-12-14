@@ -1015,14 +1015,41 @@ result = workflow_call("POST", "/defense-results/generate", admin, json={"assign
 workflow_call("POST", f"/defense-results/{result}/publish", admin)
 eligibility = workflow_call("GET", "/student/archive/eligibility", s7)
 check("归档可直接复用已提交论文", eligibility["eligible"] and any(f["file_id"] == file_id for f in eligibility["files"]))
-package = workflow_call("POST", "/student/archive/packages", s7, json={
-    "title": "完整毕业链路归档", "files": [{"file_id": file_id, "file_role": "THESIS"}]})["id"]
-workflow_call("POST", f"/archive-packages/{package}/approve", admin, json={"comment": "确认归档"})
+prefill = eligibility["suggested"]
+check("归档只预选本次审核通过的论文和源码", prefill["title"] == "完整毕业链路验收题目" and
+      {(f["file_id"], f["file_role"]) for f in prefill["files"]} ==
+      {(file_id, "THESIS"), (source_file["file_id"], "SOURCE_CODE")})
+candidate = workflow_call("GET", "/admin/archive-candidates", admin, params={"keyword": "20230007", "academic_year": year})
+check("学院按学年和学号定位相同的归档材料", candidate["total"] == 1 and candidate["items"][0]["files"] == prefill["files"])
+application = {
+    "title": prefill["title"], "expected_cycle_id": eligibility["cycle_id"], "expected_review": eligibility["review_version"],
+    "files": [{"file_id": file_id, "file_role": "THESIS"}],
+}
+package = workflow_call("POST", "/student/archive/packages", s7, json=application)["id"]
+archive_notes = workflow_call("GET", "/notifications", admin)["items"]
+check("学院收到直达本次归档申请的通知", any(n["path"] == f"/admin/archive?review={package}" for n in archive_notes))
+archive_path = f"/archive-packages/{package}"
+old_review = workflow_call("GET", archive_path, admin)["review_version"]
+workflow_call("POST", archive_path + "/return", admin, json={"comment": "请补充源码", "expected_review": old_review})
+returned = workflow_call("GET", "/student/archive/eligibility", s7)
+check("归档退回保留原稿不覆盖选择", not returned["suggested"] and returned["review_version"] > old_review)
+application["expected_review"] = returned["review_version"]
+application["files"].append({"file_id": source_file["file_id"], "file_role": "SOURCE_CODE"})
+workflow_call("POST", "/student/archive/packages", s7, json=application)
+stale = client.post(BASE + archive_path + "/approve", headers=auth(admin), json={"expected_review": old_review})
+check("重交后旧版确认不会误批", stale.status_code == 409)
+updated = workflow_call("GET", archive_path, admin)
+check("学院重新看到两份待确认的文件", updated["status"] == "PENDING" and len(updated["files"]) == 2)
+workflow_call("POST", archive_path + "/approve", admin, json={"comment": "确认归档", "expected_review": updated["review_version"]})
+student_archive_notes = workflow_call("GET", "/notifications", s7)["items"]
+check("退回和确认均通知学生", {"归档申请已退回", "毕业成果已归档"}.issubset(
+    {n["title"] for n in student_archive_notes if n["path"] == "/student/my-archive"}))
 progress = workflow_call("GET", "/student/progress", s7)
 check("正式通过且归档确认后进度达到100并记录毕业时间",
       progress["progress_percent"] == 100 and bool(progress["completed_at"]) and progress["formal_defense"]["score"] == 88)
 detail = workflow_call("GET", f"/archive-packages/{package}", s7)
-download = client.get(f"{BASE}/archive-files/{detail['files'][0]['id']}/download", headers=auth(s7))
+thesis_archive_id = next(f["id"] for f in detail["files"] if f["file_id"] == file_id)
+download = client.get(f"{BASE}/archive-files/{thesis_archive_id}/download", headers=auth(s7))
 check("归档文件下载内容与上传原文一致", download.status_code == 200 and download.content == thesis_bytes)
 workflow_call("POST", f"/defense-results/{result}/withdraw", admin, json={"reason": "完整链路复核撤回验收"})
 progress = workflow_call("GET", "/student/progress", s7)

@@ -1,6 +1,7 @@
 import request from './request'
 import type {
   ApiEnvelope,
+  ArchiveCandidate,
   ArchiveEligibility,
   ArchiveSubmitPayload,
   PageResult,
@@ -120,7 +121,9 @@ export const rubricApi = {
 export const archiveApi = {
   /** GET /archive-packages: P9 起支持可选 status 查询参数(PENDING|ARCHIVED|REVOKED) */
   search: (params: Record<string, unknown>) =>
-    request.get<unknown, ApiEnvelope<PageResult<Record<string, unknown>>>>('/archive-packages', { params }),
+    request.get<unknown, ApiEnvelope<PageResult<Record<string, unknown>> & { pending_total?: number }>>('/archive-packages', { params }),
+  candidates: (params: Record<string, unknown>) =>
+    request.get<unknown, ApiEnvelope<PageResult<ArchiveCandidate>>>('/admin/archive-candidates', { params }),
   detail: (id: number) => request.get(`/archive-packages/${id}`),
   /**
    * 管理员一次性提交归档(require_admin, 内部直接 approve → ARCHIVED)。
@@ -141,19 +144,20 @@ export const archiveApi = {
     request.post<unknown, ApiEnvelope<Record<string, unknown>>>('/student/archive/packages', data),
   /**
    * P9: 学院确认归档 PENDING → ARCHIVED(require_admin)。
-   * 本批前端不出入口, 只保留方法供后续管理端页面接入。
    */
-  approve: (id: number, comment?: string) =>
+  approve: (id: number, expected_review: number, comment?: string) =>
     request.post<unknown, ApiEnvelope<Record<string, unknown>>>(
       `/archive-packages/${id}/approve`,
-      comment ? { comment } : {},
+      { expected_review, comment },
     ),
-  batchApprove: (package_ids: number[], comment?: string) =>
-    request.post('/archive-packages/batch-approve', { package_ids, comment }),
+  batchApprove: (package_ids: number[], expected_reviews: Record<number, number>, comment?: string) =>
+    request.post('/archive-packages/batch-approve', { package_ids, expected_reviews, comment }),
   grantConsent: (id: number, visibility: string) => request.post(`/archive-packages/${id}/consent`, { visibility }),
   revokeConsent: (id: number) => request.delete(`/archive-packages/${id}/consent`),
-  returnPackage: (id: number, comment: string) => request.post(`/archive-packages/${id}/return`, { comment }),
-  revokePackage: (id: number) => request.post(`/archive-packages/${id}/revoke`),
+  returnPackage: (id: number, expected_review: number, comment: string) =>
+    request.post(`/archive-packages/${id}/return`, { expected_review, comment }),
+  revokePackage: (id: number, expected_review: number) =>
+    request.post(`/archive-packages/${id}/revoke`, null, { params: { expected_review } }),
   exportList: () => request.get('/archive-packages/export/list', { responseType: 'blob' }),
   exportZip: (id: number) => request.get(`/archive-packages/${id}/export-zip`, { responseType: 'blob' }),
 }

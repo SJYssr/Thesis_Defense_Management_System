@@ -10,6 +10,15 @@ import type { ArchiveEligibility, ArchiveEligibleFile, ArchiveFileRole, UploadKi
 
 const packages = ref<any[]>([])
 const loaded = ref(false)
+const publicOnly = ref(false)
+const page = ref(1)
+const total = ref(0)
+let packageRequest = 0
+const opening = ref(false)
+const target = ref<{ cycle: number; review: number; suggested: number } | null>(null)
+const outdated = computed(() => !!target.value && (
+  target.value.cycle !== eligibility.value?.cycle_id || target.value.review !== eligibility.value?.review_version
+))
 const detailVisible = ref(false)
 const detail = ref<any | null>(null)
 
@@ -141,9 +150,20 @@ async function loadPolicy() {
 }
 
 async function load() {
-  const res = await archiveApi.search({})
+  const current = ++packageRequest
+  const res = await archiveApi.search({ mine: !publicOnly.value, public_only: publicOnly.value, page: page.value })
+  if (current !== packageRequest) return
   packages.value = res.data.items || []
+  total.value = res.data.total
   loaded.value = true
+}
+
+function switchScope() {
+  packages.value = []
+  loaded.value = false
+  page.value = 1
+  total.value = 0
+  void load()
 }
 
 async function loadEligibility() {
@@ -179,6 +199,11 @@ async function openDetail(p: any) {
 }
 
 async function grant(p: any, visibility: string) {
+  const scope = visibility === 'FULL_TEXT' ? '全文和可下载的文件' : '题目与摘要'
+  try {
+    await ElMessageBox.confirm(`将向系统内其他用户公开《${p.title || p.topic_title}》的${scope}。确认公开？`,
+      '确认公开范围', { type: 'warning', confirmButtonText: '确认公开' })
+  } catch { return }
   await archiveApi.grantConsent(p.id, visibility)
   ElMessage.success(visibility === 'FULL_TEXT' ? '已公开全文' : '已公开题目与摘要')
   load()
@@ -192,6 +217,12 @@ async function revoke(p: any) {
 }
 
 async function openSubmit() {
+  if (opening.value || submitVisible.value) return
+  opening.value = true
+  try { await prepareSubmit() } finally { opening.value = false }
+}
+
+async function prepareSubmit() {
   picked.value = []
   filePage.value = 1
   fileSearch.value = ''
@@ -201,7 +232,16 @@ async function openSubmit() {
   await loadEligibility()
   if (fileLoadError.value || !canSubmitArchive.value) return
   const application = eligibility.value
-  if (application?.package_status === 'REVOKED' && application.package_id) {
+  if (!application?.cycle_id) return
+  target.value = {
+    cycle: application.cycle_id, review: application.review_version, suggested: application.suggested?.files.length || 0,
+  }
+  if (application.suggested) {
+    form.value.title = application.suggested.title ?? ''
+    picked.value = application.suggested.files.map(file => ({
+      file_id: file.file_id, name: file.original_name, file_role: file.file_role,
+    }))
+  } else if (application.package_status === 'REVOKED' && application.package_id) {
     const { data } = await archiveApi.detail(application.package_id)
     form.value = { title: data.title || '', abstract: data.abstract || '', keywords: data.keywords || '' }
     for (const file of data.files || []) {
@@ -246,7 +286,7 @@ async function handleUpload(file: File): Promise<boolean> {
 }
 
 async function submitArchive() {
-  if (uploading.value || submitting.value) return
+  if (uploading.value || submitting.value || !target.value || outdated.value) return
   if (!picked.value.length) {
     ElMessage.warning('请至少选择 1 个归档文件后再提交')
     return
@@ -254,17 +294,21 @@ async function submitArchive() {
   submitting.value = true
   try {
     await archiveApi.submitStudent({
+      expected_cycle_id: target.value.cycle,
+      expected_review: target.value.review,
       title: form.value.title.trim() || undefined,
       abstract: form.value.abstract.trim() || undefined,
       keywords: form.value.keywords.trim() || undefined,
       files: picked.value.map((x) => ({ file_id: x.file_id, file_role: x.file_role })),
     })
     submitVisible.value = false
+    publicOnly.value = false
+    switchScope()
     ElMessage.success('已提交归档，等待学院确认')
-    await load()
     await loadEligibility()
-  } catch {
-    /* 已提示; 弹窗保持打开以便修正后重试 */
+  } catch (error: any) {
+    if (error?.response?.status === 409) await loadEligibility()
+    // 保留输入，禁止版本变化后静默重试。
   } finally {
     submitting.value = false
   }
@@ -276,7 +320,7 @@ onMounted(() => {
 })
 
 useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
-  () => detailVisible.value || submitVisible.value || uploading.value || submitting.value || loadingFiles.value)
+  () => opening.value || detailVisible.value || submitVisible.value || uploading.value || submitting.value || loadingFiles.value)
 </script>
 
 <template>
@@ -284,7 +328,7 @@ useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
   <header class="student-heading"><h1>毕业成果</h1><p>归档清单、最终版本与公开范围管理</p></header>
 
   <div class="archive-actions">
-    <el-button type="primary" :disabled="!canSubmitArchive" @click="openSubmit">提交归档</el-button>
+    <el-button type="primary" :disabled="!canSubmitArchive" :loading="opening" @click="openSubmit">提交归档</el-button>
     <span class="hint">把最终版本的论文与源文件提交归档，提交后需学院确认</span>
   </div>
 
@@ -307,9 +351,13 @@ useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
     description="学院确认前不能设置公开范围；确认后本页会显示已归档状态。"
   />
 
+  <el-radio-group v-model="publicOnly" aria-label="成果范围" @change="switchScope">
+    <el-radio-button :value="false">我的成果</el-radio-button>
+    <el-radio-button :value="true">他人公开成果</el-radio-button>
+  </el-radio-group>
   <section v-if="loaded && !packages.length" class="page-card">
-    <el-empty description="暂无归档成果">
-      <p>答辩通过且毕业材料审核通过后，可在此提交成果归档。</p>
+    <el-empty :description="publicOnly ? '暂无他人公开的成果' : '暂无归档成果'">
+      <p v-if="!publicOnly">答辩通过且毕业材料审核通过后，可在此提交成果归档。</p>
     </el-empty>
   </section>
 
@@ -332,21 +380,27 @@ useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
     <p v-if="p.abstract" class="pkg-abstract">{{ p.abstract }}</p>
     <p v-if="p.keywords" class="pkg-keywords">关键词：{{ p.keywords }}</p>
 
-    <div v-if="p.status === 'ARCHIVED' && p.visibility === 'PRIVATE'" class="consent-row">
+    <div v-if="!publicOnly && p.status === 'ARCHIVED' && p.visibility === 'PRIVATE'" class="consent-row">
       <span class="hint">默认仅本人、导师与管理员可见。选择公开范围后其他人才可见：</span>
       <el-button size="small" plain type="primary" @click="grant(p, 'METADATA')">公开题目与摘要</el-button>
       <el-button size="small" plain type="warning" @click="grant(p, 'FULL_TEXT')">公开全文</el-button>
     </div>
-    <div v-else-if="p.status === 'ARCHIVED'" class="consent-row">
+    <div v-else-if="!publicOnly && p.status === 'ARCHIVED'" class="consent-row">
       <span class="hint">当前公开范围：{{ p.visibility_cn }}</span>
       <el-button size="small" plain type="danger" @click="revoke(p)">撤回公开</el-button>
     </div>
   </div>
 
+  <el-pagination v-if="total > 20" v-model:current-page="page" :total="total" :page-size="20"
+                 layout="prev, pager, next" @current-change="load" />
   <div v-if="fileLoadError && !submitVisible" role="status">归档资格读取失败。<el-button link type="primary" @click="loadEligibility">重试</el-button></div>
-  <el-dialog v-model="submitVisible" title="提交成果归档" width="760px" destroy-on-close>
+  <el-dialog v-model="submitVisible" title="提交成果归档" width="min(760px, 94vw)" destroy-on-close
+             :close-on-click-modal="false" :close-on-press-escape="!uploading && !submitting" :show-close="!uploading && !submitting">
+    <el-alert v-if="outdated" type="warning" :closable="false" title="归档流程已更新，请先保留需要的文字，再关闭重开核对最新申请。" />
+    <el-alert v-else-if="target?.suggested" type="info" :closable="false"
+              :title="`已从本次通过审核的毕业材料预选 ${target.suggested} 个文件，请核对题名和用途。可以取消勾选或补充。`" />
     <el-form label-width="72px" label-position="right">
-      <el-form-item label="题名"><el-input v-model="form.title" maxlength="255" show-word-limit placeholder="默认取选题题目，可留空" /></el-form-item>
+      <el-form-item label="题名"><el-input v-model="form.title" maxlength="255" show-word-limit placeholder="可选，填写最终成果题名" /></el-form-item>
       <el-form-item label="摘要"><el-input v-model="form.abstract" type="textarea" :rows="3" placeholder="可选" /></el-form-item>
       <el-form-item label="关键词"><el-input v-model="form.keywords" maxlength="500" placeholder="可选，多个用逗号分隔" /></el-form-item>
     </el-form>
@@ -404,8 +458,8 @@ useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
     </p>
 
     <template #footer>
-      <el-button @click="submitVisible = false">取消</el-button>
-      <el-button type="primary" :loading="submitting" :disabled="uploading" @click="submitArchive">提交归档</el-button>
+      <el-button :disabled="uploading || submitting" @click="submitVisible = false">取消</el-button>
+      <el-button type="primary" :loading="submitting" :disabled="uploading || outdated || !picked.length" @click="submitArchive">提交归档</el-button>
     </template>
   </el-dialog>
 

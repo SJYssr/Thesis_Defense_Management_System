@@ -5,7 +5,10 @@ import { downloadBlob } from '@/utils/download'
 const FILE_ROLE_CN: Record<string, string> = {
   THESIS: '毕业论文', DESIGN: '设计作品', SOURCE_CODE: '源代码', MANUAL: '说明文档', VIDEO: '演示视频', OTHER: '其他附件',
 }
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
+import { useReviewTarget } from '@/utils/useReviewTarget'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
+import ArchiveCreateDialog from './ArchiveCreateDialog.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { archiveApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
@@ -17,91 +20,105 @@ const loading = ref(false)
 const pendingTotal = ref(0)
 const query = reactive({ academic_year: '', keyword: '', status: '', page: 1, page_size: 20 })
 const createVisible = ref(false)
-const createForm = reactive({ cycle_id: '' as any, title: '', abstract: '', keywords: '', files: '' })
 const detail = ref<any | null>(null)
 const detailVisible = ref(false)
 
 const STATUS_TYPE: Record<string, string> = { ARCHIVED: 'success', PENDING: 'warning', REVOKED: 'danger' }
 
+const acting = ref(false)
+const opening = ref(false)
+let listRequest = 0
+let timer: ReturnType<typeof setTimeout> | undefined
+let disposed = false
+onScopeDispose(() => { disposed = true; clearTimeout(timer); listRequest++ })
+
 async function load() {
+  clearTimeout(timer)
+  const request = ++listRequest
   loading.value = true
   try {
     const res = await archiveApi.search({
       academic_year: query.academic_year || undefined,
-      keyword: query.keyword || undefined,
-      status: query.status || undefined,
-      page: query.page,
-      page_size: query.page_size,
+      keyword: query.keyword.trim() || undefined,
+      status: query.status || undefined, include_summary: true,
+      page: query.page, page_size: query.page_size,
     })
-    packages.value = res.data.items || []
-    total.value = res.data.total || 0
+    if (listRequest !== request) return
+    if (query.page > 1 && !res.data.items.length) {
+      query.page = Math.max(1, Math.ceil(res.data.total / query.page_size))
+      await load()
+      return
+    }
+    packages.value = res.data.items
+    total.value = res.data.total
+    pendingTotal.value = res.data.pending_total ?? 0
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
-}
-
-/** 待确认数量: 单独一次请求取 total, 不从当前页数据数(那只是本页条数) */
-async function loadPendingTotal() {
-  const res = await archiveApi.search({ status: 'PENDING', page: 1, page_size: 1 })
-  pendingTotal.value = res.data.total || 0
 }
 
 function search() {
   query.page = 1
-  load()
+  void load()
 }
 
-async function openDetail(p: any) {
-  const res = await archiveApi.detail(p.id)
-  detail.value = res.data
-  detailVisible.value = true
+function searchLater() {
+  listRequest++
+  clearTimeout(timer)
+  timer = setTimeout(search, 320)
 }
 
-/** 学生自助提交的归档停在 PENDING, 由管理员确认后才 ARCHIVED(才会进检索与毕业判定) */
-async function approvePackage(p: any) {
-  const { value } = await ElMessageBox.prompt(
-    '确认后归档生效: 进入检索库、可被授权下载, 并参与"已完成"统计。可填写确认意见(留空表示无意见)。',
-    '确认归档',
-    { type: 'warning', inputPlaceholder: '确认意见(可空)', inputValue: '', inputValidator: () => true },
-  )
-  await archiveApi.approve(p.id, (value || '').trim() || undefined)
-  ElMessage.success('归档已确认')
-  await Promise.all([load(), loadPendingTotal()])
+function pendingOnly() {
+  query.status = 'PENDING'
+  search()
 }
 
-async function createArchive() {
-  const files = createForm.files.split(/[,，]/).map((s) => {
-    const [file_id, file_role] = s.trim().split(':')
-    return { file_id: Number(file_id), file_role: file_role || 'OTHER' }
-  }).filter((f) => f.file_id)
-  await archiveApi.create({
-    cycle_id: Number(createForm.cycle_id), title: createForm.title, abstract: createForm.abstract,
-    keywords: createForm.keywords, files,
-  })
-  ElMessage.success('归档完成')
-  createVisible.value = false
-  await Promise.all([load(), loadPendingTotal()])
+function busy() {
+  return acting.value || opening.value || detailVisible.value || createVisible.value || !!selectedPackages.value.length
 }
 
-async function returnPackage(p: any) {
-  const { value } = await ElMessageBox.prompt('请说明需要修改的文件或内容，学生将看到这条意见。', '退回归档申请', {
-    inputType: 'textarea',
-    inputValidator: (text: string) => (Boolean(text?.trim()) && text.trim().length <= 1000) || '请填写 1 至 1000 字的修改意见',
-  })
-  await archiveApi.returnPackage(p.id, value.trim())
-  ElMessage.success('已退回修改')
-  await Promise.all([load(), loadPendingTotal()])
-}
-
-async function revokePackage(p: any) {
+async function openDetail(p: { id: number }) {
+  if (acting.value || opening.value) return
+  opening.value = true
   try {
-    await ElMessageBox.confirm('撤回后检索与下载立即失效, 归档记录保留。确认撤回?', '撤回归档', { type: 'warning' })
-  } catch {
-    return
-  }
-  await archiveApi.revokePackage(p.id)
-  ElMessage.success('已撤回')
-  await Promise.all([load(), loadPendingTotal()])
+    const res = await archiveApi.detail(p.id)
+    if (disposed || createVisible.value) return
+    detail.value = res.data
+    detailVisible.value = true
+  } finally { opening.value = false }
+}
+
+async function decide(p: any, action: 'approve' | 'return' | 'revoke') {
+  if (acting.value) return
+  acting.value = true
+  try {
+    const who = `${p.student_name}（${p.student_no}）`
+    if (action === 'revoke') {
+      await ElMessageBox.confirm(`撤回 ${who} 的归档后，检索、下载和公开授权立即失效。确认撤回？`, '撤回归档', { type: 'warning' })
+      await archiveApi.revokePackage(p.id, p.review_version)
+      ElMessage.success('已撤回')
+    } else if (action === 'return') {
+      const { value } = await ElMessageBox.prompt(`请说明 ${who} 需要修改的内容。`, '退回修改', {
+        type: 'warning', inputType: 'textarea', inputPlaceholder: '请输入退回意见',
+        inputValidator: (input: string) => !!input?.trim() && input.length <= 1000 || '请填写 1 至 1000 字的修改意见',
+      })
+      await archiveApi.returnPackage(p.id, p.review_version, value.trim())
+      ElMessage.success('已退回修改')
+    } else {
+      const { value } = await ElMessageBox.prompt(
+        `确认 ${who} 的 ${p.file_count} 个文件归档？归档将参与毕业判定，公开范围由学生决定。`,
+        '确认归档', { type: 'warning', inputPlaceholder: '确认意见（可选）', inputValue: '' })
+      await archiveApi.approve(p.id, p.review_version, value?.trim() || undefined)
+      ElMessage.success('归档已确认')
+    }
+    detailVisible.value = false
+    await load()
+  } catch (error: any) {
+    if (error?.response?.status === 409) {
+      detailVisible.value = false
+      await load()
+    }
+  } finally { acting.value = false }
 }
 
 async function exportList() {
@@ -126,24 +143,33 @@ const selectedPackages = ref<any[]>([])
 const selectedPendingArchiveIds = computed(() => selectedPackages.value.filter((p) => p.status === 'PENDING').map((p) => p.id))
 
 async function batchApprove() {
-  if (!selectedPendingArchiveIds.value.length) return
+  const pending = selectedPackages.value.filter(p => p.status === 'PENDING')
+  if (!pending.length || acting.value) return
+  acting.value = true
   try {
     const { value } = await ElMessageBox.prompt(
-      `确认批量归档选中的 ${selectedPendingArchiveIds.value.length} 个待确认归档包？可填写统一确认意见（可留空）。`,
-      '批量确认归档',
-      { type: 'warning', inputPlaceholder: '统一确认意见(可空)', inputValue: '', inputValidator: () => true },
-    )
-    const res: any = await archiveApi.batchApprove(selectedPendingArchiveIds.value, (value || '').trim() || undefined)
-    ElMessage.success(res?.message || '批量归档完成')
+      `确认归档选中的 ${pending.length} 份申请？系统会逐份复核资格和版本。`,
+      '批量确认归档', { type: 'warning', inputPlaceholder: '统一确认意见（可选）', inputValue: '' })
+    const versions = Object.fromEntries(pending.map(p => [p.id, p.review_version]))
+    const { data } = await archiveApi.batchApprove(pending.map(p => p.id), versions, value?.trim() || undefined)
     selectedPackages.value = []
-    await Promise.all([load(), loadPendingTotal()])
-  } catch { /* 取消或失败 */ }
+    await load()
+    if (data.failed) {
+      const errors = data.errors.map((e: { id: number; reason: string }) => {
+        const student = pending.find(p => p.id === e.id)
+        return `${student?.student_name}（${student?.student_no}）${e.reason}`
+      })
+      await ElMessageBox.alert(errors.join('；'), `成功 ${data.succeeded.length} 份，需处理 ${data.failed} 份`, { type: 'warning' })
+    } else ElMessage.success(`已确认 ${data.succeeded.length} 份归档`)
+  } catch { /* 取消或请求层已提示 */ }
+  finally { acting.value = false }
 }
 
-onMounted(async () => {
-  const { data } = await academicYearApi.list()
-  years.value = data.years
-  await Promise.all([load(), loadPendingTotal()])
+useReviewTarget(busy, p => { void openDetail(p) })
+useWorkflowRefresh(load, () => busy() || loading.value)
+onMounted(() => {
+  void load()
+  void academicYearApi.list().then(({ data }) => { years.value = data.years })
 })
 </script>
 
@@ -153,9 +179,9 @@ onMounted(async () => {
       <div class="tab-bar">
         <div class="tabs">
           <div class="tab active">成果归档</div>
-          <el-tag v-if="pendingTotal > 0" type="warning" effect="plain" class="pending-tag">
+          <el-button v-if="pendingTotal > 0" type="warning" plain size="small" class="pending-tag" @click="pendingOnly">
             {{ pendingTotal }} 条待确认
-          </el-tag>
+          </el-button>
         </div>
         <div class="tab-actions">
           <el-button v-if="selectedPendingArchiveIds.length" type="success" plain @click="batchApprove">
@@ -174,7 +200,7 @@ onMounted(async () => {
           <el-option label="待确认" value="PENDING" />
           <el-option label="已归档" value="ARCHIVED" /><el-option label="已撤回" value="REVOKED" />
         </el-select>
-        <el-input v-model="query.keyword" placeholder="学号/姓名/课题" clearable style="width: 200px" @keyup.enter="search" />
+        <el-input v-model="query.keyword" placeholder="学号/姓名/课题" clearable style="width: 200px" @input="searchLater" @keyup.enter="search" />
         <el-button type="primary" @click="search">查询</el-button>
       </div>
 
@@ -204,9 +230,9 @@ onMounted(async () => {
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openDetail(row)">文件</el-button>
             <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="primary" :loading="zippingId === row.id" @click="exportZip(row)">打包ZIP</el-button>
-            <el-button v-if="row.status === 'PENDING'" size="small" text type="success" @click="approvePackage(row)">确认归档</el-button>
-            <el-button v-if="row.status === 'PENDING'" size="small" text type="warning" @click="returnPackage(row)">退回修改</el-button>
-            <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="danger" @click="revokePackage(row)">撤回</el-button>
+            <el-button v-if="row.status === 'PENDING'" size="small" text type="success" @click="decide(row, 'approve')">确认归档</el-button>
+            <el-button v-if="row.status === 'PENDING'" size="small" text type="warning" @click="decide(row, 'return')">退回修改</el-button>
+            <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="danger" @click="decide(row, 'revoke')">撤回</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -224,8 +250,9 @@ onMounted(async () => {
       </div>
     </div>
 
-    <el-dialog v-model="detailVisible" title="归档文件" width="680px" destroy-on-close>
+    <el-dialog v-model="detailVisible" title="归档文件" width="min(680px, 95vw)" destroy-on-close>
       <template v-if="detail">
+        <strong>{{ detail.student_name }} · {{ detail.student_no }} · {{ detail.academic_year }} 学年 · {{ detail.status_cn }}</strong>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px">
           <p class="d-title" style="margin:0">{{ detail.title || detail.topic_title }}</p>
           <el-button v-if="detail.can_download" size="small" type="primary" plain :loading="zippingId === detail.id" @click="exportZip(detail)">一键打包 ZIP（含 SHA-256 清单）</el-button>
@@ -242,27 +269,15 @@ onMounted(async () => {
           </el-table-column>
         </el-table>
       </template>
-    </el-dialog>
-
-    <el-dialog v-model="createVisible" title="新建归档包" width="560px" destroy-on-close>
-      <el-alert type="info" :closable="false" style="margin-bottom: 14px"
-                title="前置校验: 正式结论已发布且通过 + 毕业材料审核通过, 不满足将被拒绝" />
-      <el-alert type="warning" :closable="false" style="margin-bottom: 14px"
-                title="学生可在毕业成果页自助提交归档, 提交后在此确认即可; 本入口用于学院代学生补录。" />
-      <el-form label-width="90px">
-        <el-form-item label="流程ID"><el-input v-model="createForm.cycle_id" placeholder="graduation_cycle.id" style="width: 200px" /></el-form-item>
-        <el-form-item label="成果题名"><el-input v-model="createForm.title" /></el-form-item>
-        <el-form-item label="摘要"><el-input v-model="createForm.abstract" type="textarea" :rows="3" /></el-form-item>
-        <el-form-item label="关键词"><el-input v-model="createForm.keywords" /></el-form-item>
-        <el-form-item label="文件清单">
-          <el-input v-model="createForm.files" placeholder="file_id:角色, 如 1:THESIS,2:SOURCE_CODE" />
-        </el-form-item>
-      </el-form>
       <template #footer>
-        <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" @click="createArchive">归档</el-button>
+        <el-button @click="detailVisible = false">关闭</el-button>
+        <template v-if="detail?.status === 'PENDING'">
+          <el-button type="warning" plain :disabled="acting" @click="decide(detail, 'return')">退回修改</el-button>
+          <el-button type="primary" :disabled="acting" @click="decide(detail, 'approve')">确认归档</el-button>
+        </template>
       </template>
     </el-dialog>
+    <ArchiveCreateDialog v-model="createVisible" :year="query.academic_year" :file-roles="FILE_ROLE_CN" @done="search" />
   </div>
 </template>
 
