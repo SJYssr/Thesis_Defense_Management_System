@@ -8,7 +8,7 @@ _STAGES = {
 _PAGES = {
     "STUDENT": {
         **_STAGES, "TOPIC_FULL": "topics", "TOPIC_PROPOSAL": "topics", "TOPIC_SELECTION": "selection", "TOPIC_CHANGE": "selection",
-        "GRADUATION_MATERIAL": "material", "TASK_BOOK": "task-book", "GUIDANCE_RECORD": "guidance",
+        "GRADUATION_MATERIAL": "material", "MATERIAL_APPROVED": "progress", "TASK_BOOK": "task-book", "GUIDANCE_RECORD": "guidance",
         "STAGE_TASK": "my-tasks", "DEFENSE_SESSION": "my-defense", "DEFENSE_ASSIGNMENT": "my-defense", "DEFENSE_RESULT": "my-defense",
         "DEFENSE_DEFERRAL": "my-defense", "ARCHIVE_PACKAGE": "my-archive",
     },
@@ -19,7 +19,7 @@ _PAGES = {
     },
     "ADMIN": {
         **_STAGES, "TOPIC": "topics", "TOPIC_CHANGE": "selections", "ARCHIVE_PACKAGE": "archive",
-        "DEFENSE_ASSIGNMENT": "score-review", "DEFENSE_SESSION": "defense-schedule",
+        "DEFENSE_ELIGIBILITY": "defense-schedule", "DEFENSE_ASSIGNMENT": "score-review", "DEFENSE_SESSION": "defense-schedule",
         "DEFENSE_DEFERRAL": "defense-schedule", "EXCELLENCE": "excellence",
     },
 }
@@ -31,6 +31,8 @@ def workflow_path(role: str, business_type: str | None, record_id: int | None = 
     if not page:
         return None
     path = f"/{role.lower()}/{page}"
+    if role == "ADMIN" and business_type == "DEFENSE_ELIGIBILITY" and type(record_id) is int and 0 < record_id < 2**53:
+        return f"{path}?candidate={record_id}"
     detail = (business_type in _STAGES or business_type == "DEFENSE_ASSIGNMENT"
               or (role == "TEACHER" and business_type in ("GUIDANCE_RECORD", "TASK_BOOK_CYCLE", "TOPIC_PROPOSAL"))
               or (role == "ADMIN" and business_type in ("ARCHIVE_PACKAGE", "DEFENSE_SESSION", "TOPIC")))

@@ -44,7 +44,7 @@ export const defenseApi = {
   // PUBLISHED|IN_PROGRESS -> FINISHED; 非法状态返回 40003
   finish: (id: number) => request.post(`/defense-sessions/${id}/finish`),
   cancel: (id: number, reason: string) => request.post(`/defense-sessions/${id}/cancel`, { change_reason: reason }),
-  addAssignments: (id: number, cycle_ids: number[]) => request.post(`/defense-sessions/${id}/assignments`, { cycle_ids }),
+  addAssignments: (id: number, cycle_ids: number[], source: 'manual' | 'qualified' | 'handoff' | 'retake' = 'manual') => request.post(`/defense-sessions/${id}/assignments`, { cycle_ids, source }),
   removeAssignment: (sessionId: number, assignmentId: number) =>
     request.delete(`/defense-sessions/${sessionId}/assignments/${assignmentId}`),
   setSeat: (assignmentId: number, data: { seat_status: string; remark?: string }) =>
@@ -56,7 +56,7 @@ export const defenseApi = {
   mine: () => request.get('/defense-sessions/mine'),
   retakeCandidates: (params?: { academic_year?: string; stage?: string }) =>
     request.get('/defense-sessions/retake-candidates', { params }),
-  eligibilityCheck: (params?: { academic_year?: string; stage?: string }) =>
+  eligibilityCheck: (params?: { academic_year?: string; stage?: string; cycle_id?: number }) =>
     request.get('/defense-sessions/eligibility-check', { params }),
   acknowledge: (assignmentId: number, revision: number) => request.post(`/defense-assignments/${assignmentId}/acknowledge`, { revision }),
 }

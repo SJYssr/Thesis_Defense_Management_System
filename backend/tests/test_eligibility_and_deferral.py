@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -26,7 +26,7 @@ from app.models.business import (
     OpeningReport,
     TaskBook,
 )
-from app.models.defense import DefenseAssignment, DefenseSession
+from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSession
 from app.models.system import SystemConfig
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.defense.router import router as defense_router
@@ -139,11 +139,109 @@ class EligibilityAndDeferralTests(unittest.TestCase):
             self.s2 = CurrentUser(id=u_s2.id, username="s2", real_name="未达标生", role="STUDENT", profile_id=sp2.id)
             self.asgn1_id = asgn1.id
             self.c1_id = c1.id
+            self.c2_id = c2.id
         finally:
             db.close()
 
     def tearDown(self) -> None:
         self.engine.dispose()
+
+    def test_prior_year_and_mismatched_topic_cannot_satisfy_current_requirements(self):
+        self.current_user = self.admin
+        with self.SessionLocal() as db:
+            c = db.get(GraduationCycle, self.c2_id)
+            old = GraduationCycle(student_id=c.student_id, academic_year="2024-2025", teacher_id=c.teacher_id,
+                                  topic_id=c.topic_id, status="COMPLETED")
+            db.add(old)
+            db.flush()
+            linked = dict(cycle_id=old.id, student_id=c.student_id, teacher_id=c.teacher_id, topic_id=c.topic_id)
+            db.add_all([TaskBook(**linked, status="ACKNOWLEDGED"),
+                        OpeningReport(**linked, title="往届通过", status="APPROVED"),
+                        MidtermReport(**linked, status="APPROVED"),
+                        FinalDefense(**linked, status="APPROVED"),
+                        GraduationMaterial(**linked, status="APPROVED", plagiarism_rate=1.0)])
+            for week in (1, 2):
+                db.add(GuidanceRecord(cycle_id=old.id, student_id=c.student_id, teacher_id=c.teacher_id,
+                                      week_no=week, guidance_date=date.today(), student_summary="往届", status="CONFIRMED"))
+            db.scalar(select(TaskBook).where(TaskBook.cycle_id == self.c1_id)).topic_id = c.topic_id
+            db.commit()
+        report = self.client.get("/api/v1/defense-sessions/eligibility-check").json()["data"]
+        by_no = {r["student_no"]: r["checks"] for r in report["items"]}
+        self.assertFalse(by_no["S001"]["task_book_ok"])
+        checks = by_no["S002"]
+        self.assertFalse(checks["task_book_ok"])
+        self.assertEqual(checks["guidance_count"], 0)
+        self.assertFalse(checks["stage_reports_ok"])
+        self.assertEqual(checks["plagiarism_rate"], 38)
+
+    def _prepare_waiting(self):
+        from app.shared import state_machine as sm
+
+        self.current_user = self.admin
+        with self.SessionLocal() as db:
+            db.delete(db.get(DefenseAssignment, self.asgn1_id))
+            material = db.scalar(select(GraduationMaterial).where(GraduationMaterial.cycle_id == self.c1_id))
+            sm.transition(db, sm.MATERIAL, material, "approve", self.t1, comment="已复核")
+            db.commit()
+        start = datetime.now() + timedelta(days=4)
+        return {"academic_year": "2025-2026", "stage": "FINAL", "starts_at": start.isoformat(),
+                "ends_at": (start + timedelta(hours=2)).isoformat(), "location": "第一教室", "capacity": 1}
+
+    def test_target_filters_conflicts_blind_review_and_capacity_and_rechecks_rules(self):
+        body = self._prepare_waiting()
+        base = "/api/v1/defense-sessions"
+        def draft(**kw):
+            return self.client.post(base, json={**body, **kw}).json()["data"]["id"]
+
+        suitable = draft()
+        blind = draft(is_blind=True)
+        full = draft()
+        old = draft(starts_at=(datetime.now() - timedelta(days=2)).isoformat(),
+                    ends_at=(datetime.now() - timedelta(days=1)).isoformat())
+        self.assertNotEqual(old, suitable)
+        with self.SessionLocal() as db:
+            db.add(DefenseExaminer(session_id=blind, teacher_id=self.t1.profile_id, examiner_role="CHAIR"))
+            db.add(DefenseAssignment(session_id=full, cycle_id=self.c2_id, seat_status="SCHEDULED"))
+            db.commit()
+        query = f"{base}/eligibility-check?cycle_id={self.c1_id}"
+        self.current_user = self.t1
+        self.assertEqual(self.client.get(query).status_code, 403)
+        self.current_user = self.admin
+        report = self.client.get(query).json()["data"]
+        self.assertEqual([row["id"] for row in report["drafts"]], [suitable])
+        self.assertTrue(report["items"][0]["awaiting_schedule"])
+        other = draft(stage="OPENING")
+        with self.SessionLocal() as db:
+            assignment = DefenseAssignment(session_id=other, cycle_id=self.c1_id, seat_status="SCHEDULED")
+            db.add(assignment)
+            db.commit()
+            self.assertEqual(self.client.get(query).json()["data"]["drafts"], [])
+            db.delete(assignment)
+            db.scalar(select(SystemConfig).where(SystemConfig.key == "min_guidance_records")).value = "3"
+            db.commit()
+        for mode in ("qualified", "handoff"):
+            response = self.client.post(f"{base}/{suitable}/assignments",
+                                        json={"cycle_ids": [self.c1_id], "source": mode})
+            self.assertEqual(response.status_code, 409)
+        item = self.client.get(query).json()["data"]["items"][0]
+        self.assertTrue(item["awaiting_schedule"])
+        self.assertFalse(item["all_passed"])
+        with self.SessionLocal() as db:
+            self.assertIsNone(db.scalar(select(DefenseAssignment.id).where(DefenseAssignment.cycle_id == self.c1_id)))
+
+    def test_create_and_enroll_is_atomic_and_cancellation_restores_task(self):
+        body = {**self._prepare_waiting(), "candidate_cycle_id": self.c1_id}
+        base = "/api/v1/defense-sessions"
+        query = f"{base}/eligibility-check?cycle_id={self.c1_id}"
+        draft = self.client.post(base, json=body).json()["data"]
+        self.assertEqual(draft["assignments"][0]["cycle_id"], self.c1_id)
+        self.assertFalse(self.client.get(query).json()["data"]["items"][0]["awaiting_schedule"])
+        self.assertEqual(self.client.post(base, json=body).status_code, 409)
+        with self.SessionLocal() as db:
+            self.assertEqual(db.scalar(select(func.count(DefenseSession.id))), 2)
+            self.assertEqual(db.scalar(select(func.count(DefenseAssignment.id))), 1)
+        self.assertEqual(self.client.post(f"{base}/{draft['id']}/cancel", json={"change_reason": "另排场次"}).status_code, 200)
+        self.assertTrue(self.client.get(query).json()["data"]["items"][0]["awaiting_schedule"])
 
     def test_eligibility_and_deferral_workflow(self) -> None:
         # 1. 红绿灯资格审查

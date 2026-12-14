@@ -31,6 +31,7 @@ from app.models.system import ReviewRecord, SysFile
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import state_machine as sm
 from app.shared import sysconfig
+from app.shared.defense_queue import scheduling_queue
 from app.shared.events import push_notification
 from app.shared.progress import ProgressService
 from app.shared.query import paginate, time_range_conditions
@@ -38,6 +39,7 @@ from app.shared.review_list import review_page
 from app.shared.storage import read_upload, storage
 from app.shared.upload_policy import ensure_daily_quota, max_upload_size_mb, normalize_business
 from app.shared.workflow import GraduationWorkflowService
+from app.shared.workflow_notifications import notify_workflow
 from app.tasks.dispatcher import index_uploaded_material
 
 router = APIRouter(prefix="/student/material", tags=["Material-Student"])
@@ -140,7 +142,7 @@ def _next_thesis_version(db: Session, student_id: int) -> int:
     return int(latest or 0) + 1
 
 
-# ---------- 列表过滤(§9/D10: 全量下推 SQL, 先过滤后分页) ----------
+# ---------- 列表过滤(`9/D10: 全量下推 SQL, 先过滤后分页) ----------
 
 # keyword 模糊匹配三条路径: 学生姓名(real_name) / 学号(student_no) / 题目名(topic.title).
 # 关联路径: graduation_material.student_id → student_profile.id → sys_user.id,
@@ -149,7 +151,7 @@ KEYWORD_FIELDS = (SysUser.real_name, StudentProfile.student_no, GraduationTopic.
 
 
 def _list_stmt():
-    """教师/管理员列表基础语句: 学生姓名/学号/题目名既要展示也要能关键字过滤(§9)."""
+    """教师/管理员列表基础语句: 学生姓名/学号/题目名既要展示也要能关键字过滤(`9)."""
     return (
         select(GraduationMaterial)
         .outerjoin(StudentProfile, StudentProfile.id == GraduationMaterial.student_id)
@@ -562,13 +564,22 @@ def _review_material(db: Session, material_id: int, user: CurrentUser,
         GraduationWorkflowService.on_stage_approved(db, m.student_id, ProcessStage.MATERIAL, cycle_id=m.cycle_id)
     else:
         ProgressService.recompute(db, m.student_id, cycle_id=m.cycle_id)
-    student_user_id = db.execute(select(StudentProfile.user_id).where(StudentProfile.id == m.student_id)).scalar()
-    result_cn = {"approve": "通过，请在「毕业成果」查看归档条件", "reject": "被驳回",
+    approved = decision == "approve"
+    result_cn = {"approve": "通过，请在「毕设进度」查看答辩安排和下一步", "reject": "被驳回",
                  "request_revision": "被要求修改后重新提交"}[decision]
-    push_notification(db, user_id=student_user_id, type="REVIEW_RESULT",
-                      title="毕业材料审核结果",
-                      content=f"您的毕业材料已{result_cn}。意见: {comment or '无'}",
-                      business_type=BusinessType.GRADUATION_MATERIAL.value, business_id=m.id)
+    notify_workflow(db, student_id=m.student_id, category="REVIEW_RESULT", title="毕业材料审核结果",
+                    content=f"您的毕业材料已{result_cn}。意见：{comment or '无'}",
+                    business_type="MATERIAL_APPROVED" if approved else BusinessType.GRADUATION_MATERIAL.value,
+                    business_id=m.id)
+    if approved and m.cycle_id:
+        try:
+            with db.begin_nested():
+                waiting = scheduling_queue().subquery()
+                if db.scalar(select(waiting.c.record_id).where(waiting.c.record_id == m.cycle_id)):
+                    notify_workflow(db, admins=True, business_type="DEFENSE_ELIGIBILITY", business_id=m.cycle_id,
+                                    title="终期答辩待排期", content="毕业材料已通过，请核对该生的答辩资格并安排场次。")
+        except Exception as exc:
+            logger.warning("排期待办通知未发送 material=%s error=%s", m.id, type(exc).__name__)
     db.commit()
     return _material_item(db, m)
 

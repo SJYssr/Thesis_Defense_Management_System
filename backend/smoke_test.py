@@ -88,7 +88,7 @@ target = next((o for o in openings if o["student_no"] == "20230001"), None)
 check("教师1能看到自己学生的开题", target is not None)
 if target:
     r = client.get(f"{BASE}/teacher/opening-reports/{target['id']}", headers=auth(t2))
-    # P1-A §8: 该场次答辩评委可拿到只读视图(can_edit=False, is_examiner=True); 非评委仍是 40400。
+    # P1-A `8: 该场次答辩评委可拿到只读视图(can_edit=False, is_examiner=True); 非评委仍是 40400。
     # 两种语义都接受, 但"非导师永远不能编辑"这条对象级权限必须在。
     body = r.json()
     ok = body["code"] == 40400 or (body["code"] == 0 and body["data"].get("can_edit") is False
@@ -1056,6 +1056,18 @@ workflow_call("POST", f"{review_path}/approve", t1,
 progress = workflow_call("GET", "/student/progress", s7)
 check("仅材料通过不能判定毕业", progress["progress_percent"] <= 90 and not progress.get("completed_at"))
 cycle_id = progress["formal_defense"]["cycle_id"]
+candidate_path = f"/admin/defense-schedule?candidate={cycle_id}"
+check("材料通过提示学生查看进度", any(n["path"] == "/student/progress" and n["title"] == "毕业材料审核结果"
+                                for n in workflow_call("GET", "/notifications", s7)["items"]))
+check("材料通过直接通知教务核对资格", any(n["path"] == candidate_path for n in workflow_call("GET", "/notifications", admin)["items"]))
+
+
+def pending_scheduling():
+    rows = workflow_call("GET", "/dashboard/admin-activity", admin, params={"kind": "schedule"})
+    return any(item["path"] == candidate_path for item in rows["todos"])
+
+
+check("未排期学生自动出现在教务待办", pending_scheduling())
 session = workflow_call("POST", "/defense-sessions", admin, json={
     "academic_year": year, "stage": "FINAL", "title": "完整毕业链路正式答辩",
     "starts_at": (datetime.now() - timedelta(minutes=1)).isoformat(timespec="seconds"),
@@ -1068,7 +1080,18 @@ for teacher_id, role in [(1, "CHAIR"), (2, "EXAMINER")]:
                   json={"teacher_id": teacher_id, "examiner_role": role})
 no_students = workflow_call("GET", f"/defense-sessions/{session}", admin)["preflight"]
 check("空名单自动提示", no_students["pass"] and bool(no_students["warnings"]))
-seat = workflow_call("POST", f"/defense-sessions/{session}/assignments", admin, json={"cycle_ids": [cycle_id]})["added"][0]
+enrollment = workflow_call("GET", "/defense-sessions/eligibility-check", admin, params={"cycle_id": cycle_id})
+check("资格核对锁定一位学生并建议可用场次", len(enrollment["items"]) == 1 and enrollment["items"][0]["awaiting_schedule"]
+      and any(x["id"] == session and x["remaining"] == 2 for x in enrollment.get("drafts", [])))
+seat = workflow_call("POST", f"/defense-sessions/{session}/assignments", admin,
+                     json={"cycle_ids": [cycle_id], "source": "handoff"})["added"][0]
+check("排入草稿后自动消除排期待办", not pending_scheduling())
+stale_draft = client.post(f"{BASE}/defense-sessions", headers=auth(admin), json={
+    "academic_year": year, "stage": "FINAL", "title": "不应留下重复空草稿", "candidate_cycle_id": cycle_id,
+    "starts_at": (datetime.now() + timedelta(days=10)).isoformat(timespec="seconds"),
+    "ends_at": (datetime.now() + timedelta(days=10, hours=2)).isoformat(timespec="seconds")})
+check("过期入口不能再建场并排入，事务中没有残留空场次", stale_draft.status_code == 409 and workflow_call(
+    "GET", "/defense-sessions", admin, params={"keyword": "不应留下重复空草稿"})["total"] == 0)
 drafts = workflow_call("GET", "/defense-sessions/mine", s7)
 check("草稿排期对学生不可见", all(item["id"] != session for item in drafts))
 stale_session = client.post(f"{BASE}/defense-sessions/{session}/publish", headers=auth(admin),

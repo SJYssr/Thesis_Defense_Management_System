@@ -13,7 +13,7 @@ from app.models.business import (
     TopicSelection,
 )
 from app.models.defense import ArchivePackage
-from app.shared.defense_queue import score_queue
+from app.shared.defense_queue import scheduling_queue, score_queue
 from app.shared.query import paginate
 
 TASKS = {
@@ -23,6 +23,7 @@ TASKS = {
     "final": ("终期审核", "FINAL_DEFENSE"),
     "material": ("毕业材料", "GRADUATION_MATERIAL"),
     "topic": ("题目审核", "TOPIC"),
+    "schedule": ("排期核对", "DEFENSE_ELIGIBILITY"),
     "score": ("成绩核对", "DEFENSE_ASSIGNMENT"),
     "archive": ("归档审核", "ARCHIVE_PACKAGE"),
 }
@@ -36,7 +37,10 @@ def admin_tasks():
                       since.label("since"), title.label("title")).where(*conditions)
 
     grades = score_queue().subquery()
+    waiting = scheduling_queue().subquery()
     return union_all(
+        select(literal("schedule").label("kind"), waiting.c.record_id, waiting.c.student_id,
+               waiting.c.since, cast(null(), String).label("title")),
         project("selection", TopicSelection, TopicSelection.created_at, TopicSelection.status == "PENDING",
                 TopicSelection.active_flag == 1),
         *(project(kind, model, func.coalesce(model.submitted_at, model.created_at), model.status == "SUBMITTED")
