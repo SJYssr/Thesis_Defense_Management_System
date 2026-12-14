@@ -93,6 +93,7 @@ class SaveRequest(BaseModel):
 
 
 class ReviewRequest(BaseModel):
+    expected_version: int | None = Field(default=None, ge=0, description="打开审核页时看到的提交版本")
     comment: str | None = Field(default=None, max_length=500)
     score: int | None = Field(default=None, ge=0, le=100, description="终期评分(已废弃, 仅兼容旧调用)")
     decision: REVIEW_DECISION | None = Field(
@@ -157,11 +158,7 @@ def make_teacher_router(cfg: StageConfig, path: str) -> APIRouter:
     @router.get("/{report_id}")
     def get_report(report_id: int, user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
         view = engine.get_for_review(db, report_id, user.profile_id)
-        item = engine._list_item(db, view.report)
-        item["can_edit"] = view.can_edit
-        item["is_examiner"] = view.is_examiner
-        item["review_history"] = engine.review_history(db, view.report.student_id, report_id=view.report.id)
-        return ResponseUtil.success(item)
+        return ResponseUtil.success(engine.review_detail(db, view))
 
     @router.get("/{report_id}/versions")
     def get_report_versions(report_id: int, user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
@@ -183,7 +180,7 @@ def make_teacher_router(cfg: StageConfig, path: str) -> APIRouter:
     def approve(report_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_teacher),
                 db: Session = Depends(get_db)):
         return ResponseUtil.success(
-            engine.review(db, report_id, user.id, user.role, comment=body.comment,
+            engine.review(db, report_id, user.id, user.role, comment=body.comment, expected_version=body.expected_version,
                           teacher_profile_id=user.profile_id, score=body.score, decision="approve")
         )
 
@@ -192,7 +189,7 @@ def make_teacher_router(cfg: StageConfig, path: str) -> APIRouter:
                db: Session = Depends(get_db)):
         decision = "request_revision" if body.decision == "request_revision" else "reject"
         return ResponseUtil.success(
-            engine.review(db, report_id, user.id, user.role, comment=body.comment,
+            engine.review(db, report_id, user.id, user.role, comment=body.comment, expected_version=body.expected_version,
                           teacher_profile_id=user.profile_id, decision=decision)
         )
 
@@ -214,11 +211,7 @@ def make_admin_router(cfg: StageConfig, path: str) -> APIRouter:
     @router.get("/{report_id}")
     def get_report(report_id: int, _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
         view = engine.get_for_review(db, report_id, None)
-        item = engine._list_item(db, view.report)
-        item["can_edit"] = view.can_edit
-        item["is_examiner"] = view.is_examiner
-        item["review_history"] = engine.review_history(db, view.report.student_id, report_id=view.report.id)
-        return ResponseUtil.success(item)
+        return ResponseUtil.success(engine.review_detail(db, view))
 
     @router.get("/{report_id}/versions")
     def get_report_versions(report_id: int, _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
@@ -240,7 +233,7 @@ def make_admin_router(cfg: StageConfig, path: str) -> APIRouter:
     def approve(report_id: int, body: ReviewRequest, user: CurrentUser = Depends(require_admin),
                 db: Session = Depends(get_db)):
         return ResponseUtil.success(
-            engine.review(db, report_id, user.id, user.role, comment=body.comment, decision="approve")
+            engine.review(db, report_id, user.id, user.role, comment=body.comment, expected_version=body.expected_version, decision="approve")
         )
 
     @router.post("/{report_id}/reject")
@@ -248,7 +241,7 @@ def make_admin_router(cfg: StageConfig, path: str) -> APIRouter:
                db: Session = Depends(get_db)):
         decision = "request_revision" if body.decision == "request_revision" else "reject"
         return ResponseUtil.success(
-            engine.review(db, report_id, user.id, user.role, comment=body.comment, decision=decision)
+            engine.review(db, report_id, user.id, user.role, comment=body.comment, expected_version=body.expected_version, decision=decision)
         )
 
     return router

@@ -838,6 +838,8 @@ for student_path, teacher_path, fields in [
         revision = workflow_call("GET", "/dashboard/home", s7)["next_action"]
         check("退回后首页显示具体导师意见并直达修改", revision["route"] == "/student/opening"
               and "补充技术路线" in revision["description"])
+        returned = workflow_call("GET", f"/student/{student_path}", s7)
+        check("退回后自动关联被审版本", returned["revision"]["version"] == 1 and returned["revision"]["has_snapshot"])
         content["technical_route"] = "先梳理选题和开题审核流程，再设计状态机并验证返回值。"
         workflow_call("POST", f"/student/{student_path}", s7, json={"content": content})
         check("暂存修改后首页仍保留导师要求", "补充技术路线" in
@@ -845,7 +847,14 @@ for student_path, teacher_path, fields in [
         workflow_call("POST", f"/student/{student_path}/submit", s7)
         versions = workflow_call("GET", f"/student/{student_path}/versions", s7)
         check("退回修改后保留两份提交版本", len(versions) == 2, str(versions)[:100])
-    workflow_call("POST", f"/teacher/{teacher_path}/{saved['id']}/approve", t1, json={"comment": "审核通过"})
+        reviewed = workflow_call("GET", f"/teacher/{teacher_path}/{saved['id']}", t1)
+        check("教师打开重交记录可见退回意见和真实改动", reviewed["revision"]["comment"] == "补充技术路线后重新提交"
+              and [f["field"] for f in reviewed["revision"]["fields"] if f["state"] == "changed"] == ["technical_route"])
+        stale = client.post(f"{BASE}/teacher/{teacher_path}/{saved['id']}/approve", headers=auth(t1),
+                            json={"expected_version": 1, "comment": "旧版本不应生效"})
+        check("旧窗口不能审批新提交的第二版", stale.status_code == 409 and stale.json()["code"] == 40900)
+    workflow_call("POST", f"/teacher/{teacher_path}/{saved['id']}/approve", t1,
+                  json={"comment": "审核通过", "expected_version": 2 if student_path == "opening-report" else 1})
 
 thesis_bytes = ("全流程论文检索标识星海。系统使用FastAPI实现业务接口，Redis完成向量检索，"
                 "采用学生标识隔离论文数据，并以状态机处理正式评分和归档。" * 20).encode("utf-8")

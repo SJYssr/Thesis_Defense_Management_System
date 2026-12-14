@@ -133,14 +133,14 @@ export const stageApi = {
   teacherExportDocx: (stage: string, id: number) =>
     request.get(`${STAGE_API[stage].teacherBase}/${id}/export-docx`, { responseType: 'blob' }),
   // 注意: score 参数已废弃 —— P1-A 起后端 materials/stages 审核不再写 FinalDefense.score，
-  // 正式成绩唯一真源是 DefenseResult.score。这里只传 { comment, decision }。
-  approve: (stage: string, id: number, comment?: string) =>
+  // 正式成绩唯一真源是 DefenseResult.score。提交审核时携带打开页面的版本，防止审批另一版。
+  approve: (stage: string, id: number, comment?: string, version?: number) =>
     request.post(`${STAGE_API[stage].teacherBase}/${id}/approve`, {
-      comment,
+      comment, expected_version: version,
       decision: 'approve' as StageDecision,
     }),
-  reject: (stage: string, id: number, comment?: string, decision: 'reject' | 'request_revision' = 'reject') =>
-    request.post(`${STAGE_API[stage].teacherBase}/${id}/reject`, { comment, decision }),
+  reject: (stage: string, id: number, comment?: string, decision: 'reject' | 'request_revision' = 'reject', version?: number) =>
+    request.post(`${STAGE_API[stage].teacherBase}/${id}/reject`, { comment, decision, expected_version: version }),
   adminList: (stage: string, params: Record<string, unknown>, signal?: AbortSignal) => request.get(STAGE_API[stage].adminBase, { params, signal }),
   adminDetail: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].adminBase}/${id}`, { signal }),
   adminVersions: (stage: string, id: number) => request.get(`${STAGE_API[stage].adminBase}/${id}/versions`),
@@ -148,13 +148,13 @@ export const stageApi = {
     request.get(`${STAGE_API[stage].adminBase}/${id}/diff`, { params: { from_v, to_v } }),
   adminExportDocx: (stage: string, id: number) =>
     request.get(`${STAGE_API[stage].adminBase}/${id}/export-docx`, { responseType: 'blob' }),
-  adminApprove: (stage: string, id: number, comment?: string) =>
+  adminApprove: (stage: string, id: number, comment?: string, version?: number) =>
     request.post(`${STAGE_API[stage].adminBase}/${id}/approve`, {
-      comment,
+      comment, expected_version: version,
       decision: 'approve' as StageDecision,
     }),
-  adminReject: (stage: string, id: number, comment?: string, decision: 'reject' | 'request_revision' = 'reject') =>
-    request.post(`${STAGE_API[stage].adminBase}/${id}/reject`, { comment, decision }),
+  adminReject: (stage: string, id: number, comment?: string, decision: 'reject' | 'request_revision' = 'reject', version?: number) =>
+    request.post(`${STAGE_API[stage].adminBase}/${id}/reject`, { comment, decision, expected_version: version }),
 }
 
 // ---------- 毕业材料 ----------

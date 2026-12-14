@@ -5,6 +5,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { stageApi } from '@/api/business'
 import { aiEnabled } from '@/stores/app'
 import AiSuggestion from '@/components/AiSuggestion.vue'
+import RevisionPanel from '@/components/RevisionPanel.vue'
+import RevisionFollowups from '@/components/RevisionFollowups.vue'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import SubmissionWindowNotice from '@/components/SubmissionWindowNotice.vue'
@@ -144,13 +146,19 @@ const writtenLength = computed(() => primaryFields.reduce((length, field) => {
 }, 0))
 const precheckPayload = computed(() =>
   canEdit.value && operation.value !== 'submit' && writtenLength.value > 0
-    ? { stage, content: { ...form } }
+    ? {
+        stage, content: { ...form },
+        ...(view.value?.revision ? { report_id: view.value.id, version: view.value.current_version } : {}),
+      }
     : null,
 )
 const missingRequired = computed(() => primaryFields.filter(f => f.required && !form[f.key]?.trim()))
 
 function focusField(key: string) {
-  document.getElementById(`stage-field-${key}`)?.focus()
+  const target = document.getElementById(`stage-field-${key}`)
+  if (!target) return
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  target.focus({ preventScroll: true })
 }
 
 watch([precheckPayload, aiEnabled], () => {
@@ -312,14 +320,16 @@ onBeforeUnmount(() => { mounted = false })
           :record-id="view.id" :cycle-id="view.cycle_id" :busy="!!operation" :read="() => stageApi.view(stage)"
           @checked="view.submission_block = $event"
         />
+        <RevisionPanel v-if="view.revision && canEdit" :revision="view.revision" :fields="conf.fields"
+          :draft="form" :versions="versions" @locate="focusField" />
         <el-form label-position="top" :disabled="!canEdit || !!operation">
           <div v-if="stage === 'opening'" class="opening-meta-row">
-            <el-form-item label="课题来源（校标四选一）">
+            <el-form-item id="stage-field-topic_source" tabindex="-1" label="课题来源（校标四选一）">
               <el-radio-group v-model="form.topic_source">
                 <el-radio v-for="opt in OPENING_SOURCES" :key="opt" :value="opt">{{ opt }}</el-radio>
               </el-radio-group>
             </el-form-item>
-            <el-form-item label="课题类型（校标四选一）">
+            <el-form-item id="stage-field-topic_category" tabindex="-1" label="课题类型（校标四选一）">
               <el-radio-group v-model="form.topic_category">
                 <el-radio v-for="opt in OPENING_CATEGORIES" :key="opt" :value="opt">{{ opt }}</el-radio>
               </el-radio-group>
@@ -356,10 +366,11 @@ onBeforeUnmount(() => { mounted = false })
         scene="stage_precheck"
         title="阶段材料预审"
         :payload="precheckPayload"
-        :auto="writtenLength >= 32"
+        :auto="writtenLength >= 32 || !!view?.revision"
         :delay="2600"
-        hint="正文写满 32 字后，停笔片刻即可查看缺项和修改建议。"
+        :hint="view?.revision ? '停笔后将自动对照上次意见核查修改。' : '正文写满 32 字后，停笔片刻即可查看缺项和修改建议。'"
       >
+        <RevisionFollowups :items="result.followups" :fields="conf.fields" @locate="focusField" />
         <p class="precheck-summary">{{ result.summary }}</p>
         <div v-if="missingRequired.length" class="precheck-missing">
           <span>待补必填项</span>

@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import (
     BusinessException,
+    ConflictException,
     PermissionDeniedException,
     ResourceNotFoundException,
     StageValidationException,
@@ -35,6 +36,7 @@ from app.core.exceptions import (
 from app.models.enums import BusinessType, ProcessStage
 from app.models.system import ReviewRecord
 from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.modules.stages.revisions import revision_for
 from app.shared import state_machine as sm
 from app.shared.progress import ProgressService
 from app.shared.query import paginate
@@ -107,6 +109,10 @@ STATUS_CN = {
 
 FIELD_LABELS_CN: dict[str, str] = {
     "title": "题目名称",
+    "topic_source": "课题来源",
+    "topic_category": "课题类型",
+    "literature_review": "文献综述",
+    "expected_results": "预期成果",
     "research_background": "研究背景",
     "research_significance": "研究意义",
     "research_content": "研究内容",
@@ -187,7 +193,9 @@ class StageEngine:
         data = {f: getattr(report, f) for f in self.cfg.fields}
         data["id"] = report.id
         data["title"] = getattr(report, "title", None)
+        revision = revision_for(db, self.cfg, report) if editable else None
         return {
+            "revision": revision.public() if revision else None,
             "id": report.id, "status": report.status, "status_cn": STATUS_CN.get(report.status, report.status),
             **permissions, "can_submit": permissions["can_edit"] and "submit" in actions,
             "review_comment": report.review_comment,
@@ -397,6 +405,17 @@ class StageEngine:
             "content": content,
         }
 
+    def review_detail(self, db: Session, view: ReviewView) -> dict:
+        report = view.report
+        item = self._list_item(db, report)
+        item["can_edit"] = view.can_edit
+        item["is_examiner"] = view.is_examiner
+        item["review_history"] = self.review_history(db, report.student_id, report_id=report.id)
+        if view.can_edit and not view.is_examiner and report.status == "SUBMITTED":
+            revision = revision_for(db, self.cfg, report)
+            item["revision"] = revision.public() if revision else None
+        return item
+
     def _list_stmt(self):
         """列表基础语句: 学生/教师姓名用于关键字过滤与展示(§9 全部下推 SQL)."""
         return (
@@ -476,7 +495,7 @@ class StageEngine:
     def review(self, db: Session, report_id: int, reviewer_user_id: int, reviewer_role: str,
                approve: bool | None = None, comment: str | None = None,
                teacher_profile_id: int | None = None, score: int | None = None,
-               decision: str | None = None):
+               decision: str | None = None, expected_version: int | None = None):
         """审核: approve / reject / request_revision 三个显式动作(D7).
 
         score 参数保留只为向后兼容, 本批起不再写入 FinalDefense.score(D6, §6 单轨评分)。
@@ -487,6 +506,8 @@ class StageEngine:
         if not view.can_edit:
             raise PermissionDeniedException(f"无权审核该{self.cfg.label}")
         report = view.report
+        if expected_version is not None and report.current_version != expected_version:
+            raise ConflictException("学生已提交新版本，请核对修改后再审核")
         if score is not None:
             log.debug("%s 审核忽略 score 参数(分数唯一真源 DefenseResult.score)", self.cfg.label)
 

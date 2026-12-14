@@ -35,10 +35,9 @@ from app.db.redis import RedisKeys, redis_client
 from app.db.session import get_db
 from app.models.ai import AIConversation, AIDefenseSession, AIDefenseTurn, AIDocument, AIDocumentChunk, AIMessage
 from app.models.enums import AIDocumentType
-from app.modules.final_defense.router import FINAL_CONFIG
-from app.modules.midterm.router import MIDTERM_CONFIG
-from app.modules.opening.router import OPENING_CONFIG
+from app.modules.stages.catalog import REPORT_STAGES
 from app.modules.stages.engine import FIELD_LABELS_CN, StageEngine
+from app.modules.stages.revisions import FOLLOWUP_PROMPT, revision_for
 from app.shared.storage import pathlib_suffix, read_upload
 from app.shared.upload_policy import (
     MAX_RECORDING_MB,
@@ -204,6 +203,8 @@ def rag_config(_: CurrentUser = Depends(require_student)):
 
 
 class StagePrecheckRequest(BaseModel):
+    report_id: int | None = Field(default=None, gt=0)
+    version: int | None = Field(default=None, ge=0)
     stage: str = Field(pattern="^(opening|midterm|final)$")
     content: dict[str, str] | None = None
 
@@ -220,7 +221,6 @@ class _PrecheckAdvice(BaseModel):
 
 
 # 预审与正式提交共用可见字段、必填项和学生当前学年的取数逻辑。
-_PRECHECK_STAGES = {"opening": OPENING_CONFIG, "midterm": MIDTERM_CONFIG, "final": FINAL_CONFIG}
 _PRECHECK_LABELS = {
     **FIELD_LABELS_CN,
     "title": "课题名称",
@@ -253,7 +253,7 @@ _FIELD_TIPS = {
 
 
 def _local_precheck(stage: str, content: dict[str, str]) -> dict:
-    cfg = _PRECHECK_STAGES[stage]
+    cfg = REPORT_STAGES[stage]
     stage_cn = cfg.label
     missing: list[str] = []
     format_issues: list[str] = []
@@ -314,24 +314,36 @@ def precheck_stage_report(
     from app.models.ai import AIUsageLog
 
     _check_ai_rate(user, db, bucket="precheck")
-    cfg = _PRECHECK_STAGES[body.stage]
+    cfg = REPORT_STAGES[body.stage]
+    rep = StageEngine(cfg).get_report(db, user.profile_id)
+    if ((body.report_id is not None and (rep is None or rep.id != body.report_id))
+            or (body.version is not None and (rep is None or rep.current_version != body.version))):
+        raise BusinessException("材料版本已变化，请重新打开当前阶段材料", 40900)
     # 仅省略 content 才读取已保存草稿，编辑中清空表单不能带回旧内容。
     if body.content is None:
-        rep = StageEngine(cfg).get_report(db, user.profile_id)
         content = {k: (getattr(rep, k, None) or "").strip() for k in cfg.fields}
     else:
         content = {k: body.content.get(k, "").strip() for k in cfg.fields}
 
     local_result = _local_precheck(body.stage, content)
+    revision = revision_for(db, cfg, rep, content=content) if rep and rep.status in (
+        "REJECTED", "RESUBMIT_REQUIRED", "DRAFT",
+    ) else None
+    if revision:
+        local_result["revision"] = revision.public()
+        local_result["followups"] = []
     if not any(v for k, v in content.items() if k not in ("title", "topic_source", "topic_category")):
         local_result["note"] = "当前草稿正文为空，请先填写正文后再运行 AI 预审。"
         return ResponseUtil.success(local_result)
 
-    prompt = json.dumps({
+    facts = {
         "材料": cfg.label,
         "必填栏目": [_PRECHECK_LABELS[k] for k in cfg.required_fields],
         "草稿": {_PRECHECK_LABELS[k]: v[:1500] for k, v in content.items()},
-    }, ensure_ascii=False)
+    }
+    if revision:
+        facts["退回复查"] = revision.prompt(_PRECHECK_LABELS)
+    prompt = json.dumps(facts, ensure_ascii=False)
     started = time.monotonic()
     try:
         llm = LLMFactory.get(db)
@@ -339,6 +351,10 @@ def precheck_stage_report(
             local_result["note"] = "当前为离线演示模式，仅检查栏目完整性和字数。"
             return ResponseUtil.success(local_result)
         sys_prompt = resolve_system_prompt(db, "STAGE_PRECHECK")
+        if revision:
+            from app.ai.prompts import untrusted_note
+
+            sys_prompt += "\n" + untrusted_note() + "\n" + FOLLOWUP_PROMPT
         raw = llm.complete(system=sys_prompt, user=prompt, temperature=0.2)
         latency_ms = int((time.monotonic() - started) * 1000)
         try:
@@ -351,7 +367,10 @@ def precheck_stage_report(
         except Exception as exc:  # noqa: BLE001 — 用量日志失败不阻断预审
             db.rollback()
             logger.warning("预审用量记录写入失败: %s", type(exc).__name__)
-        advice = _PrecheckAdvice.model_validate(extract_json(raw or ""))
+        parsed = extract_json(raw or "")
+        advice = _PrecheckAdvice.model_validate(parsed)
+        if revision:
+            local_result["followups"] = revision.followups(parsed.get("followups"))
         return ResponseUtil.success({
             **local_result,
             "score": advice.score,
