@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { stageApi } from '@/api/business'
-import { aiEnabled } from '@/stores/app'
+import { aiEnabled, workflowRevision } from '@/stores/app'
+import { currentSessionGeneration } from '@/api/session'
+import StageDraftChanges from '@/components/StageDraftChanges.vue'
+import { compareDrafts, type DraftDifference } from '@/utils/stageDraft'
 import AiSuggestion from '@/components/AiSuggestion.vue'
 import RevisionPanel from '@/components/RevisionPanel.vue'
 import RevisionFollowups from '@/components/RevisionFollowups.vue'
@@ -126,6 +129,13 @@ const primaryFields = stage === 'opening'
   ? conf.fields.filter(f => !['topic_source', 'topic_category'].includes(f.key))
   : conf.fields
 const extraFields: FieldConf[] = []
+const owner = currentSessionGeneration()
+let viewRequest = 0
+const differences = ref<DraftDifference[]>([])
+const detached = ref(false)
+const mustCompare = computed(() => !detached.value && differences.value.length > 0)
+const changesPanel = ref<HTMLElement>()
+
 const view = ref<any>(null)
 const nextAction = ref<WorkflowAction>()
 const failed = ref(false)
@@ -133,7 +143,7 @@ const versions = ref<any[]>([])
 const versionState = ref<'loading' | 'ready' | 'error'>('loading')
 const operation = ref<'save' | 'submit' | 'withdraw' | null>(null)
 const form = reactive<Record<string, string>>({})
-const canEdit = computed(() => !!view.value?.can_edit && !failed.value)
+const canEdit = computed(() => !!view.value?.can_edit && !failed.value && !mustCompare.value)
 const canWithdraw = computed(() => !!view.value?.can_withdraw && !failed.value)
 const precheckVisible = ref(false)
 const precheckResult = ref<any>(null)
@@ -180,16 +190,64 @@ const deadlineText = computed(() => {
 let mounted = true
 let versionRequest = 0
 
+function resolveDifference(item: DraftDifference, useSaved: boolean) {
+  if (useSaved) form[item.key] = item.saved
+  differences.value = differences.value.filter(diff => diff.key !== item.key)
+}
+
+function showView(data: any) {
+  if (view.value?.status !== data.status) nextAction.value = undefined
+  view.value = data
+  for (const f of conf.fields) form[f.key] = data.content?.[f.key] || ''
+}
+
 async function loadView() {
+  const request = ++viewRequest
   failed.value = false
   try {
     const res = await stageApi.view(stage)
-    view.value = res.data
-    for (const f of conf.fields) form[f.key] = res.data.content?.[f.key] || ''
+    if (mounted && request === viewRequest) showView(res.data)
   } catch {
-    failed.value = true
+    if (mounted && request === viewRequest) failed.value = true
   }
 }
+
+async function recoverDraft() {
+  const request = ++viewRequest
+  const before = view.value
+  try {
+    const { data } = await stageApi.view(stage)
+    if (!mounted || request !== viewRequest || view.value !== before) return
+    const editable = data.can_edit && data.cycle_id === before.cycle_id && (!before.id || before.id === data.id)
+    const result = compareDrafts(conf.fields.map(f => f.key), before.content || {}, form, data.content || {}, editable)
+    nextAction.value = undefined
+    view.value = data
+    Object.assign(form, result.values)
+    detached.value = !editable
+    differences.value = result.differences
+    if (differences.value.length) {
+      await nextTick()
+      changesPanel.value?.scrollIntoView({ block: 'center' })
+    } else if (editable) {
+      ElMessage.info('已合并其他窗口的修改，请核对后重新保存或提交。')
+    }
+    await loadVersions()
+  } catch { /* 保留本页输入。下一次手动操作仍会携带旧校验值，不会覆盖服务器。 */ }
+}
+
+// 审核或解锁通知到达时，更新只读页面。正在输入时不替换表单。
+watch(workflowRevision, async () => {
+  const before = view.value
+  if (!before || operation.value || before.can_edit || failed.value || differences.value.length || owner !== currentSessionGeneration()) return
+  const request = ++viewRequest
+  try {
+    const { data } = await stageApi.view(stage)
+    if (!mounted || request !== viewRequest || view.value !== before || operation.value || owner !== currentSessionGeneration()) return
+    if (data.draft_key === before.draft_key && data.edit_block_reason === before.edit_block_reason) return
+    showView(data)
+    await loadVersions()
+  } catch { /* 后台更新失败时保留当前页面 */ }
+})
 
 async function loadVersions() {
   const current = ++versionRequest
@@ -205,7 +263,8 @@ async function loadVersions() {
 }
 
 async function persist(action: 'save' | 'submit') {
-  if (!canEdit.value || operation.value) return
+  if (!canEdit.value || operation.value || owner !== currentSessionGeneration()) return
+  if (!view.value?.draft_key) { ElMessage.warning('请重新打开此页后再保存'); return }
   if (action === 'submit') {
     if (view.value?.submission_block) return
     const missing = missingRequired.value[0]
@@ -213,7 +272,8 @@ async function persist(action: 'save' | 'submit') {
   }
   operation.value = action
   try {
-    const draft = await stageApi.save(stage, { ...form })
+    const draft = await stageApi.save(stage, { ...form }, view.value.draft_key)
+    if (owner !== currentSessionGeneration()) return
     view.value = { ...view.value, ...draft.data }
     if (action === 'save') {
       if (mounted) ElMessage.success('草稿已保存')
@@ -223,13 +283,14 @@ async function persist(action: 'save' | 'submit') {
       if (mounted) ElMessage.warning('草稿已保存，当前时段暂不能提交。')
       return
     }
-    const submitted = await stageApi.submit(stage)
+    if (!draft.data?.draft_key) { ElMessage.warning('草稿已保存，请重新核对后提交'); return }
+    const submitted = await stageApi.submit(stage, draft.data.draft_key)
     if (!mounted) return
     view.value = { ...view.value, ...submitted.data }
     ElMessage.success('已提交，等待教师审核')
     await Promise.all([loadView(), loadVersions()])
-  } catch {
-    /* 保留已输入的草稿；请求层显示服务端的具体原因 */
+  } catch (error: any) {
+    if (mounted && owner === currentSessionGeneration() && error?.response?.data?.code === 40900) await recoverDraft()
   } finally {
     operation.value = null
   }
@@ -237,6 +298,8 @@ async function persist(action: 'save' | 'submit') {
 
 async function withdraw() {
   if (!canWithdraw.value || operation.value) return
+  const key = view.value.draft_key
+  if (!key) { await loadView(); return }
   try {
     await ElMessageBox.confirm('确定撤回本次提交并转为草稿吗？撤回后可继续修改并重新提交。', '撤回修改', {
       type: 'warning',
@@ -246,16 +309,16 @@ async function withdraw() {
   } catch {
     return
   }
-  if (!mounted) return
+  if (!mounted || owner !== currentSessionGeneration() || key !== view.value?.draft_key) return
   operation.value = 'withdraw'
   try {
-    const res = await stageApi.withdraw(stage)
+    const res = await stageApi.withdraw(stage, key)
     if (!mounted) return
     view.value = { ...view.value, ...res.data }
     ElMessage.success('已撤回为草稿，现在可以继续修改')
     await loadView()
-  } catch {
-    /* 请求层已显示服务端原因 */
+  } catch (error: any) {
+    if (mounted && owner === currentSessionGeneration() && error?.response?.data?.code === 40900) await loadView()
   } finally {
     operation.value = null
   }
@@ -267,7 +330,7 @@ onMounted(async () => {
   void loadView()
   void loadVersions()
 })
-onBeforeUnmount(() => { mounted = false })
+onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
 </script>
 
 <template>
@@ -315,6 +378,10 @@ onBeforeUnmount(() => { mounted = false })
           </el-button>
         </div>
 
+        <div v-if="differences.length" ref="changesPanel">
+          <StageDraftChanges :differences="differences" :labels="fieldLabelMap" :detached="detached"
+            @resolve="resolveDifference" />
+        </div>
         <SubmissionWindowNotice
           v-if="canEdit && view.submission_block" :block="view.submission_block"
           :record-id="view.id" :cycle-id="view.cycle_id" :busy="!!operation" :read="() => stageApi.view(stage)"
@@ -353,7 +420,7 @@ onBeforeUnmount(() => { mounted = false })
           <el-button v-if="view?.id" plain :loading="exporting" @click="exportDocx">导出 Word</el-button>
           <el-button v-if="(view?.current_version || 0) >= 2" plain @click="diffVisible = true">历史版本对比</el-button>
         </div>
-        <div v-else-if="view?.id || (view?.current_version || 0) >= 2" class="form-actions">
+        <div v-else-if="!mustCompare && (view?.id || (view?.current_version || 0) >= 2)" class="form-actions">
           <el-button v-if="view?.id" plain :loading="exporting" @click="exportDocx">导出 Word 表格</el-button>
           <el-button v-if="(view?.current_version || 0) >= 2" plain @click="diffVisible = true">查看历史版本变更对比（共 {{ view.current_version }} 版）</el-button>
         </div>

@@ -59,6 +59,33 @@ class StageRevisionTest(unittest.TestCase):
         self.stage.student_save(self.db, 1, content)
         return self.stage.student_submit(self.db, 1, STUDENT.id)
 
+    def test_draft_keys_guard_save_submit_and_withdraw(self):
+        v1 = self.stage.student_view(self.db, 1)
+        draft = self.stage.student_withdraw(self.db, 1, STUDENT.id, expected_draft=v1["draft_key"])
+        changed = self.stage.student_save(self.db, 1, REVISED, expected_draft=draft["draft_key"])
+        self.assertNotEqual(changed["draft_key"], draft["draft_key"])
+        with self.assertRaises(ConflictException):
+            self.stage.student_save(self.db, 1, INITIAL, expected_draft=draft["draft_key"])
+        self.db.rollback()
+        with self.assertRaises(ConflictException):
+            self.stage.student_submit(self.db, 1, STUDENT.id, expected_draft=draft["draft_key"])
+        self.db.rollback()
+        v2 = self.stage.student_submit(self.db, 1, STUDENT.id, expected_draft=changed["draft_key"])
+        self.assertEqual(v2["current_version"], 2)
+        self.assertEqual(v2["content"]["research_method"], REVISED["research_method"])
+        with self.assertRaises(ConflictException):
+            self.stage.student_withdraw(self.db, 1, STUDENT.id, expected_draft=v1["draft_key"])
+        self.db.rollback()
+        self.assertEqual(self.stage.student_view(self.db, 1)["status"], "SUBMITTED")
+        self.assertEqual(len(self.stage.student_versions(self.db, 1)), 2)
+
+    def test_withdrawn_report_cannot_be_reviewed_even_if_version_is_unchanged(self):
+        self.stage.student_withdraw(self.db, 1, STUDENT.id)
+        with self.assertRaises(ConflictException):
+            self.review("approve")
+        self.db.rollback()
+        self.assertEqual(self.stage.student_view(self.db, 1)["status"], "DRAFT")
+
     def test_draft_resubmit_withdraw_and_resubmit_use_original_rejected_version(self):
         before = self.stage.get_for_review(self.db, self.report_id, 1)
         self.assertIsNone(self.stage.review_detail(self.db, before)["revision"])

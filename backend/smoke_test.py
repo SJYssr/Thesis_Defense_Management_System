@@ -841,7 +841,15 @@ for student_path, teacher_path, fields in [
     ("final-defense", "final-defenses", ["summary", "technical_solution", "test_result"]),
 ]:
     content = {field: "毕业设计全流程验收内容，验证业务状态、版本与持久化。" for field in fields}
-    saved = workflow_call("POST", f"/student/{student_path}", s7, json={"content": content})
+    empty_form = workflow_call("GET", f"/student/{student_path}", s7)
+    saved = workflow_call("POST", f"/student/{student_path}", s7,
+                          json={"content": content, "expected_draft": empty_form["draft_key"]})
+    outdated = client.post(f"{BASE}/student/{student_path}", headers=auth(s7),
+                           json={"expected_draft": empty_form["draft_key"], "content": {fields[0]: "陈旧内容"}})
+    check(f"{student_path} 旧标签页不能覆盖首份草稿", outdated.status_code == 409 and outdated.json()["code"] == 40900)
+    outdated = client.post(f"{BASE}/student/{student_path}/submit", headers=auth(s7),
+                           params={"expected_draft": empty_form["draft_key"]})
+    check(f"{student_path} 旧标签页不能直接提交其他窗口保存的内容", outdated.status_code == 409)
     if student_path == "final-defense":
         check("终期任务截止时草稿可保存且提前告知不能提交", saved["can_edit"] and not saved["can_submit"]
               and saved["submission_block"]["kind"] == "LATE_DENIED")
@@ -850,7 +858,10 @@ for student_path, teacher_path, fields in [
         for task in final_tasks:
             changed = {**task, "due_at": (datetime.now() + timedelta(days=7)).isoformat(timespec="seconds")}
             workflow_call("PUT", f"/stage-tasks/{task['id']}", admin, json=changed)
-    workflow_call("POST", f"/student/{student_path}/submit", s7)
+    workflow_call("POST", f"/student/{student_path}/submit", s7, params={"expected_draft": saved["draft_key"]})
+    outdated = client.post(f"{BASE}/student/{student_path}/withdraw", headers=auth(s7),
+                           params={"expected_draft": saved["draft_key"]})
+    check(f"{student_path} 提交前的页面不能撤回新提交", outdated.status_code == 409)
     pending_home = workflow_call("GET", "/dashboard/home", s7)
     pending_progress = workflow_call("GET", "/student/progress", s7)
     check(f"{student_path} 提交后首页与进度同步等待审核",
