@@ -142,7 +142,7 @@ def _next_thesis_version(db: Session, student_id: int) -> int:
     return int(latest or 0) + 1
 
 
-# ---------- 列表过滤(`9/D10: 全量下推 SQL, 先过滤后分页) ----------
+# ---------- 列表过滤(§9/D10: 全量下推 SQL, 先过滤后分页) ----------
 
 # keyword 模糊匹配三条路径: 学生姓名(real_name) / 学号(student_no) / 题目名(topic.title).
 # 关联路径: graduation_material.student_id → student_profile.id → sys_user.id,
@@ -151,7 +151,7 @@ KEYWORD_FIELDS = (SysUser.real_name, StudentProfile.student_no, GraduationTopic.
 
 
 def _list_stmt():
-    """教师/管理员列表基础语句: 学生姓名/学号/题目名既要展示也要能关键字过滤(`9)."""
+    """教师/管理员列表基础语句: 学生姓名/学号/题目名既要展示也要能关键字过滤(§9)."""
     return (
         select(GraduationMaterial)
         .outerjoin(StudentProfile, StudentProfile.id == GraduationMaterial.student_id)

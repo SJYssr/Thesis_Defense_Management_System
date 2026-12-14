@@ -88,7 +88,7 @@ target = next((o for o in openings if o["student_no"] == "20230001"), None)
 check("教师1能看到自己学生的开题", target is not None)
 if target:
     r = client.get(f"{BASE}/teacher/opening-reports/{target['id']}", headers=auth(t2))
-    # P1-A `8: 该场次答辩评委可拿到只读视图(can_edit=False, is_examiner=True); 非评委仍是 40400。
+    # P1-A §8: 该场次答辩评委可拿到只读视图(can_edit=False, is_examiner=True); 非评委仍是 40400。
     # 两种语义都接受, 但"非导师永远不能编辑"这条对象级权限必须在。
     body = r.json()
     ok = body["code"] == 40400 or (body["code"] == 0 and body["data"].get("can_edit") is False
