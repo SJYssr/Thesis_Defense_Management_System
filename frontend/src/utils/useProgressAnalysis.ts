@@ -11,6 +11,7 @@ interface Subject {
   cycle_id?: number
   updated_at?: string
   teacher_action?: { context?: string }
+  current_stage?: string
   completed?: boolean
 }
 
@@ -29,9 +30,14 @@ export function useProgressAnalysis(subject: () => Subject | null | undefined, a
   let nextAllowed = 0
   const enabled = computed(() => !!user.user?.id && aiEnabled.value)
   const automatic = computed(() => enabled.value && publicConfigLoaded.value && preferences.automatic && armed())
+  // 详情提供 completed，精简名单只返回进度服务计算的阶段。两者均来自服务端。
+  const completed = computed(() => {
+    const row = subject()
+    return row?.completed ?? (row?.current_stage === 'COMPLETED')
+  })
   const key = computed(() => {
     const row = subject()
-    return row && [user.user?.id, row.student_id, row.cycle_id, row.updated_at, row.teacher_action?.context].join('|')
+    return row && [user.user?.id, row.student_id, row.cycle_id, row.updated_at, row.current_stage, row.completed, row.teacher_action?.context].join('|')
   })
 
   const currentTask = computed(() => {
@@ -59,6 +65,9 @@ export function useProgressAnalysis(subject: () => Subject | null | undefined, a
     const row = subject()
     const task = currentTask.value
     if (!row || !task?.data || Date.now() - task.finishedAt >= REUSE_MS) return false
+    const snapshot = task.data.rule_snapshot
+    if (row.current_stage && row.current_stage !== snapshot?.current_stage) return false
+    if (completed.value !== !!snapshot?.completed) return false
     const context = row.teacher_action?.context
     if (context) return context === task.data.teacher_action?.context
     return !row.updated_at || row.updated_at.slice(0, 19) === task.data.rule_snapshot?.updated_at
@@ -79,7 +88,7 @@ export function useProgressAnalysis(subject: () => Subject | null | undefined, a
     const row = subject()
     if (!row || !enabled.value || !isCurrentSession(generation) || tasks.progressTasks[row.student_id]?.streaming) return
     if (auto) {
-      if (!automatic.value || !visible.value || fresh()) return
+      if (!automatic.value || completed.value || !visible.value || fresh()) return
       startedHere = row.student_id
       nextAllowed = Date.now() + 3500
     }
@@ -102,7 +111,7 @@ export function useProgressAnalysis(subject: () => Subject | null | undefined, a
     releaseAutomatic()
     const reusable = fresh()
     stale.value = reusable ? null : currentTask.value?.data
-    if (!key.value || !automatic.value || subject()?.completed || busy.value || reusable) return
+    if (!key.value || !automatic.value || completed.value || busy.value || reusable) return
     waiting.value = true
     schedule()
   }, { immediate: true, flush: 'sync' })
@@ -116,6 +125,6 @@ export function useProgressAnalysis(subject: () => Subject | null | undefined, a
     releaseAutomatic()
   })
 
-  return { currentTask, analysis, busy, analysisTime, waiting, enabled, preferences, suggestedReminder,
+  return { currentTask, analysis, busy, analysisTime, waiting, completed, enabled, preferences, suggestedReminder,
     run: () => run(false), stop }
 }

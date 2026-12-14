@@ -78,7 +78,7 @@ const dialog = runInNewContext(stripTypeScriptTypes(dialogSetup) +
 })
 const view = runInNewContext(stripTypeScriptTypes(setup) + `
   ;({ students, selectedId, analyse, stopAnalyse, analysis, analysisTime, busy, suggestedReminder,
-     useSuggestion, remind, reminder, chosen })
+     useSuggestion, remind, reminder, chosen, completed })
 `, {
   ref, computed, watch, reactive, nextTick, usePageCharts: () => () => {}, onMounted() {}, onBeforeUnmount() {},
   workflowRevision: ref(0),
@@ -306,6 +306,21 @@ fire()
 assert.equal(requests.at(-1), newest)
 detailPage.detailVisible.value = false
 preferences.automatic = true
+const graduate = { student_id: 103, student_name: '学生丙', current_stage: 'COMPLETED' }
+view.students.value.push(graduate)
+view.selectedId.value = 103
+view.chosen.value = 103
+assert.equal(calls.size, 0, '精简名单只含服务端阶段，已完成的学生也不自动分析')
+assert.equal(view.completed.value, true)
+const revisit = start(103)
+finish(revisit, '', { rule_snapshot: { student_id: 103, current_stage: 'COMPLETED', completed: true } })
+await settle()
+assert.ok(view.analysis.value, '已完成的学生仍可手动复盘')
+view.students.value[2].current_stage = 'MATERIAL'
+assert.equal(view.analysis.value, null, '同一学生的阶段变化应使旧建议失效')
+assert.equal(calls.size, 1, '流程重新开放时恢复自动提示')
+view.students.value[2].current_stage = 'COMPLETED'
+assert.equal(calls.size, 0, '等待期间完成归档必须取消尚未发出的请求')
 view.selectedId.value = 102
 assert.equal(calls.size, 0, '只恢复上次选中不自动触发')
 view.chosen.value = 102

@@ -91,6 +91,7 @@
               <ProgressSummary :analysis="analysis" link />
             </div>
           </template>
+          <div v-else-if="enabled && completed" class="ai-conclusion empty">该生已完成全部流程。需要复盘时可手动分析。</div>
           <div v-else class="ai-conclusion empty">{{ !enabled ? '当前未开启 AI 服务。' : preferences.automatic ? '选定学生后自动核对已交材料、周报和当前进度。' : '已暂停自动提示。选择学生后可手动分析。' }}</div>
         </div>
       </el-col>
@@ -326,7 +327,7 @@ const selectedId = computed<number | undefined>({
   set: (val) => { aiTasks.selectedProgressStudentId = val },
 })
 const chosen = ref<number>()
-const { currentTask, analysis, analysisTime, busy, waiting, enabled, preferences, suggestedReminder,
+const { currentTask, analysis, analysisTime, busy, waiting, completed, enabled, preferences, suggestedReminder,
   run, stop: stopAnalyse } = useProgressAnalysis(
   () => students.value.find(s => s.student_id === selectedId.value),
   () => !!chosen.value && chosen.value === selectedId.value,
