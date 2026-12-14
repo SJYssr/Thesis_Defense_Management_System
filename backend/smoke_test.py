@@ -795,6 +795,25 @@ def workflow_call(method, path, token, **kwargs):
     return body["data"]
 
 
+def wait_for_index(token, field: str, target: int, label: str) -> dict:
+    """轮询次数取决于后台索引速度。每份材料只计一次检查，并核对服务端的练习资格。"""
+    deadline = time.monotonic() + 30
+    while True:
+        response = client.get(f"{BASE}/ai/documents", headers=auth(token), params={"size": 100})
+        response.raise_for_status()
+        body = response.json()
+        if body.get("code") != 0:
+            raise AssertionError(f"{label}读取失败: {body.get('message')}")
+        doc = next((row for row in body["data"]["items"] if row.get(field) == target), None)
+        state = doc["index_status"] if doc else "NOT_FOUND"
+        if doc and doc.get("practice_state") == "READY" and doc["practice_eligible"] and state == "SUCCESS":
+            check(f"{label}完成索引且可用于本人练习", True)
+            return doc
+        if (doc and doc.get("practice_state") == "FAILED") or time.monotonic() >= deadline:
+            raise AssertionError(f"{label}未就绪，索引状态 {state}，练习状态 {doc.get('practice_state') if doc else None}")
+        time.sleep(0.5)
+
+
 # 学生7在 seed 后尚未选题; 整条链路通过实际 HTTP 写入并读回, 不从 ORM 预置中间状态。
 year = workflow_call("GET", "/academic-schedule/active", s7)["academic_year"]
 tasks_before = workflow_call("GET", "/stage-tasks/mine", s7)
@@ -887,12 +906,7 @@ check("练习上传不改变正式材料", early_material["status"] == "NOT_SUBM
 bad = client.post(f"{BASE}/ai/defense/materials", headers=auth(s7), params={"kind": "SOURCE_CODE"},
                   files={"file": ("practice.md", b"report", "text/markdown")})
 check("源码入口拒绝不支持的文件格式", bad.status_code == 400)
-for _ in range(30):
-    docs = workflow_call("GET", "/ai/documents", s7, params={"size": 100})["items"]
-    draft = next(doc for doc in docs if doc["id"] == practice["id"])
-    if draft["index_status"] in ("SUCCESS", "FAILED"):
-        break
-    time.sleep(0.5)
+draft = wait_for_index(s7, "id", practice["id"], "练习草稿")
 check("练习来源仅索引成功后可选", draft["practice_upload"] and draft["practice_eligible"])
 other_download = client.get(f"{BASE}/files/{draft['file_id']}/download", headers=auth(s6))
 check("其他学生无法下载练习草稿", other_download.status_code == 403)
@@ -1013,16 +1027,9 @@ thesis_bytes = ("全流程论文检索标识星海。系统使用FastAPI实现�
 material = workflow_call("POST", "/student/material/files", s7, params={"material_type": "THESIS"},
                          files={"file": ("full-flow-thesis.txt", thesis_bytes, "text/plain")})
 file_id = material["files"][-1]["file_id"]
-indexed = None
-for _ in range(60):
-    docs = client.get(f"{BASE}/ai/documents", headers=auth(s7), params={"size": 100}).json()["data"]["items"]
-    indexed = next((doc for doc in docs if doc["file_id"] == file_id), None)
-    if indexed and indexed["index_status"] in ("SUCCESS", "FAILED"):
-        break
-    time.sleep(0.5)
-check("论文上传后无需手动重建即自动完成索引", bool(indexed and indexed["index_status"] == "SUCCESS"), str(indexed)[:250])
+indexed = wait_for_index(s7, "file_id", file_id, "自动索引的论文")
 chunks = workflow_call("POST", "/ai/rag/query", s7, json={"query": "全流程论文检索标识星海", "top_k": 5})["chunks"]
-check("检索实际命中新上传的论文", bool(indexed and any(c["document_id"] == indexed["id"] for c in chunks)))
+check("检索实际命中新上传的论文", any(c["document_id"] == indexed["id"] for c in chunks))
 source_package = BytesIO()
 with ZipFile(source_package, "w") as archive:
     archive.writestr("src/progress.py", (
@@ -1033,23 +1040,16 @@ with ZipFile(source_package, "w") as archive:
 source_material = workflow_call("POST", "/student/material/files", s7, params={"material_type": "SOURCE_CODE"},
                                 files={"file": ("graduation-source.zip", source_package.getvalue(), "application/zip")})
 source_file = next(f for f in source_material["files"] if f["original_name"] == "graduation-source.zip")
-for _ in range(60):
-    docs = client.get(f"{BASE}/ai/documents", headers=auth(s7), params={"size": 100}).json()["data"]["items"]
-    source_doc = next((doc for doc in docs if doc["file_id"] == source_file["file_id"]), None)
-    if source_doc and source_doc["index_status"] in ("SUCCESS", "FAILED"):
-        break
-    time.sleep(0.5)
-check("源码包通过材料上传后可用于答辩", bool(source_doc and source_doc["index_status"] == "SUCCESS"))
-if indexed and source_doc:
-    selected = {indexed["id"], source_doc["id"]}
-    bank = workflow_call("POST", "/ai/defense/questions/generate", s7, json={"document_ids": sorted(selected)})
-    citations = [source for question in bank["questions"] for source in question["sources"]]
-    check("选中的论文与源码均有出题依据", {source["document_id"] for source in citations} == selected)
-    check("源码出处包含仓库路径和原文", any("src/progress.py" in source["section"] and
-          "completion_percent" in source["excerpt"] for source in citations))
-    other = client.post(f"{BASE}/ai/defense/questions/generate", headers=auth(s6),
-                        json={"document_ids": [source_doc["id"]]})
-    check("其他学生不能指定该源码包出题", 400 <= other.status_code < 500)
+source_doc = wait_for_index(s7, "file_id", source_file["file_id"], "源码包")
+selected = {indexed["id"], source_doc["id"]}
+bank = workflow_call("POST", "/ai/defense/questions/generate", s7, json={"document_ids": sorted(selected)})
+citations = [source for question in bank["questions"] for source in question["sources"]]
+check("选中的论文与源码均有出题依据", {source["document_id"] for source in citations} == selected)
+check("源码出处包含仓库路径和原文", any("src/progress.py" in source["section"] and
+      "completion_percent" in source["excerpt"] for source in citations))
+other = client.post(f"{BASE}/ai/defense/questions/generate", headers=auth(s6),
+                    json={"document_ids": [source_doc["id"]]})
+check("其他学生不能指定该源码包出题", 400 <= other.status_code < 500)
 stale = client.post(f"{BASE}/student/material/submit", headers=auth(s7),
                     params={"expected_submission": material["submission_key"]})
 check("新增源码后旧窗口不能直接提交未核对的附件", stale.status_code == 409 and stale.json()["code"] == 40900)

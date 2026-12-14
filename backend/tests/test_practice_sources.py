@@ -1,6 +1,7 @@
 """模拟答辩只读取当前学生本期的材料，源码按 ZIP 内的文件与行号引用。"""
 import json
 import unittest
+from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -73,6 +74,40 @@ class PracticeSourcesTest(unittest.TestCase):
         self.assertEqual(json.loads(response.body)["code"], 0)
         self.assertEqual(len(bg.tasks), 1)
         return self.db.get(AIDocument, bg.tasks[0].args[0])
+
+    def test_lobby_tracks_only_authorized_sources_and_requires_real_chunks(self):
+        doc = self.upload()
+
+        def listing():
+            response = list_documents(page=1, size=20, user=STUDENT, db=self.db)
+            return next(d for d in json.loads(response.body)["data"]["items"] if d["id"] == doc.id)
+
+        waiting = listing()
+        self.assertEqual(waiting["practice_state"], "PENDING")
+        self.assertFalse(waiting["practice_eligible"])
+        self.assertFalse(self.rag.practice_documents(STUDENT.profile_id))
+        topic = doc.topic_id
+        doc.topic_id = topic + 1
+        self.db.commit()
+        self.assertIsNone(listing()["practice_state"])
+        doc.topic_id = topic
+        doc.index_status = "FAILED"
+        doc.index_retry_at = datetime.now() + timedelta(seconds=30)
+        self.db.commit()
+        self.assertEqual(listing()["practice_state"], "PENDING")
+        doc.index_retry_at = None
+        self.db.commit()
+        self.assertEqual(listing()["practice_state"], "FAILED")
+        self.rag.index_document(doc.id)
+        ready = listing()
+        self.assertEqual(ready["practice_state"], "READY")
+        self.assertTrue(ready["practice_eligible"])
+        self.db.query(AIDocumentChunk).filter_by(document_id=doc.id).delete()
+        self.db.commit()
+        stale = listing()
+        self.assertIsNone(stale["practice_state"])
+        self.assertFalse(stale["practice_eligible"])
+        self.assertFalse(self.rag.practice_documents(STUDENT.profile_id))
 
     def test_file_origin_is_checked_before_parsing_and_embedding(self):
         doc = self.upload()
@@ -179,6 +214,7 @@ class PracticeSourcesTest(unittest.TestCase):
         sf.uploader_id = STUDENT.id + 1
         self.db.commit()
         self.assertFalse(listing()["practice_upload"])
+        self.assertIsNone(listing()["practice_state"])
         self.assertFalse(listing()["practice_eligible"])
         sf.uploader_id, sf.business_id = STUDENT.id, 777
         self.db.commit()

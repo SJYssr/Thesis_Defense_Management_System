@@ -191,3 +191,80 @@ arrivals[4].resolve({ state: 'DONE' })
 await late
 assert.equal(panel.data.state, 'IN_REVIEW')
 console.log('学生流程后台刷新通过，覆盖无闪动、请求失败、乱序回包及卸载')
+
+// 真实 Vue 依赖和可控定时器。只轮询正在准备的来源，答辩期间和后台标签不发请求。
+{
+  const lobby = effectScope()
+  const tab = Object.assign(new EventTarget(), { hidden: false })
+  const frame = new EventTarget()
+  const openedRoom = ref(false)
+  const reads = []
+  const timers = new Map()
+  let tick = 0
+  const usePracticeMaterials = loadHook('usePracticeMaterials', 'usePracticeMaterials', {
+    document: tab, window: frame, onMounted: cb => cb(),
+    currentSessionGeneration: () => owner, isCurrentSession: generation => generation === owner,
+    listKnowledgeMaterials: signal => new Promise((resolve, reject) => reads.push({ resolve, reject, signal })),
+    setTimeout: (fn, delay) => { timers.set(++tick, { fn, delay }); return tick },
+    clearTimeout: id => timers.delete(id),
+  })
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const control = lobby.run(() => usePracticeMaterials('lobby', () => openedRoom.value))
+  const indexing = [{ id: 3, practice_eligible: false, practice_state: 'PENDING' }]
+  const usable = [{ id: 3, practice_eligible: true, practice_state: 'READY' }]
+  reads[0].resolve(indexing)
+  await settle()
+  assert.equal(control.pending.value, 1)
+  assert.equal(control.ready.value.length, 0)
+  assert.equal(timers.size, 1)
+  assert.equal(timers.get(tick).delay, 2000)
+  void timers.get(tick).fn()
+  frame.dispatchEvent(new Event('focus'))
+  assert.equal(reads.length, 2)
+  reads[1].resolve(indexing)
+  await settle()
+  assert.equal(timers.get(tick).delay, 4000)
+  tab.hidden = true
+  tab.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(timers.size, 0)
+  tab.hidden = false
+  tab.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(reads.length, 3)
+  reads[2].resolve(usable)
+  await settle()
+  assert.equal(control.pending.value, 0)
+  assert.equal(control.ready.value.length, 1)
+  assert.equal(timers.size, 0)
+  frame.dispatchEvent(new Event('focus'))
+  openedRoom.value = true
+  assert.ok(reads[3].signal.aborted)
+  reads[3].resolve(indexing)
+  await settle()
+  assert.equal(control.ready.value.length, 1)
+  frame.dispatchEvent(new Event('focus'))
+  assert.equal(reads.length, 4)
+  openedRoom.value = false
+  reads[4].reject(Error('offline'))
+  await settle()
+  assert.ok(control.problem.value)
+  assert.equal(control.ready.value.length, 1)
+  assert.equal(timers.size, 0)
+  void control.load()
+  void control.load()
+  assert.ok(reads[5].signal.aborted)
+  reads[6].resolve([{ id: 4, practice_state: 'FAILED' }, { id: 9, index_status: 'WAITING', practice_state: null }])
+  reads[5].resolve(usable)
+  await settle()
+  assert.equal(control.failed.value, 1)
+  assert.equal(control.ready.value.length, 0)
+  assert.equal(timers.size, 0)
+  void control.load()
+  owner++
+  reads[7].resolve(usable)
+  await settle()
+  assert.equal(control.ready.value.length, 0)
+  lobby.stop()
+  frame.dispatchEvent(new Event('focus'))
+  assert.equal(reads.length, 8)
+}
+console.log('模拟答辩材料自动就绪通过，覆盖退避、可见性、进入答辩、失败、过期回包与换账号')

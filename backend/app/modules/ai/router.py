@@ -16,7 +16,7 @@ from app.ai.defense.oral import oral_question
 from app.ai.defense.service import DefenseService
 from app.ai.progress.service import ProgressAnalysisService
 from app.ai.rag.index_diagnostics import public_index_error
-from app.ai.rag.practice_sources import practice_upload_filter
+from app.ai.rag.practice_sources import practice_states, practice_upload_filter
 from app.ai.rag.rag_service import RAGService
 from app.ai.runtime_config import resolve_ai_config
 from app.ai.speech import SpeechFactory
@@ -115,9 +115,10 @@ def list_documents(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=10
         .where(AIDocument.id.in_(ids), AIDocument.student_id == user.profile_id, AIDocument.scope == "STUDENT")
         .order_by(AIDocument.id.desc())
     ).all()
-    ready = {doc.id for doc in RAGService(db).practice_documents(user.profile_id)}
+    states = practice_states(db, user.profile_id, ids)
     items = [{
-        "practice_eligible": d.id in ready, "practice_upload": bool(uploaded),
+        "practice_eligible": states.get(d.id) == "READY", "practice_state": states.get(d.id),
+        "practice_upload": bool(uploaded),
         "id": d.id, "document_name": d.document_name, "document_type": d.document_type,
         "index_status": d.index_status, "status_cn": STATUS_CN.get(d.index_status, d.index_status),
         "index_retry_at": d.index_retry_at.isoformat() if d.index_status == "FAILED" and d.index_retry_at else None,
