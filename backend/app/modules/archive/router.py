@@ -111,7 +111,7 @@ class ArchiveView:
 
 
 def _is_examiner(db: Session, cycle_id: int | None, teacher_profile_id: int | None) -> bool:
-    """该流程存在答辩场次的评委记录 → 视为有权查看(P1-A `8 同一口径)."""
+    """该流程存在答辩场次的评委记录 → 视为有权查看(P1-A §8 同一口径)."""
     if cycle_id is None or teacher_profile_id is None:
         return False
     row = db.execute(
@@ -210,7 +210,7 @@ def _package_item(db: Session, pkg: ArchivePackage, viewer: CurrentUser | None =
 
 def archive_transition(db: Session, pkg: ArchivePackage, action: str, actor: CurrentUser, *,
                        comment: str | None = None) -> ArchivePackage:
-    """归档状态唯一写入口 = state_machine.transition(ARCHIVE) 的薄封装(D28/`4)."""
+    """归档状态唯一写入口 = state_machine.transition(ARCHIVE) 的薄封装(D28/§4)."""
     return sm.transition(db, sm.ARCHIVE, pkg, action, actor, comment=comment)
 
 
@@ -533,7 +533,7 @@ def search_packages(academic_year: str | None = None, college_id: int | None = N
                     mine: bool = False, public_only: bool = False, include_summary: bool = False,
                     page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                     user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    """检索归档: 权限过滤 + 条件筛选全部在 SQL 层完成, 之后才分页(docs `1.2/`5, D33).
+    """检索归档: 权限过滤 + 条件筛选全部在 SQL 层完成, 之后才分页(docs §1.2/§5, D33).
 
     total 是"过滤之后"的总数, 与 items 口径一致; 不允许先取一页再在内存里过滤关键字
     (那样命中落在后面几页时会返回空列表却写着 total=N)。
