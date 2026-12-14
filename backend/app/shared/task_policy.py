@@ -34,15 +34,29 @@ def tasks_for_student(db: Session, student_id: int, stage: str | None = None,
     return year, list(rows)
 
 
-def ensure_task_submission_open(db: Session, student_id: int, stage: str,
-                                academic_year: str | None = None) -> None:
+def submission_block(db: Session, student_id: int, stage: str,
+                     academic_year: str | None = None) -> dict | None:
+    """读写共用同一时间窗。多项任务同时适用时，所有任务都必须允许提交。"""
     _, applicable = tasks_for_student(db, student_id, stage, academic_year, include_closed=True)
     tasks = [t for t in applicable if t.status == "PUBLISHED"]
     if applicable and not tasks:
-        raise BusinessException("该阶段的任务已关闭，请联系教师重新发布任务", 40003)
+        return {"kind": "CLOSED", "message": "该阶段的任务已关闭，请联系教师重新发布任务"}
     current = now()
     for task in tasks:
-        if task.opens_at and current < task.opens_at:
-            raise BusinessException(f"任务「{task.title}」尚未开始，开放时间 {task.opens_at:%Y-%m-%d %H:%M}", 40003)
         if task.due_at and current > task.due_at and task.late_policy == "DENY":
-            raise BusinessException(f"任务「{task.title}」已截止且不允许补交，请联系教师调整截止时间", 40003)
+            return {"kind": "LATE_DENIED", "message": f"任务「{task.title}」已截止且不允许补交，请联系教师调整截止时间"}
+    future = max((t for t in tasks if t.opens_at and current < t.opens_at), key=lambda t: t.opens_at, default=None)
+    if future:
+        return {
+            "kind": "NOT_OPEN",
+            "message": f"任务「{future.title}」尚未开始，开放时间 {future.opens_at:%Y-%m-%d %H:%M}",
+            "retry_after_seconds": int((future.opens_at - current).total_seconds()) + 1,
+        }
+    return None
+
+
+def ensure_task_submission_open(db: Session, student_id: int, stage: str,
+                                academic_year: str | None = None) -> None:
+    block = submission_block(db, student_id, stage, academic_year)
+    if block:
+        raise BusinessException(block["message"], 40003)

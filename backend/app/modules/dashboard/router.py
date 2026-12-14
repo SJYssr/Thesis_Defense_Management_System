@@ -572,78 +572,12 @@ def home(user: CurrentUser = Depends(get_current_user), db: Session = Depends(ge
         }
         return ResponseUtil.success(data)
 
-    # STUDENT
-    from app.shared import sysconfig
-    from app.shared.cycle import get_active_cycle
-    from app.shared.progress import ProgressService
-    from app.shared.workflow import GraduationWorkflowService
+    from app.shared.lifecycle import student_workbench
 
-    process = GraduationWorkflowService.get_process(db, user.profile_id)
-    cycle = get_active_cycle(db, user.profile_id)
-    tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id)).scalar_one_or_none() if cycle else None
-    tb_status = tb.status if tb else "NOT_CREATED"
-    tb_cn = {"NOT_CREATED": "待导师下发", "DRAFT": "导师起草中", "ISSUED": "待签收", "ACKNOWLEDGED": "已签收"}.get(tb_status, tb_status)
-    guidance_confirmed = db.execute(select(func.count(GuidanceRecord.id)).where(
-        GuidanceRecord.cycle_id == cycle.id, GuidanceRecord.status == "CONFIRMED",
-    )).scalar_one() if cycle else 0
-    guidance_min = int(sysconfig.get_all(db).get("min_guidance_records") or 0)
-    mat = db.execute(select(GraduationMaterial).where(
-        GraduationMaterial.cycle_id == cycle.id
-    )).scalar_one_or_none() if cycle else None
-    max_plag = float(sysconfig.get_all(db).get("max_plagiarism_rate") or 30)
-    plag_rate = float(mat.plagiarism_rate) if (mat and mat.plagiarism_rate is not None) else None
-    plag_passed = (plag_rate <= max_plag) if plag_rate is not None else None
-
-    todos = []
-    todo_items = []
-    if process is None:
-        todos.append("请前往题目中心选择毕业设计题目")
-        todo_items.append({"text": "请前往题目中心选择毕业设计题目（支持自拟申报）", "path": "/student/topics", "level": "info"})
-    else:
-        if tb_status == "ISSUED":
-            msg = "导师已下发毕业设计任务书，请尽快查阅并签收"
-            todos.append(msg)
-            todo_items.append({"text": msg, "path": "/student/task-book", "level": "warn"})
-        stage_map = {
-            "OPENING": ("请填写并提交开题报告", "/student/opening"),
-            "MIDTERM": ("请填写并提交中期报告", "/student/midterm"),
-            "FINAL": ("请填写并提交终期答辩材料", "/student/final"),
-            "MATERIAL": ("请上传毕业论文等毕业材料", "/student/material"),
-        }
-        if process.current_stage in stage_map:
-            text, path = stage_map[process.current_stage]
-            todos.append(text)
-            todo_items.append({"text": text, "path": path, "level": "info"})
-        if guidance_min > 0 and guidance_confirmed < guidance_min:
-            msg = f"过程指导周报已确认 {guidance_confirmed}/{guidance_min} 次，请按时打卡记录"
-            todos.append(msg)
-            todo_items.append({"text": msg, "path": "/student/guidance", "level": "warn"})
-        if plag_rate is not None and plag_passed is False:
-            msg = f"毕业材料查重率 {plag_rate:.1f}% 超过上限 {max_plag:.0f}%，请修改降重后更新"
-            todos.append(msg)
-            todo_items.append({"text": msg, "path": "/student/material", "level": "warn"})
-        if process.risk_level != "NORMAL":
-            msg = f"风险提示: {process.risk_reason or '进度存在风险, 请尽快推进'}"
-            todos.append(msg)
-            todo_items.append({"text": msg, "path": "/student/progress", "level": "warn"})
-    data = {
-        "role": "STUDENT",
-        "cards": {
-            "progress_percent": process.progress_percent if process else 0,
-            "current_stage": process.current_stage if process else "SELECTION",
-            "current_stage_cn": STAGE_CN.get(process.current_stage, "选题") if process else "选题",
-            "risk_level": process.risk_level if process else "NORMAL",
-            "task_book_status": tb_status,
-            "task_book_status_cn": tb_cn,
-            "guidance_confirmed": guidance_confirmed,
-            "guidance_min_required": guidance_min,
-            "plagiarism_rate": plag_rate,
-            "plagiarism_passed": plag_passed,
-        },
-        "deadline_info": ProgressService.stage_deadline_info(db, process.current_stage if process else "SELECTION"),
-        "todos": todos, "todo_items": todo_items, "announcements": ann_items, "unread": unread,
-    }
-    return ResponseUtil.success(data)
+    return ResponseUtil.success({
+        "role": "STUDENT", **student_workbench(db, user.profile_id),
+        "announcements": ann_items, "unread": unread,
+    })
 
 
 @router.get("/stats")

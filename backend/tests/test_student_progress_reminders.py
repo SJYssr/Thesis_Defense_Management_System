@@ -27,14 +27,9 @@ class StudentProgressReminderTest(unittest.TestCase):
                             title="其他学生提醒", content="不得泄露"))
             db.commit()
             student = CurrentUser(id=10, username="student", real_name="学生", role="STUDENT", profile_id=1)
-            with patch("app.modules.progress.router.ProgressService.recompute"), \
-                 patch("app.modules.progress.router.GraduationWorkflowService.get_process", return_value=None), \
-                 patch("app.modules.progress.router.GraduationWorkflowService.get_active_selection", return_value=None), \
-                 patch("app.modules.progress.router._student_base", return_value={"student_id": 1}), \
-                 patch("app.modules.progress.router._timeline", return_value=[]), \
-                 patch("app.modules.progress.router.formal_defense_snapshot", return_value={}), \
-                 patch("app.modules.progress.router.ProgressService.stage_deadline_info", return_value={}):
+            with patch("app.shared.progress.ProgressService.recompute") as write_progress:
                 data = json.loads(my_progress(user=student, db=db).body)["data"]
+            write_progress.assert_not_called()
             self.assertEqual([r["id"] for r in data["reminders"]], [6, 5, 4, 3, 2])
             self.assertNotIn("其他学生提醒", json.dumps(data, ensure_ascii=False))
         engine.dispose()

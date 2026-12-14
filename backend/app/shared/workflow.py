@@ -6,8 +6,6 @@
 进度百分比不在这里写: 唯一真源是 `progress.compute()`, 本模块只做阶段编排后调 `recompute`
 (docs/refactor-plan.md §7, 缺陷 D4/D5)。
 """
-from collections.abc import Callable
-
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -16,6 +14,7 @@ from app.models.business import (
     FinalDefense,
     GraduationCycle,
     GraduationMaterial,
+    GraduationMaterialFile,
     GraduationProcess,
     GraduationTopic,
     GuidanceRecord,
@@ -24,7 +23,8 @@ from app.models.business import (
     TaskBook,
     TopicSelection,
 )
-from app.models.enums import ProcessStage
+from app.models.enums import MaterialType, ProcessStage
+from app.shared import sysconfig
 from app.shared.events import now
 
 STAGE_ORDER = [
@@ -46,13 +46,13 @@ NEXT_STAGE: dict[ProcessStage, ProcessStage | None] = {
 }
 
 
-def stage_edit_block_reason(check: Callable[[Session, int], object], db: Session, student_id: int) -> str | None:
-    """展示学生写入口实际使用的阶段前置条件。"""
-    try:
-        check(db, student_id)
-    except StageValidationException as exc:
-        return exc.message
-    return None
+class StagePrerequisite(StageValidationException):
+    """未满足的前置条件，同时告诉读入口该去哪里处理。"""
+
+    def __init__(self, message: str, route: str, cta: str):
+        super().__init__(message)
+        self.route = route
+        self.cta = cta
 
 
 def next_stage(stage: ProcessStage | str | None) -> ProcessStage | None:
@@ -67,6 +67,32 @@ def next_stage(stage: ProcessStage | str | None) -> ProcessStage | None:
 
 
 class GraduationWorkflowService:
+    @classmethod
+    def stage_check(cls, stage: ProcessStage):
+        return {
+            ProcessStage.OPENING: cls.require_can_submit_opening,
+            ProcessStage.MIDTERM: cls.require_can_submit_midterm,
+            ProcessStage.FINAL: cls.require_can_submit_final,
+            ProcessStage.MATERIAL: cls.require_can_submit_material,
+        }[stage]
+
+    @classmethod
+    def stage_access(cls, db: Session, student_id: int, stage: ProcessStage) -> dict:
+        """只读预览写入口。未开放的任务仍允许保存草稿，正式提交时重新校验。"""
+        from app.shared.task_policy import submission_block
+
+        try:
+            cls.stage_check(stage)(db, student_id)
+        except StagePrerequisite as exc:
+            return {
+                "edit_block_reason": exc.message, "edit_block_route": exc.route,
+                "edit_block_cta": exc.cta, "submission_block": None,
+            }
+        return {
+            "edit_block_reason": None, "edit_block_route": None, "edit_block_cta": None,
+            "submission_block": submission_block(db, student_id, stage.value),
+        }
+
     # ---------- 查询(全部按学生当前学年流程实例 cycle 归属) ----------
 
     @staticmethod
@@ -136,12 +162,13 @@ class GraduationWorkflowService:
     def require_selection_approved(cls, db: Session, student_id: int) -> TopicSelection:
         sel = cls.get_active_selection(db, student_id)
         if sel is None or sel.status != "APPROVED":
-            raise StageValidationException("选题尚未通过审核,无法进行此操作")
+            if sel is not None and sel.status == "PENDING":
+                raise StagePrerequisite("选题尚未通过审核，请等待导师处理。", "/student/selection", "查看选题申请")
+            raise StagePrerequisite("选题尚未通过审核，请先完成选题。", "/student/topics", "前往题目中心")
         return sel
 
     @classmethod
     def require_can_submit_opening(cls, db: Session, student_id: int) -> TopicSelection:
-        from app.shared import sysconfig
 
         sel = cls.require_selection_approved(db, student_id)
         if sysconfig.get_bool(db, "require_task_book_ack", False):
@@ -149,9 +176,11 @@ class GraduationWorkflowService:
                 select(TaskBook).where(TaskBook.cycle_id == sel.cycle_id)
             ).scalar_one_or_none()
             if tb is None or tb.status != "ACKNOWLEDGED":
-                raise StageValidationException(
-                    "教务已开启任务书签收门槛，请先等待导师下发任务书并完成签收后再提交开题报告"
-                )
+                issued = tb is not None and tb.status == "ISSUED"
+                raise StagePrerequisite(
+                    "导师已下发任务书，签收后即可填写开题报告。" if issued
+                    else "教务已开启任务书签收门槛，请等待导师下发任务书并完成签收。",
+                    "/student/task-book", "签收任务书" if issued else "查看任务书状态")
         return sel
 
     @classmethod
@@ -162,7 +191,7 @@ class GraduationWorkflowService:
             select(OpeningReport).where(OpeningReport.cycle_id == cycle.id)
         ).scalar_one_or_none() if cycle else None
         if opening is None or opening.status != "APPROVED":
-            raise StageValidationException("开题报告尚未通过,无法提交中期答辩材料")
+            raise StagePrerequisite("开题报告尚未通过,无法提交中期答辩材料", "/student/opening", "查看开题报告")
 
     @classmethod
     def require_can_submit_final(cls, db: Session, student_id: int) -> None:
@@ -172,21 +201,43 @@ class GraduationWorkflowService:
             select(MidtermReport).where(MidtermReport.cycle_id == cycle.id)
         ).scalar_one_or_none() if cycle else None
         if midterm is None or midterm.status != "APPROVED":
-            raise StageValidationException("中期报告尚未通过,无法提交终期答辩材料")
-        from app.shared import sysconfig
+            raise StagePrerequisite("中期报告尚未通过,无法提交终期答辩材料", "/student/midterm", "查看中期报告")
 
-        min_records = sysconfig.get_int(db, "min_guidance_records", 0)
-        if min_records > 0 and cycle is not None:
-            confirmed = db.scalar(
-                select(func.count(GuidanceRecord.id)).where(
-                    GuidanceRecord.cycle_id == cycle.id,
-                    GuidanceRecord.status == "CONFIRMED",
-                )
-            ) or 0
-            if confirmed < min_records:
-                raise StageValidationException(
-                    f"教务要求终期提交前至少完成 {min_records} 次导师已确认的过程指导记录，当前已完成 {confirmed} 次"
-                )
+        minimum = sysconfig.get_int(db, "min_guidance_records", 0)
+        if minimum > 0:
+            confirmed, pending = cls.guidance_counts(db, cycle.id)
+            if confirmed < minimum:
+                missing = max(0, minimum - confirmed - pending)
+                follow_up = f"还需提交 {missing} 次。" if missing else "请等待导师批阅，无需重复提交。"
+                raise StagePrerequisite(
+                    f"终期提交前需至少完成 {minimum} 次导师已确认的过程指导记录，当前已完成 {confirmed} 次，"
+                    f"{pending} 次待批阅。{follow_up}",
+                    "/student/guidance", "补充周报" if missing else "查看周报进度")
+
+    @staticmethod
+    def guidance_counts(db: Session, cycle_id: int) -> tuple[int, int]:
+        counts = dict(db.execute(
+            select(GuidanceRecord.status, func.count(GuidanceRecord.id))
+            .where(GuidanceRecord.cycle_id == cycle_id).group_by(GuidanceRecord.status)
+        ).all())
+        return counts.get("CONFIRMED", 0), counts.get("PENDING_FEEDBACK", 0)
+
+    @staticmethod
+    def material_requirements(db: Session, material: GraduationMaterial | None) -> list[str]:
+        """预览和提交共用清单，避免每次提交只发现一项缺漏。"""
+        missing = []
+        if material is None or not db.scalar(select(GraduationMaterialFile.id).where(
+            GraduationMaterialFile.material_id == material.id,
+            GraduationMaterialFile.material_type == MaterialType.THESIS.value,
+        ).limit(1)):
+            missing.append("请至少上传一份毕业论文(THESIS)后再提交")
+        if sysconfig.get_bool(db, "enforce_plagiarism_gate", False):
+            limit = sysconfig.get_int(db, "max_plagiarism_rate", 30)
+            if material is None or material.plagiarism_rate is None:
+                missing.append("教务已开启查重校验门槛，请先登记论文查重率后再提交")
+            elif material.plagiarism_rate > limit:
+                missing.append(f"当前查重率 {material.plagiarism_rate}% 超过学校允许上限 {limit}%，请修改降重后再提交")
+        return missing
 
     @classmethod
     def require_can_submit_material(cls, db: Session, student_id: int) -> None:
@@ -196,7 +247,7 @@ class GraduationWorkflowService:
             select(FinalDefense).where(FinalDefense.cycle_id == cycle.id)
         ).scalar_one_or_none() if cycle else None
         if final is None or final.status != "APPROVED":
-            raise StageValidationException("终期答辩尚未通过,无法提交毕业材料")
+            raise StagePrerequisite("终期答辩材料尚未通过审核，暂时无法提交毕业材料。", "/student/final", "查看终期材料")
 
     # ---------- 阶段推进(审核通过时调用) ----------
 

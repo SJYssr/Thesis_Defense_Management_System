@@ -7,6 +7,8 @@ import { aiEnabled } from '@/stores/app'
 import AiSuggestion from '@/components/AiSuggestion.vue'
 import MaterialStatus from '@/components/MaterialStatus.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
+import SubmissionWindowNotice from '@/components/SubmissionWindowNotice.vue'
+import type { WorkflowAction } from '@/types/api'
 import TerminologyChecker from '@/components/TerminologyChecker.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
 import { materialWriteScope } from '@/utils/materialWrites'
@@ -123,6 +125,7 @@ const primaryFields = stage === 'opening'
   : conf.fields
 const extraFields: FieldConf[] = []
 const view = ref<any>(null)
+const nextAction = ref<WorkflowAction>()
 const failed = ref(false)
 const versions = ref<any[]>([])
 const versionState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -157,7 +160,7 @@ watch([precheckPayload, aiEnabled], () => {
 
 const deadlineText = computed(() => {
   const info = view.value?.deadline_info
-  if (!info?.deadline) return ''
+  if (!canEdit.value || !info?.deadline) return ''
   const dateStr = String(info.deadline).slice(0, 10)
   if (typeof info.days_left === 'number') {
     return info.days_left < 0
@@ -196,6 +199,7 @@ async function loadVersions() {
 async function persist(action: 'save' | 'submit') {
   if (!canEdit.value || operation.value) return
   if (action === 'submit') {
+    if (view.value?.submission_block) return
     const missing = missingRequired.value[0]
     if (missing) { focusField(missing.key); ElMessage.warning(`请填写${missing.label}`); return }
   }
@@ -205,6 +209,10 @@ async function persist(action: 'save' | 'submit') {
     view.value = { ...view.value, ...draft.data }
     if (action === 'save') {
       if (mounted) ElMessage.success('草稿已保存')
+      return
+    }
+    if (draft.data?.submission_block) {
+      if (mounted) ElMessage.warning('草稿已保存，当前时段暂不能提交。')
       return
     }
     const submitted = await stageApi.submit(stage)
@@ -255,7 +263,7 @@ onBeforeUnmount(() => { mounted = false })
 </script>
 
 <template>
-  <StageStepperBar :active-key="stageMeta.key" />
+  <StageStepperBar :status="view?.status || 'loading'" @action="nextAction = $event" :active-key="stageMeta.key" />
   <header class="student-heading stage-head-row">
     <div>
       <h1>{{ conf.title }}</h1>
@@ -274,18 +282,18 @@ onBeforeUnmount(() => { mounted = false })
             <strong>当前阶段尚未解锁</strong>
             <span>{{ view.edit_block_reason }}</span>
           </div>
-          <el-button size="small" type="primary" @click="router.push(stageMeta.prevRoute)">
-            前往{{ stageMeta.prevLabel }} →
+          <el-button size="small" type="primary" @click="router.push(view.edit_block_route || stageMeta.prevRoute)">
+            {{ view.edit_block_cta || ('前往' + stageMeta.prevLabel) }} →
           </el-button>
         </div>
 
         <div v-else-if="view.status === 'APPROVED'" class="guide-banner done">
           <div class="guide-copy">
             <strong>本阶段已审核通过</strong>
-            <span>您已满足前置条件，可继续推进下一阶段任务。</span>
+            <span>{{ nextAction?.description || '可查看后续阶段要求。' }}</span>
           </div>
-          <el-button size="small" type="primary" @click="router.push(stageMeta.nextRoute)">
-            进入{{ stageMeta.nextLabel }} →
+          <el-button size="small" type="primary" @click="router.push(nextAction?.route || stageMeta.nextRoute)">
+            {{ nextAction?.cta_label || ('进入' + stageMeta.nextLabel) }} →
           </el-button>
         </div>
 
@@ -299,6 +307,11 @@ onBeforeUnmount(() => { mounted = false })
           </el-button>
         </div>
 
+        <SubmissionWindowNotice
+          v-if="canEdit && view.submission_block" :block="view.submission_block"
+          :record-id="view.id" :cycle-id="view.cycle_id" :busy="!!operation" :read="() => stageApi.view(stage)"
+          @checked="view.submission_block = $event"
+        />
         <el-form label-position="top" :disabled="!canEdit || !!operation">
           <div v-if="stage === 'opening'" class="opening-meta-row">
             <el-form-item label="课题来源（校标四选一）">
@@ -326,7 +339,7 @@ onBeforeUnmount(() => { mounted = false })
         <div v-if="canEdit" class="form-actions">
           <el-button :loading="operation === 'save'" :disabled="!!operation" @click="runWrite(() => persist('save'))">保存草稿</el-button>
           <TerminologyChecker :fields="form" :field-labels="fieldLabelMap" :disabled="!!operation" @apply-fix="applyTerminologyFix" />
-          <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation" @click="runWrite(() => persist('submit'))">提交审核</el-button>
+          <el-button type="primary" :loading="operation === 'submit'" :disabled="!!operation || !!view.submission_block" @click="runWrite(() => persist('submit'))">提交审核</el-button>
           <el-button v-if="view?.id" plain :loading="exporting" @click="exportDocx">导出 Word</el-button>
           <el-button v-if="(view?.current_version || 0) >= 2" plain @click="diffVisible = true">历史版本对比</el-button>
         </div>

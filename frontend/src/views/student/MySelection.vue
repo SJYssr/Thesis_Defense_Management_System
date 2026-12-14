@@ -1,6 +1,6 @@
 <template>
   <div class="my-selection">
-    <StageStepperBar active-key="SELECTION" />
+    <StageStepperBar active-key="SELECTION" @action="nextAction = $event" />
     <header class="page-heading">
       <div>
         <h1>我的选题</h1>
@@ -28,7 +28,7 @@
           <p>{{ current.review_comment || '暂无审核意见' }}</p>
         </div>
         <div v-if="current.status === 'APPROVED'" class="cc-next" style="display:flex;gap:10px;flex-wrap:wrap">
-          <el-button type="primary" size="small" @click="$router.push('/student/opening')">选题已通过，进入开题报告 →</el-button>
+          <el-button type="primary" size="small" @click="$router.push(nextAction?.route || '/student/progress')">{{ nextAction?.cta_label || '查看下一步' }} →</el-button>
           <el-button size="small" plain type="warning" @click="openChangeDialog">申请改题 / 换题</el-button>
         </div>
       </template>
@@ -131,7 +131,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { selectionApi, topicApi, topicChangeApi } from '@/api/business'
 import StageStepperBar from '@/components/StageStepperBar.vue'
+import type { WorkflowAction } from '@/types/api'
 
+const nextAction = ref<WorkflowAction>()
 const items = ref<any[]>([])
 const changeRequests = ref<any[]>([])
 const changeVisible = ref(false)

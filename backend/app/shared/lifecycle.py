@@ -8,11 +8,15 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import BusinessException
+from app.models.business import GraduationMaterial, GraduationTopic, TaskBook
 from app.models.defense import ArchivePackage
 from app.models.enums import ProcessStage
-from app.shared.cycle import formal_defense_snapshot, get_active_cycle
+from app.shared import sysconfig
+from app.shared.cycle import academic_year_for, formal_defense_snapshot, get_active_cycle
 from app.shared.events import now
 from app.shared.progress import ProgressService
+from app.shared.task_policy import submission_block
 from app.shared.workflow import GraduationWorkflowService
 
 _MATERIAL_STATUS_CN = {
@@ -97,7 +101,7 @@ def _archive_step(archive: ArchivePackage | None, defense_passed: bool, material
 
     if done:
         status_cn = "已归档"
-        note = "成果归档已批准，毕业流程全部完成"
+        note = "成果归档已批准" if unlocked else "成果已归档，请核对最新答辩结论和材料审核状态"
     elif raw_status == "PENDING":
         status_cn = "归档审核中"
         note = "归档包已提交，等待管理员审核确认"
@@ -145,7 +149,7 @@ def _next_action_for(steps: list[dict], completed: bool, blockers: list[str]) ->
     st = active["status"]
     overdue = bool(active.get("overdue"))
 
-    if st in ("REJECTED", "RESUBMIT_REQUIRED"):
+    if st in ("REJECTED", "RESUBMIT_REQUIRED") or active.get("revising"):
         return {
             "step_key": key,
             "title": f"「{active['label']}」需要修改重交",
@@ -155,11 +159,11 @@ def _next_action_for(steps: list[dict], completed: bool, blockers: list[str]) ->
             "urgency": "danger",
         }
 
-    if st in ("SUBMITTED", "PENDING"):
+    if st in ("SUBMITTED", "PENDING") and key not in ("ARCHIVE", "DEFENSE"):
         return {
             "step_key": key,
             "title": f"「{active['label']}」已提交，等待审核",
-            "description": "如需补充或修正内容，可在审核前撤回为草稿重新提交。",
+            "description": active["detail_note"],
             "cta_label": f"查看{active['short_label']}状态",
             "route": active["route"],
             "urgency": "normal",
@@ -209,7 +213,63 @@ def _next_action_for(steps: list[dict], completed: bool, blockers: list[str]) ->
     }
 
 
-def build_full_lifecycle(db: Session, student_id: int) -> dict:
+def _student_action(db: Session, student_id: int, steps: list[dict], completed: bool, blockers: list[str]) -> dict:
+    """先看流程状态，再核验实际写入口；待审、已完成的节点不再催学生重复提交。"""
+    default = _next_action_for(steps, completed, blockers)
+    active = next((s for s in steps if s["current"]), None)
+    if completed or not active:
+        return default
+    key = active["key"]
+    if key in ("DEFENSE", "ARCHIVE") or active["status"] in ("SUBMITTED", "PENDING"):
+        return default
+
+    def action(title: str, description: str, route: str, cta: str, urgency: str = "normal") -> dict:
+        return {"step_key": key, "title": title, "description": description,
+                "cta_label": cta, "route": route, "urgency": urgency}
+
+    if key == "SELECTION":
+        proposal_id = db.scalar(select(GraduationTopic.id).where(
+            GraduationTopic.proposer_student_id == student_id, GraduationTopic.status == "PROPOSED",
+            GraduationTopic.deleted_at.is_(None),
+        ).limit(1))
+        if proposal_id:
+            active.update(status="PENDING", status_cn="自拟题目待审核", route="/student/topics", overdue=False,
+                          detail_note="导师审核通过后会自动完成选题，无需重复申请。")
+            return action("自拟题目待审核", active["detail_note"], "/student/topics", "查看申报进度")
+        try:
+            ProgressService.ensure_selection_window_open(db)
+        except BusinessException as exc:
+            if exc.code != 40003:
+                raise
+            block = {"kind": "SELECTION_WINDOW", "message": exc.message}
+        else:
+            block = submission_block(db, student_id, key, academic_year_for(db))
+    else:
+        access = GraduationWorkflowService.stage_access(db, student_id, ProcessStage(key))
+        if reason := access["edit_block_reason"]:
+            active.update(locked=True, status_cn="待解锁", block_reason=reason, detail_note=reason)
+            return action(f"{active['label']}尚未解锁", reason, access["edit_block_route"],
+                          access["edit_block_cta"], "warning")
+        block = access["submission_block"]
+    if block:
+        active["submission_block"] = block
+        active["detail_note"] = block["message"]
+        if key == "SELECTION":
+            return action("选题暂不能提交", block["message"], "/student/topics", "浏览题目")
+        return action(f"{active['label']}暂不能提交", block["message"] + "。仍可继续准备材料。",
+                      active["route"], "继续准备材料", "normal" if block["kind"] == "NOT_OPEN" else "warning")
+    if key == "MATERIAL":
+        cycle = get_active_cycle(db, student_id)
+        material = db.scalar(select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)) if cycle else None
+        missing = GraduationWorkflowService.material_requirements(db, material)
+        if missing:
+            active["missing_requirements"] = missing
+            if active["status"] not in ("REJECTED", "RESUBMIT_REQUIRED") and not active["revising"]:
+                return action("毕业材料还需补齐", "。".join(missing), active["route"], "补齐毕业材料", "warning")
+    return default
+
+
+def build_full_lifecycle(db: Session, student_id: int, *, with_action: bool = True) -> dict:
     """构造学生 7 阶段全生命周期视图 + 下一步行动向导 + 毕业阻塞项."""
     cycle = get_active_cycle(db, student_id)
     snapshot = ProgressService.compute(db, student_id, cycle)
@@ -244,7 +304,7 @@ def build_full_lifecycle(db: Session, student_id: int) -> dict:
         done = status == "APPROVED"
         locked = (not prev_done) and (not done) and status == "NOT_SUBMITTED"
         dl_iso, days_left, overdue = _deadline_meta(deadline)
-        if done:
+        if done or status in ("SUBMITTED", "PENDING"):
             overdue = False
         review_comment = getattr(obj, "review_comment", None) if obj is not None else None
         if done:
@@ -254,7 +314,9 @@ def build_full_lifecycle(db: Session, student_id: int) -> dict:
         elif status in ("REJECTED", "RESUBMIT_REQUIRED") and review_comment:
             note = f"导师意见：{review_comment}"
         elif status in ("SUBMITTED", "PENDING"):
-            note = "已提交，等待指导教师审核（审核前可撤回修改）"
+            note = "导师正在审核选题，无需重复申请。" if stage_enum == ProcessStage.SELECTION else "已提交，等待指导教师审核，无需重复提交。"
+        elif status == "DRAFT" and review_comment:
+            note = f"请继续对照上次审核意见修改。{review_comment}"
         elif status == "DRAFT":
             note = "草稿已保存，完善后即可正式提交"
         else:
@@ -266,6 +328,7 @@ def build_full_lifecycle(db: Session, student_id: int) -> dict:
         steps.append({
             "key": stage_enum.value,
             "step_no": step_no,
+            "revising": status == "DRAFT" and bool(review_comment),
             "label": label,
             "short_label": short_label,
             "status": status,
@@ -298,19 +361,85 @@ def build_full_lifecycle(db: Session, student_id: int) -> dict:
         else:
             s["current"] = False
 
+    action = _student_action(db, student_id, steps, snapshot.completed, snapshot.blockers) if with_action else None
+    summary = {}
+    if with_action:
+        active = next((s for s in steps if s["current"]), None)
+        due = active if active and active["status"] not in ("PENDING", "SUBMITTED") and not snapshot.completed else None
+        risk, reason = ProgressService.compute_risk(db, student_id, cycle, snapshot=snapshot)
+        if active and active["status"] == "PENDING" and active["key"] == "SELECTION":
+            risk, reason = "NORMAL", None
+        summary = {
+            "progress_percent": snapshot.percent,
+            "current_stage_cn": active["label"] if active and not snapshot.completed else "已完成",
+            "deadline_info": {"has_schedule": schedule is not None, "deadline": due and due["deadline"],
+                              "days_left": due and due["days_left"]},
+            "risk_level": risk, "risk_reason": reason,
+        }
     return {
+        **summary,
         "completed": snapshot.completed,
         "percent": snapshot.percent,
         "current_stage": snapshot.stage,
         "blockers": snapshot.blockers,
         "steps": steps,
-        "next_action": _next_action_for(steps, snapshot.completed, snapshot.blockers),
+        "next_action": action,
+    }
+
+
+def student_workbench(db: Session, student_id: int) -> dict:
+    """首页和 AI 简报共享当前学生可行动的待办。等待审核的进度只放在下一步卡片。"""
+    lifecycle = build_full_lifecycle(db, student_id)
+    cycle = get_active_cycle(db, student_id)
+    tb = db.scalar(select(TaskBook.status).where(TaskBook.cycle_id == cycle.id)) if cycle else None
+    tb = tb or "NOT_CREATED"
+    tb_cn = {"NOT_CREATED": "待导师下发", "DRAFT": "导师起草中", "ISSUED": "待签收", "ACKNOWLEDGED": "已签收"}
+    confirmed, pending = GraduationWorkflowService.guidance_counts(db, cycle.id) if cycle else (0, 0)
+    minimum = sysconfig.get_int(db, "min_guidance_records", 0)
+    limit = sysconfig.get_int(db, "max_plagiarism_rate", 30)
+    material = db.scalar(select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)) if cycle else None
+    rate = float(material.plagiarism_rate) if material and material.plagiarism_rate is not None else None
+    next_action = lifecycle["next_action"]
+    items = []
+
+    def add(text: str, path: str, *, warn: bool = False) -> None:
+        if not any(item["path"] == path for item in items):
+            items.append({"text": text, "path": path, "level": "warn" if warn else "info"})
+
+    active = next((step for step in lifecycle["steps"] if step["current"]), None)
+    if active and not lifecycle["completed"]:
+        if tb == "ISSUED":
+            add("导师已下发毕业设计任务书，请查阅并签收", "/student/task-book", warn=True)
+        if lifecycle["steps"][0]["done"] and not lifecycle["steps"][3]["done"] and minimum > confirmed:
+            remaining = minimum - confirmed - pending
+            if remaining > 0:
+                add(f"周报已确认 {confirmed}/{minimum} 次，{pending} 次待批阅，还需提交 {remaining} 次",
+                    "/student/guidance", warn=True)
+        if rate is not None and rate > limit and material.status not in ("APPROVED", "SUBMITTED"):
+            add(f"毕业材料查重率 {rate:g}% 超过上限 {limit}%，请修改后更新", "/student/material", warn=True)
+        if (not active["locked"] and active["status"] not in ("SUBMITTED", "PENDING")
+                and not active.get("submission_block") and active["key"] != "DEFENSE"):
+            add(next_action["title"], next_action["route"], warn=next_action["urgency"] == "danger")
+        if lifecycle["risk_reason"]:
+            add(lifecycle["risk_reason"], "/student/progress", warn=True)
+
+    return {
+        "cards": {
+            **{k: lifecycle[k] for k in ("progress_percent", "current_stage", "current_stage_cn", "risk_level")},
+            "task_book_status": tb, "task_book_status_cn": tb_cn.get(tb, tb),
+            "guidance_confirmed": confirmed, "guidance_pending": pending, "guidance_min_required": minimum,
+            "plagiarism_rate": rate, "plagiarism_passed": rate <= limit if rate is not None else None,
+        },
+        "deadline_info": lifecycle["deadline_info"],
+        "next_action": next_action,
+        "todos": [item["text"] for item in items],
+        "todo_items": items,
     }
 
 
 def compact_lifecycle_steps(db: Session, student_id: int) -> tuple[list[dict], list[str]]:
     """供教师/管理员列表使用的精简 7 阶段状态点与阻塞项."""
-    data = build_full_lifecycle(db, student_id)
+    data = build_full_lifecycle(db, student_id, with_action=False)
     compact = [
         {
             "key": s["key"],

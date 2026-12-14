@@ -12,7 +12,8 @@ from app.models.system import ReviewRecord
 from app.modules.opening.router import OPENING_CONFIG
 from app.modules.stages.engine import StageEngine
 from app.modules.task.router import TaskCreate, TaskPatch, close_task, create_task, my_tasks, update_task
-from app.shared.task_policy import ensure_task_submission_open
+from app.shared.lifecycle import student_workbench
+from app.shared.task_policy import ensure_task_submission_open, submission_block
 from tests.test_material_version import STUDENT, TEACHER, new_engine, seed
 
 
@@ -65,6 +66,28 @@ class TaskSubmissionPolicyTest(unittest.TestCase):
         self.assertEqual(engine.get_report(self.db, 1).status, "DRAFT")
         self.assertEqual(self.db.query(ReviewRecord).count(), 0)
 
+    def test_preview_uses_last_opening_time_and_still_permits_drafts(self):
+        self.task(title="教师任务", opens_at=datetime.now() + timedelta(hours=2))
+        self.task(title="学院任务", opens_at=datetime.now() + timedelta(hours=8))
+        engine = StageEngine(OPENING_CONFIG)
+        view = engine.student_save(self.db, 1, {"title": "先准备，不提交"})
+        self.assertTrue(view["can_edit"])
+        self.assertFalse(view["can_submit"])
+        self.assertNotIn("submit", view["allowed_actions"])
+        block = view["submission_block"]
+        self.assertEqual(block["kind"], "NOT_OPEN")
+        self.assertGreater(block["retry_after_seconds"], 7 * 3600)
+        self.assertIn("学院任务", block["message"])
+        with self.assertRaises(BusinessException) as err:
+            engine.student_submit(self.db, 1, STUDENT.id)
+        self.assertEqual(block["message"], err.exception.message)
+        tasks = json.loads(my_tasks(STUDENT, self.db).body)["data"]["tasks"]
+        action = student_workbench(self.db, 1)["next_action"]
+        self.assertEqual(action["cta_label"], "继续准备材料")
+        self.assertTrue(all(row["action"] == action for row in tasks))
+        self.task(title="不允许补交", due_at=datetime.now() - timedelta(hours=1))
+        self.assertEqual(submission_block(self.db, 1, "OPENING")["kind"], "LATE_DENIED")
+
     def test_expired_deny_blocks_and_allow_passes(self):
         task = self.task(due_at=datetime.now() - timedelta(days=1))
         with self.assertRaises(BusinessException):
@@ -108,6 +131,8 @@ class TaskSubmissionPolicyTest(unittest.TestCase):
         row = json.loads(my_tasks(STUDENT, self.db).body)["data"]["tasks"][0]
         self.assertFalse(row["overdue"])
         self.assertFalse(row["done"])
+        self.assertEqual(row["action"]["cta_label"], "查看进度")
+        self.assertNotIn("/student/opening", [t["path"] for t in student_workbench(self.db, 1)["todo_items"]])
 
     def test_invalid_window_rejected_without_creating_task(self):
         with self.assertRaises(BusinessException):

@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
+import type { WorkflowAction } from '@/types/api'
 import { useRouter } from 'vue-router'
 import { progressApi } from '@/api/business'
 
 const props = defineProps<{
+  status?: string
   activeKey: 'SELECTION' | 'OPENING' | 'MIDTERM' | 'FINAL' | 'MATERIAL' | 'DEFENSE' | 'ARCHIVE'
 }>()
 
 const router = useRouter()
+const emit = defineEmits<{ action: [action: WorkflowAction] }>()
 
 interface StepItem {
   key: string
@@ -33,16 +36,22 @@ const DEFAULT_STEPS: StepItem[] = [
 
 const steps = ref<StepItem[]>(DEFAULT_STEPS)
 
-onMounted(async () => {
+let request = 0
+watch(() => [props.activeKey, props.status], async () => {
+  if (props.status === 'loading') return
+  const current = ++request
   try {
     const res = await progressApi.mine()
+    if (current !== request) return
+    if (res.data?.next_action) emit('action', res.data.next_action)
     if (Array.isArray(res.data?.full_lifecycle) && res.data.full_lifecycle.length) {
       steps.value = res.data.full_lifecycle
     }
   } catch {
     /* 保留静态兜底导航，不阻塞主表单 */
   }
-})
+}, { immediate: true })
+onBeforeUnmount(() => { ++request })
 </script>
 
 <template>

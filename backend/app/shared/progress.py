@@ -65,6 +65,7 @@ class ProgressSnapshot:
     stage: str = ProcessStage.SELECTION.value
     completed: bool = False
     blockers: list[str] = field(default_factory=list)
+    stage_status: str | None = None
 
 
 def _approved(obj) -> bool:
@@ -147,6 +148,7 @@ class ProgressService:
         blockers: list[str] = []
         stage = ProcessStage.SELECTION.value
         current_open = False
+        stage_status = material_status
         for step_stage, st, blocker in steps:
             if st == "APPROVED":
                 percent += STAGE_WEIGHTS[step_stage]
@@ -155,6 +157,7 @@ class ProgressService:
             if not current_open:
                 stage = step_stage.value
                 current_open = True
+                stage_status = st
 
         defense_passed = result_decision == "PASS"
         if result_decision is None:
@@ -175,7 +178,8 @@ class ProgressService:
             if not current_open:
                 # 材料已全部通过, 但毕业判定未达成: 停留在材料阶段
                 stage = ProcessStage.MATERIAL.value
-        return ProgressSnapshot(percent=percent, stage=stage, completed=completed, blockers=blockers)
+        return ProgressSnapshot(percent=percent, stage=stage, completed=completed, blockers=blockers,
+                                stage_status=stage_status)
 
     @classmethod
     def compute_progress(cls, db: Session, student_id: int) -> tuple[str, int]:
@@ -191,7 +195,11 @@ class ProgressService:
                      *, snapshot: ProgressSnapshot | None = None) -> tuple[str, str | None]:
         """规则引擎判定风险: 截止时间逾期 + 连续驳回次数."""
         cycle_obj = cls.resolve_cycle(db, student_id, cycle)
-        stage = snapshot.stage if snapshot is not None else cls.compute(db, student_id, cycle_obj).stage
+        snapshot = snapshot or cls.compute(db, student_id, cycle_obj)
+        stage = snapshot.stage
+        # 等待审核、正式答辩或归档期间，材料截止日期不再是学生的提交期限。
+        if snapshot.completed or snapshot.stage_status in ("PENDING", "SUBMITTED", "APPROVED"):
+            return "NORMAL", None
         schedule = db.execute(
             select(GraduationSchedule).where(
                 GraduationSchedule.academic_year == cycle_obj.academic_year)

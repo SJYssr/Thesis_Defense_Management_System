@@ -36,8 +36,9 @@ from app.models.enums import BusinessType, ProcessStage
 from app.models.system import ReviewRecord
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.shared import state_machine as sm
+from app.shared.progress import ProgressService
 from app.shared.query import paginate
-from app.shared.workflow import stage_edit_block_reason
+from app.shared.workflow import GraduationWorkflowService
 
 log = logging.getLogger("app.stages")
 
@@ -96,14 +97,7 @@ class StageConfig:
 
     @property
     def require_check(self):
-        from app.shared.workflow import GraduationWorkflowService
-
-        return {
-            ProcessStage.OPENING: GraduationWorkflowService.require_can_submit_opening,
-            ProcessStage.MIDTERM: GraduationWorkflowService.require_can_submit_midterm,
-            ProcessStage.FINAL: GraduationWorkflowService.require_can_submit_final,
-            ProcessStage.MATERIAL: GraduationWorkflowService.require_can_submit_material,
-        }[self.stage]
+        return GraduationWorkflowService.stage_check(self.stage)
 
 
 STATUS_CN = {
@@ -170,17 +164,22 @@ class StageEngine:
         ).scalar_one_or_none()
 
     def student_view(self, db: Session, student_id: int) -> dict:
-        from app.shared.progress import ProgressService
-
         report = self.get_report(db, student_id)
         status = report.status if report is not None else "NOT_SUBMITTED"
         editable = status in EDITABLE_STATUSES
-        reason = stage_edit_block_reason(self.cfg.require_check, db, student_id) if editable else None
+        access = GraduationWorkflowService.stage_access(db, student_id, self.cfg.stage) if editable else {}
+        reason = access.get("edit_block_reason")
+        actions = [] if reason else sm.allowed_actions(self.entity, status)
+        if access.get("submission_block"):
+            actions = [action for action in actions if action != "submit"]
+        cycle = self._active_cycle(db, student_id) if report is None else None
         permissions = {
+            **access,
+            "cycle_id": report.cycle_id if report is not None else (cycle.id if cycle else None),
             "can_edit": editable and reason is None,
             "can_withdraw": status == "SUBMITTED",
             "edit_block_reason": reason,
-            "allowed_actions": [] if reason else sm.allowed_actions(self.entity, status),
+            "allowed_actions": actions,
             "deadline_info": ProgressService.stage_deadline_info(db, self.cfg.stage.value),
         }
         if report is None:
@@ -190,7 +189,7 @@ class StageEngine:
         data["title"] = getattr(report, "title", None)
         return {
             "id": report.id, "status": report.status, "status_cn": STATUS_CN.get(report.status, report.status),
-            **permissions, "can_submit": permissions["can_edit"],
+            **permissions, "can_submit": permissions["can_edit"] and "submit" in actions,
             "review_comment": report.review_comment,
             "submitted_at": report.submitted_at.isoformat() if report.submitted_at else None,
             "reviewed_at": report.reviewed_at.isoformat() if report.reviewed_at else None,
@@ -257,6 +256,7 @@ class StageEngine:
         )
         db.add(version)
         db.flush()
+        ProgressService.recompute(db, student_id, cycle_id=report.cycle_id)
 
         teacher_user_id = db.execute(
             select(TeacherProfile.user_id).where(TeacherProfile.id == report.teacher_id)
@@ -274,7 +274,6 @@ class StageEngine:
 
     def student_withdraw(self, db: Session, student_id: int, user_id: int):
         """学生撤回待审核的阶段材料为草稿，便于修改后重新提交."""
-        from app.shared.progress import ProgressService
 
         report = self.get_report(db, student_id)
         if report is None:
@@ -362,7 +361,6 @@ class StageEngine:
         }
 
     def _selection(self, db: Session, student_id: int):
-        from app.shared.workflow import GraduationWorkflowService
 
         return GraduationWorkflowService.require_selection_approved(db, student_id)
 
@@ -484,9 +482,6 @@ class StageEngine:
         score 参数保留只为向后兼容, 本批起不再写入 FinalDefense.score(D6, §6 单轨评分)。
         """
         from app.shared.events import push_notification
-        from app.shared.progress import ProgressService
-        from app.shared.workflow import GraduationWorkflowService
-
         action = self._resolve_action(approve, comment, decision)
         view = self.get_for_review(db, report_id, teacher_profile_id, for_update=True)
         if not view.can_edit:

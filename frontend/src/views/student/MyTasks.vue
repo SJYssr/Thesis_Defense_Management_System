@@ -55,7 +55,7 @@ function statusType(s: string) {
 }
 
 function goStage(t: any) {
-  router.push(STAGE_ROUTE[t.stage] || '/student/progress')
+  router.push(t.action?.route || STAGE_ROUTE[t.stage] || '/student/progress')
 }
 </script>
 
@@ -154,9 +154,8 @@ function goStage(t: any) {
                   link
                   type="primary"
                   size="small"
-                  :disabled="row.not_opened && !row.done"
                   @click.stop="goStage(row)"
-                >{{ row.done ? '查看材料' : '进入办理' }}</el-button>
+                >{{ row.action?.cta_label || '查看任务' }}</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -196,8 +195,8 @@ function goStage(t: any) {
             </div>
             <div class="task-foot">
               <span v-if="t.overdue && t.late_policy === 'DENY'" class="late-hint">该任务逾期不允许补交</span>
-              <el-button size="small" type="primary" plain :disabled="t.not_opened && !t.done" @click="goStage(t)">
-                {{ t.done ? '查看材料' : '进入对应页面' }}
+              <el-button size="small" type="primary" plain @click="goStage(t)">
+                {{ t.action?.cta_label || '查看任务' }}
               </el-button>
             </div>
           </section>
@@ -236,8 +235,8 @@ function goStage(t: any) {
         </div>
         <div class="drawer-foot">
           <span v-if="activeTask.overdue && activeTask.late_policy === 'DENY'" class="late-hint">该任务逾期不允许补交</span>
-          <el-button type="primary" :disabled="activeTask.not_opened && !activeTask.done" @click="detailVisible = false; goStage(activeTask)">
-            {{ activeTask.done ? '查看已交材料' : '进入对应阶段办理' }}
+          <el-button type="primary" @click="detailVisible = false; goStage(activeTask)">
+            {{ activeTask.action?.cta_label || '查看任务' }}
           </el-button>
         </div>
       </div>

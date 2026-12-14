@@ -18,7 +18,7 @@ const topic = computed(() => progress.data?.selection?.topic_title || progress.d
 const stage = computed(() => home.data?.cards?.current_stage_cn || progress.data?.current_stage_cn)
 const deadline = computed(() => home.data?.deadline_info?.deadline || progress.data?.deadline_info?.deadline)
 const percent = computed(() => home.data?.cards?.progress_percent ?? progress.data?.progress_percent)
-const nextAction = computed(() => progress.data?.next_action || null)
+const nextAction = computed(() => home.data?.next_action || progress.data?.next_action || null)
 const blockers = computed<string[]>(() => progress.data?.blockers || [])
 const todoItems = computed<{ text: string; path: string; level?: string }[]>(() => {
   const items = home.data?.todo_items
@@ -29,7 +29,9 @@ const taskBookCn = computed(() => home.data?.cards?.task_book_status_cn || '待�
 const guidanceText = computed(() => {
   const confirmed = home.data?.cards?.guidance_confirmed ?? 0
   const minReq = home.data?.cards?.guidance_min_required ?? 0
-  return minReq > 0 ? `${confirmed} / ${minReq} 次` : `已确认 ${confirmed} 次`
+  const pending = home.data?.cards?.guidance_pending ?? 0
+  const progress = minReq > 0 ? `${confirmed} / ${minReq} 次` : `已确认 ${confirmed} 次`
+  return pending ? `${progress} · ${pending} 次待批阅` : progress
 })
 const plagiarismText = computed(() => {
   const rate = home.data?.cards?.plagiarism_rate
