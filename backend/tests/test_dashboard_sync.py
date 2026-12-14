@@ -20,9 +20,9 @@ from app.models.business import (
     TopicSelection,
 )
 from app.models.defense import ArchivePackage
-from app.models.system import SystemConfig
+from app.models.system import ReviewRecord, SystemConfig
 from app.models.user import StudentProfile, SysUser, TeacherProfile
-from app.modules.dashboard.router import admin_activity, home, teacher_activity
+from app.modules.dashboard.router import admin_activity, admin_analytics, home, teacher_activity
 
 
 def _body(resp) -> dict:
@@ -82,6 +82,28 @@ class DashboardSyncTest(unittest.TestCase):
         self.db.close()
         self.engine.dispose()
 
+    def test_admin_counts_follow_database_filter_before_paging_and_recent_decision(self):
+        self.db.add_all(GraduationTopic(id=200 + n, teacher_id=10, title=f"待发布 {n}", status="DRAFT")
+                        for n in range(16))
+        self.db.add_all([
+            ReviewRecord(id=1, business_type="TOPIC_SELECTION", business_id=50, student_id=20,
+                         action="SUBMIT", after_status="PENDING"),
+            ReviewRecord(id=2, business_type="TOPIC_SELECTION", business_id=50, student_id=20,
+                         action="APPROVE", after_status="APPROVED"),
+        ])
+        self.db.commit()
+        first = _body(admin_activity(self.admin, self.db))["data"]
+        self.assertEqual(first["total"], 18)
+        self.assertEqual(len(first["todos"]), 10)
+        self.assertEqual(first["submissions"][0]["status"], "已通过")
+        stats = _body(admin_analytics(self.admin, self.db))["data"]
+        self.assertEqual(stats["cards"]["pending_count"], sum(c["count"] for c in first["counts"]))
+        page = _body(admin_activity(self.admin, self.db, kind="topic", page=2, page_size=10))["data"]
+        self.assertEqual((page["total"], len(page["todos"])), (17, 7))
+        archives = _body(admin_activity(self.admin, self.db, kind="archive", page_size=1))["data"]
+        self.assertEqual(archives["total"], 1)
+        self.assertEqual(archives["todos"][0]["path"], "/admin/archive?review=100")
+
     def test_teacher_student_admin_dashboards_include_new_workflow_items(self):
         # 1. 教师工作台含自拟题目、指导周报、待签收任务书
         t_act = _body(teacher_activity(user=self.teacher, db=self.db))["data"]
@@ -118,7 +140,7 @@ class DashboardSyncTest(unittest.TestCase):
         a_paths = {t["path"] for t in a_act["todos"]}
         self.assertIn("/admin/topics?review=29", a_paths)
         self.assertNotIn("/admin/topics?review=31", a_paths)
-        self.assertIn("/admin/archive", a_paths)
+        self.assertIn("/admin/archive?review=100", a_paths)
 
         a_home = _body(home(user=self.admin, db=self.db))["data"]
         self.assertEqual(a_home["cards"]["pending_topics"], 1)

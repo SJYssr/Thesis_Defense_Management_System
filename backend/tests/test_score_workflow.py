@@ -16,8 +16,10 @@ from app.models.business import GraduationProcess
 from app.models.defense import DefenseResult, ExaminerScore
 from app.models.system import Notification, OperationLog
 from app.models.user import SysUser
+from app.modules.dashboard.router import admin_activity, teacher_activity
 from app.modules.defense import router as api
 from app.shared import state_machine as sm
+from app.shared.review_queue import review_queue
 from tests.postgres_support import postgres_schema
 from tests.test_defense_chain import ADMIN, _assignment, _examiners, _session, _setup, _sqlite_session, _submit
 
@@ -68,6 +70,51 @@ class ScoreWorkflowTest(unittest.TestCase):
 
     def submit(self, who, points, key=None):
         return data(api.submit_score(1, api.ReviewSave(scores=scores(points), expected_draft=key), who, self.db))
+
+    def test_home_and_brief_follow_each_examiner_without_disclosing_blind_identity(self):
+        self.session.is_blind = True
+        self.db.commit()
+        advisor = SimpleNamespace(id=13, profile_id=3, role="TEACHER")
+        teacher_link = "/teacher/review-workbench?review=1"
+        admin_link = "/admin/score-review?review=1"
+
+        def assigned(user):
+            panel = data(teacher_activity(user, self.db))
+            counts, actions, _ = review_queue(self.db, user)
+            self.assertEqual(counts["待办"].get("答辩评分", 0), panel["pending_breakdown"]["scores"])
+            self.assertNotIn("学生A", json.dumps([panel["tasks"]["pending"], counts, actions], ensure_ascii=False))
+            found = teacher_link in [item["path"] for item in panel["tasks"]["pending"]]
+            self.assertEqual(found, teacher_link in [item["route"] for item in actions])
+            return found
+
+        def collected():
+            page = data(admin_activity(ADMIN, self.db, kind="score"))
+            counts, actions, _ = review_queue(self.db, ADMIN)
+            self.assertEqual(counts["待办"].get("成绩核对", 0), page["total"])
+            self.assertNotIn("学生A", json.dumps([counts, actions], ensure_ascii=False))
+            self.assertEqual(bool(page["total"]), admin_link in [item["route"] for item in actions])
+            return admin_link in [item["path"] for item in page["todos"]]
+
+        self.assertFalse(assigned(advisor))
+        self.assertTrue(assigned(TEACHER_A))
+        self.assertTrue(assigned(TEACHER_B))
+        self.assertFalse(collected())
+        a = self.submit(TEACHER_A, 84)
+        self.assertFalse(assigned(TEACHER_A))
+        self.assertTrue(assigned(TEACHER_B))
+        self.assertFalse(collected())  # 仅达到最低人数，尚未交齐
+        self.submit(TEACHER_B, 92)
+        self.assertTrue(collected())
+        self.assertFalse(assigned(TEACHER_B))
+        self.publish(self.preview())
+        self.assertFalse(collected())
+        request = api.ReopenRequest(reason="复核指定评委", expected_context=self.preview()["context_key"])
+        api.reopen_score(a["id"], request, ADMIN, self.db)
+        self.assertTrue(assigned(TEACHER_A))
+        self.assertFalse(assigned(TEACHER_B))
+        self.assertFalse(collected())
+        self.submit(TEACHER_A, 86)
+        self.assertTrue(collected())
 
     def test_read_only_preview_then_atomic_publish_and_stale_guard(self):
         for sid in range(2, 25):

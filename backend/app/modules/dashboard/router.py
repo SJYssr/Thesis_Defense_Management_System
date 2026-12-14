@@ -1,9 +1,10 @@
 """Dashboard 模块: 角色首页概览 + 管理员统计图表数据(roadmap 五十二~五十四)."""
 from datetime import datetime, timedelta
+from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.exceptions import PermissionDeniedException
 from app.core.permissions import CurrentUser, get_current_user
@@ -26,8 +27,10 @@ from app.models.defense import ArchivePackage, DefenseExaminer, DefenseSession
 from app.models.system import Notification, ReviewRecord
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import sysconfig
+from app.shared.admin_queue import TASKS, admin_tasks, task_page
 from app.shared.announcements import visible_announcements
 from app.shared.cycle import academic_year_for
+from app.shared.defense_queue import score_queue
 from app.shared.task_book_queue import task_book_queue
 from app.shared.topic_proposals import pending_proposals as proposal_queue
 from app.shared.workflow_links import workflow_path
@@ -99,7 +102,7 @@ def _batch_names_and_titles(db: Session, student_id_set, topic_id_set):
 @router.get("/teacher-activity")
 def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     """Teacher's own review queue, student stages and assigned defense sessions."""
-    if user.role != "TEACHER":
+    if user.role != "TEACHER" or not user.profile_id:
         raise PermissionDeniedException("仅教师可查看本人工作台")
 
     selections = db.execute(select(TopicSelection).where(
@@ -165,6 +168,11 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                            .order_by(TopicSelection.review_time.desc(), GraduationCycle.id.desc()).limit(10)).all()
     to_issue = books[0].total if books else 0
     pending_count += to_issue
+    grades = score_queue(examiner_id=user.profile_id).subquery()
+    scoring = db.execute(select(grades, func.count().over().label("total"))
+                         .order_by(grades.c.since, grades.c.record_id).limit(10)).all()
+    pending_scores = scoring[0].total if scoring else 0
+    pending_count += pending_scores
 
     reviewed = db.execute(select(ReviewRecord).where(ReviewRecord.reviewer_id == user.id,
                          ReviewRecord.action.in_(["APPROVE", "REJECT", "RETURN"]))
@@ -211,6 +219,13 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                         "time": book.since.isoformat() if book.since else None, "status": "待下发",
                         "path": workflow_path(user.role, "TASK_BOOK_CYCLE", book.cycle_id)})
     pending.sort(key=lambda row: row["time"] or "", reverse=True)
+    # 到场后等评委提交的席位优先展示。这里不读取姓名和课题，详情页再按盲审权限加载。
+    stage_label = {"OPENING": "开题", "MIDTERM": "中期", "FINAL": "终期"}
+    pending[:0] = [{
+        "type": f"{stage_label.get(row.stage, '')}答辩评分", "student": f"席位 #{row.record_id}",
+        "topic": "请核对答辩材料和评分表", "time": row.since.isoformat() if row.since else None,
+        "status": "待评分", "path": workflow_path(user.role, "DEFENSE_ASSIGNMENT", row.record_id),
+    } for row in scoring]
 
     doing = []
     for student_id in student_ids:
@@ -253,7 +268,7 @@ def teacher_activity(user: CurrentUser = Depends(get_current_user), db: Session 
                                  "task_counts": {"pending": pending_count, "doing": len(doing), "done": done_count},
                                  "pending_breakdown": {
                                      "proposals": proposal_count,
-                                     "guidance": guidance_count,
+                                     "guidance": guidance_count, "scores": pending_scores,
                                      "task_books": task_book_pending, "books_to_issue": to_issue,
                                      "books_waiting_student": sum(st == "ISSUED" for st in book_states.values()),
                                  },
@@ -285,10 +300,7 @@ def admin_analytics(user: CurrentUser = Depends(get_current_user), db: Session =
         TopicSelection.status == "APPROVED", TopicSelection.active_flag == 1,
         TopicSelection.cycle_id.in_(year_cycles))).scalar_one()
     completed_total = _completed_count(db)  # D63: 与 progress.compute() 同源 + 当前学年口径
-    pending_total = sum(db.execute(select(func.count(model.id)).where(model.status == "SUBMITTED")).scalar_one()
-                        for model in (OpeningReport, MidtermReport, FinalDefense, GraduationMaterial))
-    pending_total += db.execute(select(func.count(TopicSelection.id)).where(
-        TopicSelection.status == "PENDING", TopicSelection.active_flag == 1)).scalar_one()
+    pending_total = db.scalar(select(func.count()).select_from(admin_tasks())) or 0
 
     colleges = db.execute(
         select(College.name, func.count(StudentProfile.id))
@@ -393,81 +405,36 @@ def admin_analytics(user: CurrentUser = Depends(get_current_user), db: Session =
 
 
 @router.get("/admin-activity")
-def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Recent review work and student submissions for the administrator home."""
-    from app.core.exceptions import PermissionDeniedException
-
+def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db),
+                   kind: str | None = None, page: Annotated[int, Query(ge=1)] = 1,
+                   page_size: Annotated[int, Query(ge=1, le=100)] = 10):
+    """按类别分页查询全校待办。最近提交显示同一业务的最新处理结果。"""
     if user.role != "ADMIN":
         raise PermissionDeniedException("仅管理员可查看全局待办")
-
-    stage_models = [
-        ("选题审核", TopicSelection, "selection", "TOPIC_SELECTION"),
-        ("开题审核", OpeningReport, "opening", "OPENING_REPORT"),
-        ("中期审核", MidtermReport, "midterm", "MIDTERM_REPORT"),
-        ("终期审核", FinalDefense, "final", "FINAL_DEFENSE"),
-        ("毕业材料", GraduationMaterial, "material", "GRADUATION_MATERIAL"),
-    ]
-    counts = []
-    todo_specs = []
-    for label, model, kind, business_type in stage_models:
-        conditions = [model.status == ("PENDING" if model is TopicSelection else "SUBMITTED")]
-        if model is TopicSelection:
-            conditions.append(model.active_flag == 1)
-        count = db.execute(select(func.count(model.id)).where(*conditions)).scalar_one()
-        counts.append({"label": label, "count": count})
-        date_field = model.created_at if model is TopicSelection else model.submitted_at
-        pending = db.execute(select(model.student_id, date_field, model.id).where(*conditions)
-                             .order_by(date_field.desc()).limit(5)).all()
-        todo_specs.append((label, kind, business_type, pending))
-
-    # 教务可发布草稿。自拟申报要由意向导师审核，不进入教务发布队列。
-    pending_topics_count = db.execute(select(func.count(GraduationTopic.id)).where(
-        GraduationTopic.status == "DRAFT", GraduationTopic.deleted_at.is_(None),
-    )).scalar_one()
-    counts.append({"label": "题目审核", "count": pending_topics_count})
-    pending_topics = db.execute(select(GraduationTopic.title, GraduationTopic.created_at, GraduationTopic.id).where(
-        GraduationTopic.status == "DRAFT", GraduationTopic.deleted_at.is_(None),
-    ).order_by(GraduationTopic.created_at.desc()).limit(5)).all()
-
-    pending_archives_count = db.execute(select(func.count(ArchivePackage.id)).where(
-        ArchivePackage.status == "PENDING",
-    )).scalar_one()
-    counts.append({"label": "归档审核", "count": pending_archives_count})
-    pending_archives = db.execute(select(ArchivePackage.student_id, ArchivePackage.created_at).where(
-        ArchivePackage.status == "PENDING",
-    ).order_by(ArchivePackage.created_at.desc()).limit(5)).all()
-
-    recent = db.execute(select(ReviewRecord).where(ReviewRecord.action.in_(["SUBMIT", "RESUBMIT"]))
-                        .order_by(ReviewRecord.created_at.desc(), ReviewRecord.id.desc()).limit(5)).scalars().all()
-
-    # 待办与最近提交两块共用一次批量姓名查询(D76)
-    name_by_student, _ = _batch_names_and_titles(
-        db,
-        {student_id for _, _, _, pending in todo_specs for student_id, _, _ in pending}
-        | {student_id for student_id, _ in pending_archives if student_id}
-        | {record.student_id for record in recent},
-        (),
+    counts, pending, total = task_page(db, kind, page, page_size)
+    last = aliased(ReviewRecord)
+    last_id = (select(func.max(last.id)).where(last.business_type == ReviewRecord.business_type,
+                                               last.business_id == ReviewRecord.business_id,
+                                               last.student_id == ReviewRecord.student_id)
+               .correlate(ReviewRecord).scalar_subquery())
+    recent = db.execute(select(ReviewRecord, last.after_status, last.action)
+                        .join(last, last.id == last_id)
+                        .where(ReviewRecord.action.in_(["SUBMIT", "RESUBMIT"]))
+                        .order_by(ReviewRecord.created_at.desc(), ReviewRecord.id.desc()).limit(5)).all()
+    names, _ = _batch_names_and_titles(
+        db, {row.student_id for row in pending if row.student_id} | {record.student_id for record, _, _ in recent}, (),
     )
-
     todos = []
-    for label, kind, business_type, pending in todo_specs:
-        for student_id, date, record_id in pending:
-            todos.append({"text": f"{name_by_student.get(student_id) or '学生'}的{label}待处理", "cat": label,
-                          "date": date.isoformat()[:10] if date else "", "kind": kind,
-                          "path": workflow_path(user.role, business_type, record_id),
-                          "sort_date": date.isoformat() if date else ""})
-    for title, date, topic_id in pending_topics:
-        todos.append({"text": f"题目《{(title or '')[:22]}》待教务审批", "cat": "题目审核",
-                      "date": date.isoformat()[:10] if date else "", "kind": "topic",
-                      "path": workflow_path(user.role, "TOPIC", topic_id),
-                      "sort_date": date.isoformat() if date else ""})
-    for student_id, date in pending_archives:
-        todos.append({"text": f"{name_by_student.get(student_id) or '学生'}的毕业成果归档待确认", "cat": "归档审核",
-                      "date": date.isoformat()[:10] if date else "", "kind": "archive", "path": "/admin/archive",
-                      "sort_date": date.isoformat() if date else ""})
-    todos.sort(key=lambda item: item["sort_date"], reverse=True)
-    for todo in todos:
-        todo.pop("sort_date")
+    for row in pending:
+        label, business = TASKS[row.kind]
+        who = names.get(row.student_id) or "学生"
+        text = {
+            "topic": f"题目《{(row.title or '')[:22]}》待发布",
+            "archive": f"{who}的毕业成果归档待确认",
+            "score": f"{who}的答辩评分已齐，待核对",
+        }.get(row.kind, f"{who}的{label}待处理")
+        todos.append({"text": text, "cat": label, "date": row.since.date().isoformat() if row.since else "",
+                      "kind": row.kind, "path": workflow_path(user.role, business, row.record_id)})
 
     business_cn = {
         "TOPIC_SELECTION": "选题申请", "OPENING_REPORT": "开题报告",
@@ -475,13 +442,17 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
         "GRADUATION_MATERIAL": "毕业材料", "TASK_BOOK": "任务书",
         "GUIDANCE": "过程指导周报", "ARCHIVE": "成果归档",
     }
-    submissions = []
-    for record in recent:
-        submissions.append({"name": name_by_student.get(record.student_id) or "学生",
-                            "content": business_cn.get(record.business_type, record.business_type),
-                            "time": record.created_at.isoformat()[:19].replace("T", " ") if record.created_at else "",
-                            "status": "待审核" if record.after_status in ("PENDING", "SUBMITTED") else record.after_status})
-    return ResponseUtil.success({"counts": counts, "todos": todos[:10], "submissions": submissions})
+    status_cn = {"PENDING": "待审核", "SUBMITTED": "待审核", "APPROVED": "已通过",
+                 "REJECTED": "未通过", "RESUBMIT_REQUIRED": "已退回", "CANCELLED": "已撤销",
+                 "DRAFT": "已撤回", "ARCHIVED": "已归档", "REVOKED": "已退回"}
+    submissions = [{
+        "name": names.get(record.student_id) or "学生",
+        "content": business_cn.get(record.business_type, record.business_type),
+        "time": record.created_at.isoformat()[:19].replace("T", " ") if record.created_at else "",
+        "status": "名额已满" if action == "RELEASE" else status_cn.get(state, "已处理"),
+    } for record, state, action in recent]
+    return ResponseUtil.success({"counts": counts, "todos": todos, "total": total, "page": page,
+                                 "page_size": page_size, "submissions": submissions})
 
 
 @router.get("/home")

@@ -93,7 +93,8 @@ export const dashboardApi = {
   home: () => request.get('/dashboard/home'),
   stats: () => request.get('/dashboard/stats'),
   analytics: () => request.get('/dashboard/analytics'),
-  adminActivity: () => request.get('/dashboard/admin-activity'),
+  adminActivity: (params?: Record<string, unknown>, signal?: AbortSignal) =>
+    request.get('/dashboard/admin-activity', { params, signal }),
   teacherActivity: () => request.get('/dashboard/teacher-activity'),
 }
 
