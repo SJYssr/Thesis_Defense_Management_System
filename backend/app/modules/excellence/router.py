@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import io
 from datetime import datetime
 from urllib.parse import quote
@@ -25,29 +26,27 @@ from app.core.exceptions import (
     ResourceNotFoundException,
 )
 from app.core.permissions import CurrentUser, get_current_user, require_admin
-from app.core.response import ResponseUtil
+from app.core.response import ResponseUtil, page_dict
 from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationMaterial, GraduationTopic
 from app.models.defense import (
-    ArchiveConsent,
     ArchiveDownloadLog,
-    ArchiveFile,
-    ArchivePackage,
     DefenseResult,
     ExcellenceNomination,
 )
-from app.models.enums import ArchiveStatus, ResultStatus
+from app.models.enums import ResultStatus
 from app.models.system import OperationLog, SysFile
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+from app.modules.excellence.showcase import AWARD_LEVEL_CN, public_item, showcase_rows, verified_awards
 from app.shared import state_machine as sm
 from app.shared import sysconfig
-from app.shared.cycle import academic_year_for
+from app.shared.cycle import academic_year_for, latest_final_result
 from app.shared.events import push_notification
+from app.shared.query import filtered, paginate
 from app.shared.storage import storage
 
 router = APIRouter(tags=["优秀毕业论文评选与展馆"])
 
-AWARD_LEVEL_CN = {"COLLEGE": "院级优秀", "UNIVERSITY": "校级优秀"}
 NOM_STATUS_CN = {"NOMINATED": "待教务终审", "APPROVED": "已评为优秀", "REJECTED": "未通过"}
 
 
@@ -69,20 +68,12 @@ def _thresholds(db: Session) -> tuple[int, float]:
     return min_score, max_plag
 
 
-def _latest_final_result(db: Session, cycle_id: int) -> DefenseResult | None:
-    return db.scalar(
-        select(DefenseResult)
-        .where(
-            DefenseResult.cycle_id == cycle_id,
-            DefenseResult.stage == "FINAL",
-            DefenseResult.status == ResultStatus.PUBLISHED.value,
-        )
-        .order_by(DefenseResult.id.desc())
-        .limit(1)
-    )
+def _published_result(db: Session, cycle_id: int, *, lock: bool = False) -> DefenseResult | None:
+    latest = latest_final_result(db, cycle_id, lock=lock)
+    return latest if latest and latest.status == ResultStatus.PUBLISHED.value else None
 
 
-def _nomination_dict(db: Session, nom: ExcellenceNomination, *, include_showcase_meta: bool = False) -> dict:
+def _nomination_dict(db: Session, nom: ExcellenceNomination) -> dict:
     sp = db.get(StudentProfile, nom.student_id)
     stu_u = db.get(SysUser, sp.user_id) if sp else None
     tp = db.get(TeacherProfile, nom.teacher_id)
@@ -115,39 +106,6 @@ def _nomination_dict(db: Session, nom: ExcellenceNomination, *, include_showcase
         "reviewed_at": nom.reviewed_at.isoformat() if nom.reviewed_at else None,
         "created_at": nom.created_at.isoformat() if nom.created_at else None,
     }
-    if include_showcase_meta:
-        pkg = db.scalar(
-            select(ArchivePackage).where(
-                ArchivePackage.cycle_id == nom.cycle_id,
-                ArchivePackage.status == ArchiveStatus.ARCHIVED.value,
-            )
-        )
-        consent = None
-        if pkg is not None:
-            consent = db.scalar(
-                select(ArchiveConsent)
-                .where(ArchiveConsent.package_id == pkg.id, ArchiveConsent.revoked_at.is_(None))
-                .order_by(ArchiveConsent.id.desc())
-                .limit(1)
-            )
-        can_full_text = consent is not None and consent.visibility == "FULL_TEXT"
-        can_metadata = consent is not None and consent.visibility in ("METADATA", "FULL_TEXT")
-        thesis_file = None
-        if can_full_text and pkg is not None:
-            af = db.scalar(
-                select(ArchiveFile)
-                .where(ArchiveFile.package_id == pkg.id)
-                .order_by((ArchiveFile.file_role == "THESIS").desc(), ArchiveFile.id.asc())
-                .limit(1)
-            )
-            if af is not None:
-                thesis_file = db.get(SysFile, af.file_id)
-        out["archive_title"] = (pkg.title if (pkg and pkg.title) else out["topic_title"])
-        out["abstract"] = pkg.abstract if (pkg and can_metadata) else None
-        out["keywords"] = pkg.keywords if (pkg and can_metadata) else None
-        out["consent_visibility"] = consent.visibility if consent else None
-        out["full_text_allowed"] = bool(can_full_text and thesis_file is not None)
-        out["public_file_name"] = thesis_file.original_name if (can_full_text and thesis_file) else None
     return out
 
 
@@ -189,7 +147,7 @@ def list_eligible_students(
 
     items = []
     for c in cycles:
-        res = _latest_final_result(db, c.id)
+        res = _published_result(db, c.id)
         if res is None or res.decision != "PASS" or res.score is None or res.score < min_score:
             continue
         mat = mat_by_cycle.get(c.id)
@@ -241,7 +199,7 @@ def nominate_excellence(
         raise PermissionDeniedException("指导教师仅可提名本人指导的学生")
 
     min_score, max_plag = _thresholds(db)
-    res = _latest_final_result(db, cycle.id)
+    res = _published_result(db, cycle.id, lock=True)
     if res is None or res.decision != "PASS" or res.score is None:
         raise BusinessException("该生终期答辩正式成绩尚未发布通过，暂不符合推优条件")
     if res.score < min_score:
@@ -395,9 +353,8 @@ def export_excellence_xlsx(
 
     year = academic_year or academic_year_for(db)
     rows = db.scalars(
-        select(ExcellenceNomination)
-        .where(ExcellenceNomination.academic_year == year, ExcellenceNomination.status == "APPROVED")
-        .order_by(ExcellenceNomination.award_level.desc(), ExcellenceNomination.final_score.desc())
+        verified_awards().where(ExcellenceNomination.academic_year == year)
+        .order_by(ExcellenceNomination.award_level.desc(), DefenseResult.score.desc())
     ).all()
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -444,29 +401,24 @@ def list_showcase(
     academic_year: str | None = None,
     award_level: str | None = None,
     keyword: str | None = Query(default=None, max_length=100),
+    page: int | None = Query(default=None, ge=1),
+    page_size: int = Query(default=12, ge=1, le=100),
     _: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """全校历届优秀毕业论文(设计)展馆: 所有登录师生可浏览, 全文下载严格受 ArchiveConsent 约束."""
-    stmt = select(ExcellenceNomination).where(ExcellenceNomination.status == "APPROVED")
-    if academic_year:
-        stmt = stmt.where(ExcellenceNomination.academic_year == academic_year)
-    if award_level:
-        stmt = stmt.where(ExcellenceNomination.award_level == award_level)
-    rows = db.scalars(
-        stmt.order_by(ExcellenceNomination.academic_year.desc(), ExcellenceNomination.final_score.desc(), ExcellenceNomination.id.desc())
-    ).all()
-    items = [_nomination_dict(db, n, include_showcase_meta=True) for n in rows]
-    kw = (keyword or "").strip().lower()
-    if kw:
-        items = [
-            it for it in items
-            if kw in (it["topic_title"] or "").lower()
-            or kw in (it["student_name"] or "").lower()
-            or kw in (it["teacher_name"] or "").lower()
-            or kw in (it.get("keywords") or "").lower()
-        ]
-    return ResponseUtil.success(items)
+    stmt, c = showcase_rows()
+    stmt = stmt.order_by(c.academic_year.desc(), c.id.desc())
+    options = dict(
+        filters=[c.academic_year == academic_year if academic_year else None,
+                 c.award_level == award_level if award_level else None],
+        keyword=keyword, keyword_fields=[c.topic_title, c.archive_title, c.student_name, c.teacher_name, c.keywords],
+    )
+    if page is None:
+        # 旧客户端不传页码，保留原数组响应，仍由数据库执行相同过滤。
+        return ResponseUtil.success([public_item(row) for row in db.scalars(filtered(stmt, **options))])
+    rows, total = paginate(db, stmt, page=page, size=page_size, **options)
+    return ResponseUtil.success(page_dict([public_item(row) for row in rows], total, page, page_size))
 
 
 @router.get("/excellence/showcase/{nom_id}/file")
@@ -476,42 +428,33 @@ def download_showcase_thesis(
     db: Session = Depends(get_db),
 ):
     """下载优秀展馆论文全文: 仅当已获评优秀 + 已归档 + 学生存在未撤回 FULL_TEXT 授权时放行."""
-    nom = db.get(ExcellenceNomination, nom_id)
-    if nom is None or nom.status != "APPROVED":
+    stmt, c = showcase_rows()
+    work = db.scalar(stmt.where(c.id == nom_id))
+    if work is None:
         raise ResourceNotFoundException("该优秀论文展品不存在或尚未公开")
-    pkg = db.scalar(
-        select(ArchivePackage).where(
-            ArchivePackage.cycle_id == nom.cycle_id,
-            ArchivePackage.status == ArchiveStatus.ARCHIVED.value,
-        )
-    )
-    if pkg is None:
+    if not work.package_id:
         raise BusinessException("该作品尚未完成正式归档，暂不可下载全文")
-    consent = db.scalar(
-        select(ArchiveConsent)
-        .where(ArchiveConsent.package_id == pkg.id, ArchiveConsent.revoked_at.is_(None))
-        .order_by(ArchiveConsent.id.desc())
-        .limit(1)
-    )
-    af = db.scalar(
-        select(ArchiveFile)
-        .where(ArchiveFile.package_id == pkg.id)
-        .order_by((ArchiveFile.file_role == "THESIS").desc(), ArchiveFile.id.asc())
-        .limit(1)
-    )
-    if consent is None or consent.visibility != "FULL_TEXT" or af is None:
-        db.add(ArchiveDownloadLog(package_id=pkg.id, file_id=af.file_id if af else None, user_id=user.id, allowed=0))
-        db.commit()
-        raise PermissionDeniedException("作者未授权公开论文全文，仅支持浏览题目与获奖简介")
 
-    sf = db.get(SysFile, af.file_id)
+    def denied():
+        db.add(ArchiveDownloadLog(package_id=work.package_id, file_id=work.file_id, user_id=user.id, allowed=0))
+        db.commit()
+
+    if not work.file_id:
+        denied()
+        raise PermissionDeniedException("暂无已授权的归档论文全文")
+    sf = db.get(SysFile, work.file_id)
     if sf is None:
+        denied()
         raise ResourceNotFoundException("归档文件记录不存在")
     path = storage.abs_path(sf.storage_path)
     if not path.is_file():
+        denied()
         raise ResourceNotFoundException("归档文件在磁盘上不存在")
     content = path.read_bytes()
-    db.add(ArchiveDownloadLog(package_id=pkg.id, file_id=sf.id, user_id=user.id, allowed=1))
+    if work.expected_hash and hashlib.sha256(content).hexdigest() != work.expected_hash:
+        denied()
+        raise ConflictException("文件与归档版本不一致，请联系教务核对")
+    db.add(ArchiveDownloadLog(package_id=work.package_id, file_id=sf.id, user_id=user.id, allowed=1))
     db.commit()
     return StreamingResponse(
         io.BytesIO(content),

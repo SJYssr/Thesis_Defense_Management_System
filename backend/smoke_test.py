@@ -1178,6 +1178,7 @@ check("归档只预选本次审核通过的论文和源码", prefill["title"] ==
 candidate = workflow_call("GET", "/admin/archive-candidates", admin, params={"keyword": "20230007", "academic_year": year})
 check("学院按学年和学号定位相同的归档材料", candidate["total"] == 1 and candidate["items"][0]["files"] == prefill["files"])
 application = {
+    "abstract": "记录六十次排期请求的响应，比较时段差异。", "keywords": "三端私有测试关键词",
     "title": prefill["title"], "expected_cycle_id": eligibility["cycle_id"], "expected_review": eligibility["review_version"],
     "files": [{"file_id": file_id, "file_role": "THESIS"}],
 }
@@ -1248,6 +1249,40 @@ check("复核发布使用新评分并恢复毕业", progress["formal_defense"]["
       and progress["progress_percent"] == 100 and bool(progress["completed_at"]))
 for task in final_tasks:
     workflow_call("PUT", f"/stage-tasks/{task['id']}", admin, json=task)
+
+# 由另一位学生真实验证展馆授权变化。公开论文绝不能替换成同包源码。
+nominate_body = {"cycle_id": cycle_id, "award_level": "COLLEGE", "nomination_reason": "量化了复核前后差异，有完整证据。"}
+award = workflow_call("POST", "/excellence/nominate", t1, json=nominate_body)
+award_path = f"/admin/excellence/{award['id']}"
+workflow_call("POST", award_path + "/approve", admin, json={"award_level": "UNIVERSITY", "comment": "教务内部核实通过"})
+showcase_file = f"{BASE}/excellence/showcase/{award['id']}/file"
+consent_path = f"/archive-packages/{package}/consent"
+
+
+def showcase_page(keyword):
+    return workflow_call("GET", "/excellence/showcase", s6, params={"keyword": keyword, "page": 1, "page_size": 1})
+
+
+private_work = showcase_page(prefill["title"])["items"][0]
+check("校内获奖题录不含未授权身份、分数和内部评语", private_work["id"] == award["id"]
+      and not private_work["student_name"] and not private_work["teacher_name"] and not private_work["abstract"]
+      and not ({"final_score", "student_no", "review_comment", "plagiarism_rate", "nomination_reason"} & private_work.keys()))
+check("未授权时关键词不可搜索且禁止下载", showcase_page("三端私有测试关键词")["total"] == 0
+      and client.get(showcase_file, headers=auth(s6)).status_code == 403)
+workflow_call("POST", consent_path, s7, json={"visibility": "METADATA"})
+visible = showcase_page("三端私有测试关键词")["items"][0]
+check("元数据授权只公开摘要和关键词", visible["abstract"] == application["abstract"] and not visible["student_name"]
+      and not visible["full_text_allowed"] and client.get(showcase_file, headers=auth(s6)).status_code == 403)
+workflow_call("POST", consent_path, s7, json={"visibility": "FULL_TEXT"})
+visible = showcase_page("三端私有测试关键词")["items"][0]
+check("显式授权后可读作者姓名和论文原件", visible["full_text_allowed"] and bool(visible["student_name"])
+      and client.get(showcase_file, headers=auth(s6)).content == thesis_bytes)
+author_name = visible["student_name"]
+check("按已授权姓名检索", showcase_page(author_name)["total"] >= 1)
+workflow_call("DELETE", consent_path, s7)
+check("撤回后关键词和旧下载入口均失效", showcase_page("三端私有测试关键词")["total"] == 0
+      and client.get(showcase_file, headers=auth(s6)).status_code == 403)
+check("撤回后通过搜索姓名无法定位作品", all(x["id"] != award["id"] for x in workflow_call("GET", "/excellence/showcase", s6, params={"keyword": author_name})))
 
 # D13: 登出后旧 access token 立即失效(token_version + 1 + jti 黑名单)
 r = client.post(f"{BASE}/auth/logout", headers=auth(s1))

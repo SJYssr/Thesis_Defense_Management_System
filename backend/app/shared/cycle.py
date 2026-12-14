@@ -112,6 +112,12 @@ def list_cycles(db: Session, student_id: int) -> list[GraduationCycle]:
     ).scalars().all())
 
 
+def latest_final_result_ids():
+    """批量查询与 latest_final_result 同序，先取最新再核对状态，避免撤回后回退到旧分数。"""
+    return (select(func.max(DefenseResult.id)).where(DefenseResult.stage == "FINAL")
+            .group_by(DefenseResult.cycle_id))
+
+
 def latest_final_result(db: Session, cycle_id: int, *, lock: bool = False) -> DefenseResult | None:
     """按流程取最新正式终期结论。先取最新再判断是否已发布，避免撤回后复活旧成绩。"""
     stmt = select(DefenseResult).where(

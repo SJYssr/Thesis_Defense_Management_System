@@ -190,7 +190,7 @@ export const excellenceApi = {
       params: academicYear ? { academic_year: academicYear } : {},
       responseType: 'blob',
     }),
-  showcase: (params?: { academic_year?: string; award_level?: string; keyword?: string }) =>
+  showcase: (params?: { academic_year?: string; award_level?: string; keyword?: string; page?: number; page_size?: number }) =>
     request.get('/excellence/showcase', { params }),
   downloadShowcaseFile: (id: number) =>
     request.get(`/excellence/showcase/${id}/file`, { responseType: 'blob' }),

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -25,6 +25,7 @@ from app.models.business import (
 )
 from app.models.defense import (
     ArchiveConsent,
+    ArchiveDownloadLog,
     ArchiveFile,
     ArchivePackage,
     DefenseAssignment,
@@ -203,6 +204,14 @@ class ExcellenceShowcaseTests(unittest.TestCase):
         sc_items = r_sc.json()["data"]
         self.assertEqual(len(sc_items), 1)
         self.assertFalse(sc_items[0]["full_text_allowed"])
+        self.assertIsNone(sc_items[0]["student_name"])
+        self.assertIsNone(sc_items[0]["teacher_name"])
+        self.assertIsNone(sc_items[0]["abstract"])
+        for private in ("review_comment", "student_no", "student_id", "teacher_id", "file_id",
+                        "plagiarism_rate", "final_score", "nomination_reason"):
+            self.assertNotIn(private, sc_items[0])
+        self.assertEqual(self._page("优秀生甲")["total"], 0)
+        self.assertEqual(self._page("RAG")["total"], 0)
 
         r_dl_deny = self.client.get(f"/api/v1/excellence/showcase/{nom_id}/file")
         self.assertEqual(r_dl_deny.status_code, 403)
@@ -223,6 +232,84 @@ class ExcellenceShowcaseTests(unittest.TestCase):
         r_dl_ok = self.client.get(f"/api/v1/excellence/showcase/{nom_id}/file")
         self.assertEqual(r_dl_ok.status_code, 200)
         self.assertEqual(r_dl_ok.content, b"PDF-THESIS-CONTENT")
+        self.assertEqual(self._page("优秀生甲")["total"], 1)
+        self.assertNotIn("student_no", self._page("优秀生甲")["items"][0])
+
+        with self.SessionLocal() as db:
+            grant = db.scalar(select(ArchiveConsent))
+            grant.revoked_at = datetime.now()
+            db.add(ArchiveConsent(package_id=self.pkg_id, student_user_id=self.u_s1_id, visibility="METADATA",
+                                  consented_at=datetime.now()))
+            db.commit()
+        self.assertEqual(self._page("优秀生甲")["total"], 0)
+        row = self._page("RAG")["items"][0]
+        self.assertIsNone(row["student_name"])
+        self.assertIsNone(row["public_file_name"])
+        self.assertTrue(row["abstract"])
+        self.assertEqual(self.client.get(f"/api/v1/excellence/showcase/{nom_id}/file").status_code, 403)
+        with self.SessionLocal() as db:
+            grant = db.scalar(select(ArchiveConsent).where(ArchiveConsent.revoked_at.is_(None)))
+            grant.revoked_at = datetime.now()
+            db.commit()
+        self.assertEqual(self._page("RAG")["total"], 0)
+        self.assertFalse(self._page("多智能体")["items"][0]["full_text_allowed"])
+
+    def _page(self, keyword):
+        r = self.client.get("/api/v1/excellence/showcase", params={"keyword": keyword, "page": 1, "page_size": 1})
+        self.assertEqual(r.status_code, 200)
+        return r.json()["data"]
+
+    def _award(self):
+        self.current_user = self.admin
+        req = {"cycle_id": self.c1_id, "nomination_reason": "实测交接效率并完成验收"}
+        nom_id = self.client.post("/api/v1/excellence/nominate", json=req).json()["data"]["id"]
+        self.assertEqual(self.client.post(f"/api/v1/admin/excellence/{nom_id}/approve", json={}).status_code, 200)
+        self.current_user = self.s3
+        return nom_id
+
+    def test_consent_does_not_allow_exporting_the_first_unrelated_file(self):
+        nom_id = self._award()
+        with self.SessionLocal() as db:
+            db.add(ArchiveConsent(package_id=self.pkg_id, student_user_id=self.u_s1_id,
+                                  visibility="FULL_TEXT", consented_at=datetime.now()))
+            db.scalar(select(ArchiveFile)).file_role = "SOURCE_CODE"
+            db.commit()
+        work = self._page("多智能体")["items"][0]
+        self.assertFalse(work["full_text_allowed"])
+        self.assertIsNone(work["public_file_name"])
+        path = f"/api/v1/excellence/showcase/{nom_id}/file"
+        self.assertEqual(self.client.get(path).status_code, 403)
+        with self.SessionLocal() as db:
+            af = db.scalar(select(ArchiveFile))
+            af.file_role = "THESIS"
+            af.sha256 = "0" * 64
+            db.commit()
+        self.assertEqual(self.client.get(path).status_code, 409)
+        with self.SessionLocal() as db:
+            self.assertEqual(list(db.scalars(select(ArchiveDownloadLog.allowed))), [0, 0])
+            db.scalar(select(SysFile)).deleted_at = datetime.now()
+            db.commit()
+        self.assertFalse(self._page("多智能体")["items"][0]["full_text_allowed"])
+        self.assertEqual(self.client.get(path).status_code, 403)
+
+    def test_latest_withdrawal_hides_public_award_and_old_result_from_candidates(self):
+        nom_id = self._award()
+        with self.SessionLocal() as db:
+            now = datetime.now()
+            session = DefenseSession(academic_year="2025-2026", stage="FINAL", starts_at=now,
+                                     ends_at=now + timedelta(hours=1), status="FINISHED", capacity=2)
+            db.add(session)
+            db.flush()
+            seat = DefenseAssignment(session_id=session.id, cycle_id=self.c1_id, seat_status="ATTENDED")
+            db.add(seat)
+            db.flush()
+            db.add(DefenseResult(assignment_id=seat.id, cycle_id=self.c1_id, stage="FINAL", status="WITHDRAWN"))
+            db.commit()
+        self.assertEqual(self._page("多智能体")["total"], 0)
+        self.assertEqual(self.client.get(f"/api/v1/excellence/showcase/{nom_id}/file").status_code, 404)
+        self.current_user = self.t1
+        rows = self.client.get("/api/v1/excellence/eligible").json()["data"]["items"]
+        self.assertNotIn(self.c1_id, [r["cycle_id"] for r in rows])
 
 
 if __name__ == "__main__":

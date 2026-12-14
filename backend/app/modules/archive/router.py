@@ -671,8 +671,8 @@ def grant_consent(package_id: int, body: ConsentRequest, user: CurrentUser = Dep
 
 @router.delete("/archive-packages/{package_id}/consent")
 def revoke_consent(package_id: int, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-    """学生撤回公开: 检索与下载立即失效(docs P3 验收)."""
-    pkg = db.get(ArchivePackage, package_id)
+    """与授权使用同一归档包行锁，避免改权限期间撤回到旧授权。"""
+    pkg = db.get(ArchivePackage, package_id, with_for_update=True, populate_existing=True)
     if pkg is None:
         raise ResourceNotFoundException("归档包不存在")
     cycle = db.get(GraduationCycle, pkg.cycle_id)
