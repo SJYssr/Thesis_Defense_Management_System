@@ -18,6 +18,7 @@ const props = withDefaults(defineProps<{
   hint?: string
 }>(), { auto: true, delay: 750 })
 
+const emit = defineEmits<{ stale: [] }>()
 const user = useUserStore()
 const preferences = useAiSuggestionsStore()
 const generation = currentSessionGeneration()
@@ -37,6 +38,7 @@ const { state, result, meta, run, apply } = useAutoSuggestion({
   automatic: () => preferences.automatic && props.auto && publicConfigLoaded.value,
   visible: () => visible.value,
   delay: props.delay,
+  stale: () => { if (isCurrentSession(generation)) emit('stale') },
   cooldown: props.scene === 'stage_precheck' ? 20000 : 10000,
   async request(signal, onMeta) {
     if (!props.payload || !isCurrentSession(generation)) return null
@@ -58,13 +60,14 @@ const { state, result, meta, run, apply } = useAutoSuggestion({
       <span class="ai-controls">
         <el-switch v-model="preferences.automatic" size="small" active-text="自动提示"
                    aria-label="所有表单的 AI 自动提示" title="对本账号在此浏览器的所有表单生效" />
-        <el-button v-if="key" link type="primary" size="small" :disabled="state === 'loading'" @click="run">
+        <el-button v-if="key && state !== 'stale'" link type="primary" size="small" :disabled="state === 'loading'" @click="run">
           {{ state === 'failed' ? '重试' : result || state === 'applied' ? '重新分析' : '立即分析' }}
         </el-button>
       </span>
     </div>
     <div class="ai-state" role="status" aria-live="polite">
       <span v-if="state === 'loading'"><el-icon class="is-loading"><Loading /></el-icon> 正在分析，可继续编辑</span>
+      <span v-else-if="state === 'stale'">记录已变化，已停止生成。请保留手写内容，重新打开记录后核对。</span>
       <span v-else-if="state === 'failed'">暂时未能生成建议，可继续操作或稍后重试。</span>
       <span v-else-if="state === 'applied'">已采用，请核对后再提交。</span>
       <span v-else-if="result">{{ result.degraded ? '本地规则检查' : result.demo ? '演示数据，仅供测试' : '建议仅供参考' }}</span>

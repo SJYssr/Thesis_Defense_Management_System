@@ -23,6 +23,7 @@ from app.ai.llm.factory import LLMFactory
 from app.ai.prompts import untrusted_note
 from app.core.exceptions import (
     BusinessException,
+    ConflictException,
     PermissionDeniedException,
     ResourceNotFoundException,
 )
@@ -36,25 +37,27 @@ from app.models.business import (
     GuidanceRecord,
     MidtermReport,
     OpeningReport,
+    TaskBook,
 )
 from app.models.defense import (
     ArchiveConsent,
     ArchivePackage,
     DefenseAssignment,
     DefenseExaminer,
-    DefenseResult,
     DefenseSession,
     ExcellenceNomination,
 )
 from app.models.enums import ArchiveStatus, ResultStatus, SessionStatus
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.defense.service import is_blind_viewer
-from app.shared.cycle import get_active_cycle
+from app.modules.taskbook.version import task_book_version
+from app.shared.cycle import get_active_cycle, latest_final_result
 from app.shared.terminology import (
     DEFAULT_TASK_BOOK_SCHEDULE_ITEMS,
     lint_terminology,
     terminology_prompt_clause,
 )
+from app.shared.topic_proposals import pending_proposals
 
 logger = logging.getLogger("app.ai.workflow_assist")
 
@@ -131,7 +134,7 @@ def _record_usage(
         ))
         db.commit()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("记录流程 AI 用量日志失败: %s", exc)
+        logger.warning("记录流程 AI 用量日志失败 scene=%s error=%s", scene, type(exc).__name__)
         db.rollback()
 
 
@@ -179,9 +182,14 @@ class WorkflowAssistService:
         system_prompt, user_prompt, meta, mock_result, parser = (
             prepared if prepared is not None else self._prepare_scene(scene, payload, user)
         )
-        if meta:
+        # 依赖业务记录的建议要在返回前重读授权、状态和输入。校验通过前仅传进度，
+        # 避免另一窗口已通过审核、评委被移出或公开授权撤回后仍泄露旧内容。
+        guarded = scene in {
+            "guidance_feedback", "stage_review_assist", "task_book_draft", "defense_questions",
+            "defense_minutes_polish", "excellence_reason", "showcase_digest",
+        } or (scene == "topic_audit" and "proposal_id" in payload)
+        if meta and not guarded:
             yield {"event": "meta", "data": meta}
-
         yield {"event": "stage", "data": {"scene": scene, "message": "AI 正在生成结构化建议..."}}
 
         chunks: list[str] = []
@@ -190,19 +198,42 @@ class WorkflowAssistService:
             llm = LLMFactory.get()
             model_name = getattr(llm, "name", "unknown")
             if model_name == "mock":
-                preview_text = mock_result.get("_preview") or json.dumps(mock_result, ensure_ascii=False, indent=2)
-                for i in range(0, len(preview_text), 24):
-                    piece = preview_text[i : i + 24]
-                    chunks.append(piece)
-                    yield {"event": "delta", "data": piece}
-                clean_mock = {k: v for k, v in mock_result.items() if not k.startswith("_")}
-                yield {"event": "result", "data": {**clean_mock, "demo": True}}
+                preview = mock_result.get("_preview") or json.dumps(mock_result, ensure_ascii=False, indent=2)
+                pieces = (preview[i:i + 24] for i in range(0, len(preview), 24))
             else:
-                for piece in llm.stream(system_prompt + "\n" + untrusted_note(), user_prompt, temperature=0.35):
-                    chunks.append(piece)
+                pieces = llm.stream(system_prompt + "\n" + untrusted_note(), user_prompt, temperature=0.35)
+            last_stage = datetime.now()
+            for piece in pieces:
+                chunks.append(piece)
+                if not guarded:
                     yield {"event": "delta", "data": piece}
-                full_text = "".join(chunks).strip()
-                parsed = parser(full_text, mock_result)
+                elif (datetime.now() - last_stage).total_seconds() >= 4:
+                    # 长生成也保留流的取消点，不向浏览器发送未经复核的正文。
+                    last_stage = datetime.now()
+                    yield {"event": "stage", "data": {"scene": scene, "message": "正在整理建议，可继续编辑。"}}
+
+            if guarded:
+                self.db.expire_all()
+                try:
+                    account = self.db.get(SysUser, user.id)
+                    if not account or account.deleted_at or account.status != 1 or account.role != user.role:
+                        raise PermissionDeniedException()
+                    latest = self._prepare_scene(scene, payload, user)
+                    current = latest[:3] == (system_prompt, user_prompt, meta)
+                except BusinessException:
+                    current = False
+                if not current:
+                    status = "STALE"
+            if status == "STALE":
+                yield {"event": "error", "data": {"code": "STALE_CONTEXT", "message": "记录已变化，请重新打开后核对。"}}
+            else:
+                if model_name == "mock":
+                    parsed = {k: v for k, v in mock_result.items() if not k.startswith("_")}
+                    parsed["demo"] = True
+                else:
+                    parsed = parser("".join(chunks).strip(), mock_result)
+                if guarded and meta:
+                    yield {"event": "meta", "data": meta}
                 yield {"event": "result", "data": parsed}
         except GeneratorExit:
             status = "CANCELLED"
@@ -210,7 +241,7 @@ class WorkflowAssistService:
         except Exception as exc:  # noqa: BLE001
             status = "FAILED"
             logger.warning("流程 AI 辅助失败 scene=%s error=%s", scene, type(exc).__name__)
-            if scene == "topic_audit":
+            if scene == "topic_audit" and not guarded:
                 # 题名相似度由本地规则计算，模型故障时仍可显示真实检索结果。
                 yield {"event": "result", "data": {
                     **meta, "degraded": True, "verdict": "AI 分析暂不可用，已比对最近发布的题目。",
@@ -258,6 +289,19 @@ class WorkflowAssistService:
 
     # ---------- 1. 题目质量体检与撞题预警 ----------
     def _prep_topic_audit(self, payload: dict, user: CurrentUser, term_clause: str):
+        # 导师审核自拟选题时只接收记录编号，重新核实归属及待审状态，不相信旧窗口中的正文。
+        if "proposal_id" in payload:
+            proposal_id = payload["proposal_id"]
+            if type(proposal_id) is not int or not 0 < proposal_id < 2**53:
+                raise BusinessException("自拟题目编号无效")
+            if user.role != "TEACHER":
+                raise PermissionDeniedException("仅意向导师可使用自拟题目辅审")
+            proposal = self.db.scalar(pending_proposals().where(
+                GraduationTopic.id == proposal_id, GraduationTopic.teacher_id == user.profile_id))
+            if proposal is None:
+                raise ConflictException("申报已变化或不在本人待审范围")
+            payload = {"topic_id": proposal.id, "title": proposal.title, "description": proposal.description,
+                       "requirements": proposal.requirements}
         title = str(payload.get("title") or "").strip()
         if len(title) < 4:
             raise BusinessException("请先填写至少 4 个字的题目名称再进行 AI 选题体检")
@@ -341,6 +385,14 @@ class WorkflowAssistService:
         if user.role == "TEACHER" and cycle.teacher_id != user.profile_id:
             raise PermissionDeniedException("仅可为本人指导的学生起草任务书")
         topic = self.db.get(GraduationTopic, cycle.topic_id)
+        book = self.db.scalar(select(TaskBook).where(TaskBook.cycle_id == cycle.id))
+        version = task_book_version(cycle, book, {
+            "topic_title": topic.title if topic else None,
+            "topic_description": topic.description if topic else None,
+            "topic_requirements": topic.requirements if topic else None,
+        })
+        if payload.get("expected_version", version) != version:
+            raise ConflictException("任务书已变化，请重新打开后核对")
         title = topic.title if topic else "毕业设计课题"
 
         system = (
@@ -413,7 +465,7 @@ class WorkflowAssistService:
             out["reference_materials"] = lint["fixed_fields"]["reference_materials"]
             return out
 
-        return system, user_p, {"topic_title": title}, mock, parser
+        return system, user_p, {"topic_title": title, "version": version}, mock, parser
 
     # ---------- 3. 开题报告 8 章写作助手 ----------
     def _prep_opening_assist(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -440,7 +492,7 @@ class WorkflowAssistService:
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
-            draft = str(obj.get("draft") or raw or fb["draft"])
+            draft = _text(obj, "draft")
             fixed = lint_terminology({"draft": draft})["fixed_fields"]["draft"]
             return {"field": target_field, "draft": fixed}
 
@@ -493,7 +545,7 @@ class WorkflowAssistService:
             raise PermissionDeniedException("仅可批阅本人指导学生的周报")
 
         if rec.status != "PENDING_FEEDBACK":
-            raise BusinessException("该周报已批阅，请刷新列表")
+            raise ConflictException("该周报已批阅，请刷新列表")
 
         recent = self.db.scalars(
             select(GuidanceRecord)
@@ -553,7 +605,7 @@ class WorkflowAssistService:
             raise PermissionDeniedException("仅可辅审本人指导学生的阶段材料")
 
         if rep.status != "SUBMITTED" or payload.get("version", rep.current_version) != rep.current_version:
-            raise BusinessException("材料已变更，请刷新后再审核")
+            raise ConflictException("材料已变更，请刷新后再审核")
 
         revision = revision_for(self.db, cfg, rep)
         field_map = {key: value.strip()[:1200] for key in cfg.fields
@@ -752,14 +804,11 @@ class WorkflowAssistService:
             raise PermissionDeniedException("仅可为本人指导的学生起草推荐理由")
         topic = self.db.get(GraduationTopic, cycle.topic_id) if cycle.topic_id else None
         fin = self.db.scalar(select(FinalDefense).where(FinalDefense.cycle_id == cycle.id))
-        res = self.db.scalar(
-            select(DefenseResult)
-            .where(DefenseResult.cycle_id == cycle.id, DefenseResult.stage == "FINAL", DefenseResult.status == ResultStatus.PUBLISHED.value)
-            .order_by(DefenseResult.id.desc())
-            .limit(1)
-        )
+        res = latest_final_result(self.db, cycle.id)
+        if not res or res.status != ResultStatus.PUBLISHED.value or res.decision != "PASS" or res.score is None:
+            raise ConflictException("当前没有已发布且通过的终期结论，请重新核对推优资格")
         title = topic.title if topic else "毕业论文（设计）"
-        score = res.score if res else None
+        score = res.score
         system = (
             "你是高校优秀毕业论文评审推荐助手。请依据学生课题、创新点与终期答辩成绩，起草 120-220 字规范、庄重的中文推荐理由，"
             f"输出 JSON: {{\"nomination_reason\": \"推荐理由正文\"}}。\n{term_clause}"
@@ -780,7 +829,7 @@ class WorkflowAssistService:
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
-            text = str(obj.get("nomination_reason") or raw or fb["nomination_reason"])
+            text = _text(obj, "nomination_reason")
             return {"nomination_reason": lint_terminology({"t": text})["fixed_fields"]["t"]}
 
         return system, user_p, {"topic_title": title}, mock, parser
@@ -793,6 +842,10 @@ class WorkflowAssistService:
         nom = self.db.get(ExcellenceNomination, int(nom_id))
         if nom is None or nom.status != "APPROVED":
             raise ResourceNotFoundException("优秀论文展品不存在或尚未公开")
+        res = latest_final_result(self.db, nom.cycle_id)
+        if (not res or res.status != ResultStatus.PUBLISHED.value or res.decision != "PASS"
+                or res.score is None or res.score != nom.final_score):
+            raise ConflictException("正式结论已变化，展品待复核")
         cycle = self.db.get(GraduationCycle, nom.cycle_id)
         topic = self.db.get(GraduationTopic, cycle.topic_id) if (cycle and cycle.topic_id) else None
         pkg = self.db.scalar(
@@ -814,7 +867,7 @@ class WorkflowAssistService:
             "title": (pkg.title if (pkg and pkg.title) else (topic.title if topic else "优秀毕设作品")),
             "academic_year": nom.academic_year,
             "award_level": "校级优秀" if nom.award_level == "UNIVERSITY" else "院级优秀",
-            "final_score": nom.final_score,
+            "final_score": res.score,
             "nomination_reason": nom.nomination_reason,
             # 未授权 METADATA/FULL_TEXT 时严禁传摘要与关键词
             "abstract": pkg.abstract if (pkg and can_meta) else None,
@@ -828,7 +881,7 @@ class WorkflowAssistService:
         )
         user_p = json.dumps(safe_ctx, ensure_ascii=False)
         mock = {
-            "one_liner": f"《{safe_ctx['title']}》荣获{safe_ctx['award_level']}（{nom.final_score}分），以扎实工程闭环与清晰创新点脱颖而出。",
+            "one_liner": f"《{safe_ctx['title']}》荣获{safe_ctx['award_level']}（{res.score}分），以扎实工程闭环与清晰创新点脱颖而出。",
             "highlights": [
                 "选题紧扣真实场景痛点，目标与验收指标清晰可量化。",
                 "系统架构规范，文档与专业术语表达严谨，具备良好示范价值。",
@@ -839,10 +892,10 @@ class WorkflowAssistService:
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
-            return {
-                "one_liner": str(obj.get("one_liner") or fb["one_liner"]),
-                "highlights": obj.get("highlights") if isinstance(obj.get("highlights"), list) else fb["highlights"],
-            }
+            highlights = _points(obj, "highlights")
+            if not highlights:
+                raise ValueError("缺少展品亮点")
+            return {"one_liner": _text(obj, "one_liner"), "highlights": highlights[:3]}
 
         return system, user_p, {"consent_metadata": can_meta}, mock, parser
 

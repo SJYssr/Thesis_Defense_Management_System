@@ -149,7 +149,7 @@
             </div>
 
             <el-alert v-if="superseded" type="warning" :closable="false" show-icon
-              title="材料已更新，刚才的审批未生效。请核对最新版本。">
+              title="材料状态或版本已更新，请核对最新记录。当前窗口未提交审批。">
               <template v-if="superseded.text">
                 <p class="old-draft">第 {{ superseded.version }} 版评语草稿 · {{ superseded.text }}</p>
                 <el-button v-if="!comment && canReview" size="small" @click="reuseDraft">沿用旧评语草稿</el-button>
@@ -176,7 +176,7 @@
               <div class="sec-title"><i class="sec-icon green" />指导意见（退回修改 / 不通过时必填）</div>
               <AiSuggestion
                 v-if="detailVisible && !reviewing && !isExaminer"
-                scene="stage_review_assist" title="辅审摘要与评语"
+                scene="stage_review_assist" title="辅审摘要与评语" @stale="reloadChangedReview(current)"
                 :payload="{ stage, report_id: current.id, version: current.current_version }"
                 v-slot="{ result, apply }"
               >
@@ -382,6 +382,14 @@ const canReview = computed(() => current.value?.status === 'SUBMITTED' && canEdi
 
 function fmt(value?: string | null) { return (value || '—').replace('T', ' ').slice(0, 16) }
 
+async function reloadChangedReview(record: any) {
+  if (!record || !detailVisible.value || current.value !== record) return
+  // 只重读详情，绝不重放审批请求。旧评语由审核人核对后自行沿用。
+  if (comment.value || !superseded.value) superseded.value = { version: record.current_version, text: comment.value }
+  comment.value = ''
+  await Promise.all([open(record.id), refresh()])
+}
+
 /**
  * P1-A: 审核语义拆成三值，显式传 decision:
  *   approve 通过 / request_revision 退回修改 / reject 直接不通过
@@ -410,12 +418,7 @@ async function review(action: StageDecision) {
     if (current.value === record) detailVisible.value = false
     await refresh()
   } catch (error: any) {
-    if (error?.response?.data?.code === 40900 && detailVisible.value && current.value === record) {
-      superseded.value = { version: record.current_version, text: comment.value }
-      comment.value = ''
-      // 只重读详情，绝不重放审批请求。旧评语由审核人核对后自行沿用。
-      await Promise.all([open(record.id), refresh()])
-    }
+    if (error?.response?.data?.code === 40900) await reloadChangedReview(record)
   } finally {
     reviewing.value = false
   }
