@@ -41,6 +41,14 @@ from app.models.defense import (
 from app.models.enums import ResultStatus, ScoreStatus, SeatStatus, SessionStatus
 from app.models.system import OperationLog
 from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.modules.defense.score_workflow import (
+    build_preview,
+    check_preview,
+    draft_key,
+    load_seat,
+    notify_score_progress,
+    verify_score,
+)
 from app.modules.defense.seat_state import mark_seat
 from app.modules.defense.service import (
     RESULT_STATUS_CN,
@@ -52,7 +60,6 @@ from app.modules.defense.service import (
     assignment_item,
     assignment_rubric,
     blind_masked_filename,
-    compute_result,
     ensure_anonymous_codes,
     get_effective_score,
     is_blind_viewer,
@@ -86,6 +93,7 @@ from app.modules.defense.service import (
 from app.shared import state_machine as sm
 from app.shared.events import push_notification
 from app.shared.query import paginate
+from app.shared.workflow_notifications import notify_workflow
 
 router = APIRouter(tags=["Defense"])
 rubric_router = APIRouter(prefix="/review-rubrics", tags=["Defense-Rubric"])
@@ -785,11 +793,13 @@ class SeatPatch(BaseModel):
 def patch_seat(assignment_id: int, body: SeatPatch, user: CurrentUser = Depends(require_admin),
                db: Session = Depends(get_db)):
     """签到/缺席/延期标记; 延期必须填写原因(remark), 关联新场次由重新排期完成."""
-    a = _get_assignment_or_404(db, assignment_id)
+    a, session, _ = load_seat(db, assignment_id, lock=True)
     if body.seat_status == SeatStatus.POSTPONED.value and not body.remark:
         raise BusinessException("延期必须填写原因")
     # 席位状态只能经状态机流转(SCHEDULED -> ATTENDED/ABSENT); 其余目标态转移表未定义, 直接 40003
     mark_seat(db, a, body.seat_status, user, remark=body.remark)
+    if body.seat_status == SeatStatus.ATTENDED.value:
+        notify_score_progress(db, a, session, attendance=True)
     db.commit()
     cycle = db.get(GraduationCycle, a.cycle_id)
     return ResponseUtil.success(assignment_item(db, a, cycle), message="席位状态已更新")
@@ -897,18 +907,16 @@ def _ensure_examiner_can_review(db: Session, a: DefenseAssignment, user: Current
     return s
 
 
-def _ensure_scoring_owner(db: Session, a: DefenseAssignment, user: CurrentUser) -> DefenseSession:
+def _ensure_scoring_owner(db: Session, s: DefenseSession, user: CurrentUser) -> None:
     """写接口(暂存/提交评分): 只允许被指派的评委教师.
 
     D19: 管理员 profile_id 与 DefenseExaminer.teacher_id 不同域, 管理员写评分会落出没有评委
     主体的评分行(examiner_id 对不上任何评委, 历史表现为 500 / 汇总结算漏算), 故写路径一律拒绝
     管理员; 管理员改分只能通过"复核重开"把评分交回原评委。
     """
-    s = load_session(db, a.session_id)
     if user.role != "TEACHER":
         raise PermissionDeniedException("仅被指派评委教师可暂存/提交评分")
     _ensure_examiner_of(db, s.id, user)
-    return s
 
 
 def _authorized_materials(db: Session, a: DefenseAssignment, stage: str, *, blind: bool = False) -> dict:
@@ -979,6 +987,7 @@ def get_review(assignment_id: int, user: CurrentUser = Depends(get_current_user)
         eff = get_effective_score(db, a.id, user.profile_id)
     rubric = assignment_rubric(db, a, s)
     return ResponseUtil.success({
+        "draft_key": draft_key(a.id, user.profile_id, eff, rubric),
         "assignment": assignment_item(db, a, cycle, blind=blind),
         "session": {"id": s.id, "stage": s.stage, "stage_cn": STAGE_CN.get(s.stage, s.stage),
                     "starts_at": s.starts_at.isoformat() if s.starts_at else None,
@@ -1026,6 +1035,7 @@ def save_defense_minutes(
 
 
 class ReviewSave(BaseModel):
+    expected_draft: str | None = Field(default=None, min_length=64, max_length=64)
     scores: dict[str, float] = Field(default_factory=dict)
     comment: str | None = Field(default=None, max_length=2000)
 
@@ -1034,25 +1044,24 @@ class ReviewSave(BaseModel):
 def save_review(assignment_id: int, body: ReviewSave, user: CurrentUser = Depends(get_current_user),
                 db: Session = Depends(get_db)):
     """评委暂存评审草稿. 已提交锁定的评分需管理员复核重开后方可修改."""
-    a = db.get(DefenseAssignment, assignment_id, with_for_update=True)
-    if a is None:
-        raise ResourceNotFoundException("答辩席位不存在")
-    s = _ensure_scoring_owner(db, a, user)
+    a, s, _ = load_seat(db, assignment_id, lock=True)
+    _ensure_scoring_owner(db, s, user)
     if s.status == SessionStatus.CANCELLED.value:
         raise BusinessException("场次已取消, 不能评审")
+    rubric = assignment_rubric(db, a, s)
     eff = get_effective_score(db, a.id, user.profile_id)
+    verify_score(db, a, user.profile_id, eff, rubric, body.expected_draft)
     if eff is not None and eff.status == ScoreStatus.SUBMITTED.value:
         raise BusinessException("评分已提交锁定, 如需修改请申请管理员复核重开")
     if eff is not None and eff.status == ScoreStatus.REOPENED.value:
         # 复核重开: 原版本置为 SUPERSEDED, 建立新版本草稿
-        eff.status = ScoreStatus.SUPERSEDED.value
+        sm.transition(db, sm.SCORE, eff, "supersede", user)
         draft = ExaminerScore(assignment_id=a.id, examiner_id=user.profile_id, rubric_id=eff.rubric_id,
                               rubric_version=eff.rubric_version, version=eff.version + 1,
                               status=ScoreStatus.DRAFT.value)
         db.add(draft)
         eff = draft
     if eff is None:
-        rubric = assignment_rubric(db, a, s)
         eff = ExaminerScore(assignment_id=a.id, examiner_id=user.profile_id,
                             rubric_id=rubric.id if rubric else None,
                             rubric_version=rubric.version if rubric else None,
@@ -1061,20 +1070,18 @@ def save_review(assignment_id: int, body: ReviewSave, user: CurrentUser = Depend
     eff.scores_json = json.dumps(body.scores, ensure_ascii=False)
     eff.comment = body.comment
     db.commit()
-    return ResponseUtil.success({"id": eff.id, "version": eff.version, "status": eff.status}, message="评审草稿已暂存")
+    return ResponseUtil.success({"id": eff.id, "version": eff.version, "status": eff.status,
+                                 "draft_key": draft_key(a.id, user.profile_id, eff, rubric)}, message="评审草稿已暂存")
 
 
 @router.post("/defense-assignments/{assignment_id}/scores/submit")
 def submit_score(assignment_id: int, body: ReviewSave, user: CurrentUser = Depends(get_current_user),
                  db: Session = Depends(get_db)):
     """提交并锁定评分版本; 校验评分项与启用评分表一致, 禁止重复提交有效评分."""
-    a = db.get(DefenseAssignment, assignment_id, with_for_update=True)
-    if a is None:
-        raise ResourceNotFoundException("答辩席位不存在")
-    s = _ensure_scoring_owner(db, a, user)
+    a, s, _ = load_seat(db, assignment_id, lock=True)
+    _ensure_scoring_owner(db, s, user)
     if s.status not in SCORING_SESSION_STATES:
         raise BusinessException("请在场次开始后提交正式评分", 40003)
-    cycle = db.get(GraduationCycle, a.cycle_id)
     rubric = assignment_rubric(db, a, s)
     if rubric is None:
         raise BusinessException("未配置启用的评分表, 请联系管理员")
@@ -1091,13 +1098,14 @@ def submit_score(assignment_id: int, body: ReviewSave, user: CurrentUser = Depen
             raise BusinessException(f"评分项「{k}」须在 0~100 之间")
 
     eff = get_effective_score(db, a.id, user.profile_id)
+    verify_score(db, a, user.profile_id, eff, rubric, body.expected_draft)
     if eff is not None and eff.status == ScoreStatus.SUBMITTED.value:
         raise BusinessException("您已提交有效评分, 不能重复提交")
     if eff is not None and eff.status == ScoreStatus.REOPENED.value:
-        eff.status = ScoreStatus.SUPERSEDED.value
+        sm.transition(db, sm.SCORE, eff, "supersede", user)
         new = ExaminerScore(assignment_id=a.id, examiner_id=user.profile_id, rubric_id=eff.rubric_id,
                             rubric_version=eff.rubric_version, version=eff.version + 1,
-                            status=ScoreStatus.SUBMITTED.value)
+                            status=ScoreStatus.DRAFT.value)
         db.add(new)
         eff = new
     elif eff is None:
@@ -1109,25 +1117,9 @@ def submit_score(assignment_id: int, body: ReviewSave, user: CurrentUser = Depen
     eff.rubric_version = rubric.version
     eff.scores_json = json.dumps(body.scores, ensure_ascii=False)
     eff.comment = body.comment
-    eff.status = ScoreStatus.SUBMITTED.value
-    eff.submitted_at = datetime.now()
-    # 评分变化后不直接改结论状态: RESULT 的 PENDING 只能由 transition(RESULT, "compute") 进入,
-    # 已 READY 的结论在校验发布时会重新复算, 因此无需(也无权)在这里回写 result.status。
-
-    db.flush()  # 当前会话禁用 autoflush，计数必须包含本次评分
-    # 评委评分齐备时通知学生等待汇总
-    assigned = db.execute(select(func.count(DefenseExaminer.id)).where(
-        DefenseExaminer.session_id == s.id)).scalar() or 0
-    submitted = db.execute(select(func.count(ExaminerScore.id)).where(
-        ExaminerScore.assignment_id == a.id,
-        ExaminerScore.status == ScoreStatus.SUBMITTED.value)).scalar() or 0
-    if assigned and submitted >= assigned:
-        sp_user = db.execute(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id)).scalar()
-        if sp_user:
-            push_notification(db, user_id=sp_user, type="REVIEW_RESULT",
-                              title="评委评分已齐备",
-                              content=f"您的{STAGE_CN.get(s.stage, s.stage)}评分已全部提交, 等待管理员汇总发布。",
-                              business_type="DEFENSE_RESULT", business_id=a.id)
+    db.flush()
+    sm.transition(db, sm.SCORE, eff, "submit", user)
+    notify_score_progress(db, a, s)
     db.add(OperationLog(user_id=user.id, module="DEFENSE", action="SUBMIT_SCORE",
                         detail=f"评委#{user.profile_id}提交席位#{a.id}评分 v{eff.version}"))
     db.commit()
@@ -1322,9 +1314,7 @@ class ResultGenerate(BaseModel):
 @router.post("/defense-results/generate")
 def generate_result(body: ResultGenerate, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     """为席位生成/取回汇总记录(PENDING), 供预览与发布."""
-    a = _get_assignment_or_404(db, body.assignment_id)
-    s = load_session(db, a.session_id)
-    r = db.scalar(select(DefenseResult).where(DefenseResult.assignment_id == a.id).with_for_update())
+    a, s, r = load_seat(db, body.assignment_id, lock=True)
     if r is None:
         r = DefenseResult(assignment_id=a.id, cycle_id=a.cycle_id,
                           stage=s.stage, status=ResultStatus.PENDING.value)
@@ -1351,103 +1341,136 @@ def calculate_result(result_id: int, user: CurrentUser = Depends(require_admin),
                                 message="结论已复算")
 
 
+@router.get("/defense-assignments/{assignment_id}/result-preview")
+def preview_assignment(assignment_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    """管理员可在正式结论生成之前核对样本和发布条件。读取不改变任何业务状态。"""
+    seat, session, result = load_seat(db, assignment_id)
+    preview, _ = build_preview(db, seat, session, result)
+    # 与 list_sessions 相同排序，通知直达跨学年或后续分页时无需逐页扫描。
+    preview["session_offset"] = db.scalar(select(func.count(DefenseSession.id)).where(
+        DefenseSession.academic_year == session.academic_year,
+        or_(DefenseSession.starts_at > session.starts_at,
+            (DefenseSession.starts_at == session.starts_at) & (DefenseSession.id > session.id))))
+    return ResponseUtil.success(preview)
+
+
 @router.get("/defense-results/{result_id}/preview")
 def preview_result(result_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
-    """服务端复算汇总(不改状态): 原始评分与汇总结果可复算(roadmap P2 验收)."""
-    r = db.get(DefenseResult, result_id)
-    if r is None:
+    result = db.get(DefenseResult, result_id)
+    if result is None:
         raise ResourceNotFoundException("结论不存在")
-    a = db.get(DefenseAssignment, r.assignment_id)
-    s = db.get(DefenseSession, a.session_id)
-    rubric = assignment_rubric(db, a, s, r)
-    if rubric is None:
-        raise BusinessException("未配置启用的评分表")
-    computed = compute_result(db, a, rubric)
-    computed["exists"] = True
-    computed["result_id"] = r.id
-    computed["status"] = r.status
-    computed["published_score"] = r.score
-    computed["publishable"] = (
-        computed["valid_count"] >= rubric.min_examiners
-        and computed["score"] is not None
-        and computed["seat_attended"]
-        and s.status in SCORING_SESSION_STATES
-        and r.status in (ResultStatus.READY.value, ResultStatus.UNDER_REVIEW.value)
-    )
-    if r.score is not None:
-        computed["recompute_match"] = (r.score == computed["score"])
-    return ResponseUtil.success(computed)
+    return preview_assignment(result.assignment_id, user, db)
 
 
-@router.post("/defense-results/{result_id}/publish")
-def publish_result(result_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
-    """发布正式结论: 同一事务中复查评委人数/评分完整性/到场状态, 并留痕."""
-    # 服务层取行锁 + 复检场次/到场/评委/完整性, 再走 READY|UNDER_REVIEW -> PUBLISHED
-    r, computed = publish_result_flow(db, result_id, user)
+class PublishPreview(BaseModel):
+    expected_context: str = Field(min_length=64, max_length=64)
+
+
+def _finish_publication(db: Session, result_id: int, user: CurrentUser, reviewed: dict | None = None):
+    r, computed = publish_result_flow(db, result_id, user, reviewed=reviewed)
     a = db.get(DefenseAssignment, r.assignment_id)
     s = db.get(DefenseSession, a.session_id)
     cycle = db.get(GraduationCycle, a.cycle_id)
     db.add(OperationLog(user_id=user.id, module="DEFENSE", action="PUBLISH_RESULT",
                         detail=f"发布席位#{a.id}正式结论: {computed['score']}分 {computed['decision']}"))
-
-    decision_cn = {"PASS": "通过", "FAIL": "不通过"}.get(computed["decision"], computed["decision"])
-    sp_user = db.execute(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id)).scalar()
-    if sp_user:
-        push_notification(db, user_id=sp_user, type="REVIEW_RESULT",
-                          title=f"{STAGE_CN.get(s.stage, s.stage)}结论已发布",
-                          content=f"您的{STAGE_CN.get(s.stage, s.stage)}结论已发布: {computed['score']}分({decision_cn})",
-                          business_type="DEFENSE_RESULT", business_id=r.id)
+    label = STAGE_CN.get(s.stage, s.stage)
+    notify_workflow(db, student_id=cycle.student_id, category="REVIEW_RESULT", title=f"{label}结论已发布",
+                    content=f"您的{label}结论已发布，请在我的答辩查看正式结果和后续安排。",
+                    business_type="DEFENSE_RESULT", business_id=r.id)
     db.commit()
     return ResponseUtil.success({"id": r.id, "score": r.score, "decision": r.decision, "status": r.status},
                                 message="正式结论已发布")
 
 
+@router.post("/defense-assignments/{assignment_id}/publish-result")
+def publish_preview(assignment_id: int, body: PublishPreview, user: CurrentUser = Depends(require_admin),
+                    db: Session = Depends(get_db)):
+    """管理员确认后在同一事务内复核预览、按需生成汇总及发布。校验失败不留半成品。"""
+    seat, session, result = load_seat(db, assignment_id, lock=True)
+    preview, reviewed = check_preview(db, seat, session, result, body.expected_context)
+    if not preview["publishable"]:
+        raise BusinessException("当前结论不能发布，请核对到场记录、有效评分、复核进度和结论状态", 40003)
+    if result is None:
+        result = DefenseResult(assignment_id=seat.id, cycle_id=seat.cycle_id,
+                               stage=session.stage, status=ResultStatus.PENDING.value)
+        db.add(result)
+        db.flush()
+    if result.status in (ResultStatus.PENDING.value, ResultStatus.WITHDRAWN.value):
+        # 正式分值在 _finish_publication 内重新计算并比较，再与结论快照一并写入。
+        sm.transition(db, sm.RESULT, result, "compute", user)
+    return _finish_publication(db, result.id, user, reviewed)
+
+
+@router.post("/defense-results/{result_id}/publish")
+def publish_result(result_id: int, user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    """保留已生成结论的显式发布入口，同样复核评委是否已重交。"""
+    return _finish_publication(db, result_id, user)
+
+
 class WithdrawRequest(BaseModel):
     reason: str = Field(min_length=2, max_length=500)
+    expected_context: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+def _notify_recheck(db: Session, seat: DefenseAssignment):
+    cycle = db.get(GraduationCycle, seat.cycle_id)
+    notify_workflow(db, student_id=cycle.student_id, category="REVIEW_RESULT", title="成绩复核通知",
+                    content="您的答辩成绩正在复核中，复核完成后将重新发布。",
+                    business_type="DEFENSE_ASSIGNMENT", business_id=seat.id)
 
 
 @router.post("/defense-results/{result_id}/withdraw")
 def withdraw_result(result_id: int, body: WithdrawRequest, user: CurrentUser = Depends(require_admin),
                     db: Session = Depends(get_db)):
-    # PUBLISHED -> WITHDRAWN; 转移表要求 comment, 未发布/已撤回会由状态机抛 40003
+    assignment_id = db.scalar(select(DefenseResult.assignment_id).where(DefenseResult.id == result_id))
+    if assignment_id is None:
+        raise ResourceNotFoundException("结论不存在")
+    seat, session, result = load_seat(db, assignment_id, lock=True)
+    if body.expected_context:
+        check_preview(db, seat, session, result, body.expected_context)
     r = withdraw_result_flow(db, result_id, user, body.reason)
     db.add(OperationLog(user_id=user.id, module="DEFENSE", action="WITHDRAW_RESULT",
                         detail=f"撤回结论#{r.id}: {body.reason}"))
-    a = db.get(DefenseAssignment, r.assignment_id)
-    cycle = db.get(GraduationCycle, a.cycle_id)
-    sp_user = db.execute(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id)).scalar()
-    if sp_user:
-        push_notification(db, user_id=sp_user, type="REVIEW_RESULT",
-                          title="成绩复核通知", content="您的答辩成绩正在复核中, 复核完成后将重新发布。")
+    _notify_recheck(db, seat)
     db.commit()
     return ResponseUtil.success({"id": r.id, "status": r.status}, message="结论已撤回, 学生端显示复核中")
 
 
 class ReopenRequest(BaseModel):
     reason: str = Field(min_length=2, max_length=500)
+    expected_context: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 @router.post("/examiner-scores/{score_id}/reopen")
 def reopen_score(score_id: int, body: ReopenRequest, user: CurrentUser = Depends(require_admin),
                  db: Session = Depends(get_db)):
-    """复核重开: 评分进入 REOPENED, 评委产生新版本, 旧版本保留(SUPERSEDED), 全程可追溯."""
-    eff = db.get(ExaminerScore, score_id, with_for_update=True)
-    if eff is None:
+    """只重开管理员选定的一位评委的评分，其余已提交记录保持锁定。"""
+    assignment_id = db.scalar(select(ExaminerScore.assignment_id).where(ExaminerScore.id == score_id))
+    if assignment_id is None:
         raise ResourceNotFoundException("评分记录不存在")
-    if eff.status != ScoreStatus.SUBMITTED.value:
+    seat, session, result = load_seat(db, assignment_id, lock=True)
+    if body.expected_context:
+        check_preview(db, seat, session, result, body.expected_context)
+    eff = db.get(ExaminerScore, score_id, with_for_update=True, populate_existing=True)
+    if eff is None or eff.status != ScoreStatus.SUBMITTED.value:
         raise BusinessException("仅已提交评分可重开")
-    eff.status = ScoreStatus.REOPENED.value
-    a = db.get(DefenseAssignment, eff.assignment_id)
-    result = db.execute(select(DefenseResult).where(DefenseResult.assignment_id == a.id)).scalar_one_or_none()
+    if session.status not in SCORING_SESSION_STATES or not db.scalar(select(DefenseExaminer.id).where(
+            DefenseExaminer.session_id == session.id, DefenseExaminer.teacher_id == eff.examiner_id)):
+        raise BusinessException("该评委已无法在本场次重交，请先核对答辩安排")
+    reason = body.reason.strip()
+    if len(reason) < 2:
+        raise BusinessException("请填写具体复核原因")
+    sm.transition(db, sm.SCORE, eff, "reopen", user, comment=reason)
     if result is not None:
-        # 已发布结论转入复核中(状态机 RESULT.review, 见 shared/state_machine.py)
-        mark_result_under_review(db, result, body.reason, actor=user)
-    tu = db.execute(select(TeacherProfile.user_id).where(TeacherProfile.id == eff.examiner_id)).scalar()
-    if tu:
-        push_notification(db, user_id=tu, type="SYSTEM", title="评分复核重开通知",
-                          content=f"管理员已重开您的评分(席位#{a.id}), 请修改后重新提交。原因: {body.reason}")
+        was_published = result.status == ResultStatus.PUBLISHED.value
+        mark_result_under_review(db, result, reason, actor=user)
+        if was_published:
+            _notify_recheck(db, seat)
+    notify_workflow(db, teacher_id=eff.examiner_id, title="评分复核重开通知",
+                    content=f"管理员已重开您的一份评分，请核对并重新提交。原因为{reason}",
+                    business_type="DEFENSE_ASSIGNMENT", business_id=seat.id)
     db.add(OperationLog(user_id=user.id, username=user.username, module="DEFENSE", action="REOPEN_SCORE",
-                        detail=f"重开评分#{score_id}: {body.reason}"))
+                        detail=f"重开评分#{score_id}: {reason}"))
     db.commit()
     return ResponseUtil.success({"id": eff.id, "status": eff.status}, message="评分已重开, 等待评委修改")
 

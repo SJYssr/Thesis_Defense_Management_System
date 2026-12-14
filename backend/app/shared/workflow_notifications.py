@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 def notify_workflow(db: Session, *, business_type: str, business_id: int, title: str, content: str,
                     student_id: int | None = None, teacher_id: int | None = None,
-                    admins: bool = False) -> None:
+                    admins: bool = False, category: str = "SYSTEM") -> None:
     """调用方只传一种收件人。先刷入主业务，再将通知查询和写入限制在保存点内。"""
     db.flush()
     try:
@@ -29,7 +29,7 @@ def notify_workflow(db: Session, *, business_type: str, business_id: int, title:
             else:
                 return
             for uid in db.scalars(recipients):
-                push_notification(db, user_id=uid, type="SYSTEM", title=title, content=content,
+                push_notification(db, user_id=uid, type=category, title=title, content=content,
                                   business_type=business_type, business_id=business_id)
     except Exception as exc:
         logger.warning("站内通知未送达 business=%s record=%s error=%s", business_type, business_id, type(exc).__name__)

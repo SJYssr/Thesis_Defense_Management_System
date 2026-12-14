@@ -40,6 +40,7 @@ FINAL = "FINAL"
 MATERIAL = "MATERIAL"
 SESSION = "SESSION"
 SEAT = "SEAT"
+SCORE = "SCORE"
 RESULT = "RESULT"
 ARCHIVE = "ARCHIVE"
 CYCLE = "CYCLE"
@@ -197,6 +198,10 @@ _RULES = _RULES + (  # noqa: RUF005 - 转移表分段追加, 保留元组拼接�
     Rule(SEAT, "retake", frozenset({"ABSENT", "POSTPONED"}), "RETAKE", _REVIEWER),
     Rule(SEAT, "reset", frozenset({"POSTPONED", "RETAKE"}), "SCHEDULED", _ADMIN),
     # --- 正式结论 ---
+    # 评委只可提交自己的版本。复核重交先保留旧版，再建新草稿，不原地改历史分数。
+    Rule(SCORE, "submit", frozenset({"DRAFT"}), "SUBMITTED", frozenset({"TEACHER"})),
+    Rule(SCORE, "reopen", frozenset({"SUBMITTED"}), "REOPENED", _ADMIN, require_comment=True),
+    Rule(SCORE, "supersede", frozenset({"REOPENED"}), "SUPERSEDED", frozenset({"TEACHER"})),
     Rule(RESULT, "compute", frozenset({"PENDING", "WITHDRAWN"}), "READY", internal=True),
     Rule(RESULT, "publish", frozenset({"READY", "UNDER_REVIEW"}), "PUBLISHED", _ADMIN),
     Rule(RESULT, "withdraw", frozenset({"PUBLISHED"}), "WITHDRAWN", _ADMIN, require_comment=True),
@@ -320,6 +325,8 @@ def _assert_permission(rule: Rule, obj: Any, actor: Any) -> None:
             if actor_profile is None or owner != actor_profile:
                 raise PermissionDeniedException("只能操作本人的业务记录")
     elif role == "TEACHER":
+        if rule.entity == SCORE and (actor_profile is None or actor_profile != getattr(obj, "examiner_id", None)):
+            raise PermissionDeniedException("只能操作本人评委评分")
         # 归属列名不统一: 审核类记录用 teacher_id, 教师自建的任务类记录用 created_by。
         # 只看 teacher_id 会让无该列的实体(如 StageTask)在状态机层完全不做归属校验,
         # 一旦有人绕过 router 直接调 transition 就失去保护。

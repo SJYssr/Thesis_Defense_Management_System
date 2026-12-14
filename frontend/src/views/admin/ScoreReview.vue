@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onScopeDispose, ref } from 'vue'
+import { useReviewTarget } from '@/utils/useReviewTarget'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { defenseApi, evaluationApi, reviewApi, rubricApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
@@ -12,9 +14,13 @@ const evalBlind = ref(true)
 const evalRows = ref<any[]>([])
 
 const BLOCKER_CN: Record<string, string> = {
-  SEAT_NOT_PRESENT: '学生未标记到场/已完成答辩',
+  SEAT_NOT_ATTENDED: '未标记到场',
+  NO_SAMPLE: '暂时无法计算总分',
+  EXCLUDED_SAMPLES: '存在无效评分',
+  RECHECK_PENDING: '指定复核的评委尚未重交',
+  SESSION_NOT_READY: '场次尚未开始或已取消',
   NO_RUBRIC: '未配置启用的评分表',
-  EXAMINER_NOT_ENOUGH: '有效评委评分份数不足',
+  INSUFFICIENT_EXAMINERS: '有效评委评分份数不足',
   MISSING_SUPERVISOR_SCORE: '缺少指导教师评阅分',
   MISSING_PEER_SCORE: '缺少交叉评阅人评分',
 }
@@ -91,7 +97,16 @@ const RESULT_TYPE: Record<string, string> = {
   PENDING: 'info', READY: 'warning', UNDER_REVIEW: 'danger', PUBLISHED: 'success', WITHDRAWN: 'info',
 }
 
-async function loadSessions() {
+const busy = () => acting.value || rubricDialog.value || rubricListVisible.value || evalDrawerVisible.value
+const acting = ref(false)
+const loadingPreview = ref(false)
+const previewError = ref(false)
+const selectedId = ref<number | null>(null)
+let navigation = 0
+let targeted = false
+onScopeDispose(() => { navigation++; sessionsRequest++; resultsRequest++; previewRequest++ })
+
+async function loadSessions(target?: any) {
   const requestId = ++sessionsRequest
   clearSelection()
   const res = await defenseApi.adminList({ academic_year: activeYear.value || undefined, page: page.value, page_size: pageSize })
@@ -99,82 +114,151 @@ async function loadSessions() {
   sessions.value = res.data.items
   sessionTotal.value = res.data.total
   rubricForm.value.academic_year = activeYear.value
-  if (sessions.value[0]) await pickSession(sessions.value[0])
+  const current = target ? sessions.value.find(s => s.id === target.session_id) : sessions.value[0]
+  if (target && !current) {
+    ElMessage.info('场次列表已变更，已打开通知对应的答辩场次。')
+    sessions.value.unshift({ id: target.session_id, title: target.session_title, stage_cn: '通知直达', status_cn: '当前场次' })
+  }
+  activeSession.value = target?.session_id ?? current?.id ?? null
+  if (activeSession.value) await loadResults(target?.assignment_id, target)
 }
 
 function clearSelection() {
   resultsRequest++
-  previewRequest++
   activeSession.value = null
   rows.value = []
+  closePreview()
+}
+
+function closePreview() {
+  previewRequest++
+  selectedId.value = null
   preview.value = null
+  previewError.value = false
+  loadingPreview.value = false
 }
 
 function changeYear() {
+  navigation++
   page.value = 1
-  loadSessions()
+  void loadSessions()
 }
 
-async function loadResults() {
+function pageChanged() {
+  navigation++
+  void loadSessions()
+}
+
+async function loadResults(keep?: number, snapshot?: any, auto = true) {
   if (!activeSession.value) return
   const requestId = ++resultsRequest
-  previewRequest++
-  preview.value = null
+  const previous = previewRequest
   const res = await reviewApi.results(activeSession.value)
-  if (requestId === resultsRequest) rows.value = res.data
+  if (requestId !== resultsRequest) return
+  rows.value = res.data
+  if (previous !== previewRequest || !auto) return
+  const target = keep ? rows.value.find(row => row.id === keep) : rows.value.find(row =>
+    row.score_count && row.result?.status !== 'PUBLISHED')
+  if (target) {
+    if (snapshot && target.id === snapshot.assignment_id) showPreview(target, snapshot)
+    else await doPreview(target)
+  } else if (keep) {
+    closePreview()
+    ElMessage.info('该席位已移出当前场次')
+  }
 }
 
 async function pickSession(s: any) {
+  if (acting.value) return
+  navigation++
+  sessionsRequest++
   clearSelection()
   activeSession.value = s.id
   await loadResults()
 }
 
+function showPreview(row: any, data: any) {
+  selectedId.value = row.id
+  preview.value = { ...data, student_name: row.student_name, student_no: row.student_no }
+}
+
 async function doPreview(row: any) {
   const requestId = ++previewRequest
+  selectedId.value = row.id
   preview.value = null
-  if (!row.result) {
-    const res = await reviewApi.generateResult(row.id)
-    if (requestId !== previewRequest) return
-    row.result = res.data
+  loadingPreview.value = true
+  previewError.value = false
+  try {
+    const res = await reviewApi.resultPreview(row.id)
+    if (requestId === previewRequest) showPreview(row, res.data)
+  } catch {
+    if (requestId === previewRequest) previewError.value = true
+  } finally {
+    if (requestId === previewRequest) loadingPreview.value = false
   }
-  const res = await reviewApi.preview(row.result.id)
-  if (requestId === previewRequest) preview.value = { ...res.data, student_name: row.student_name, student_no: row.student_no }
 }
 
-async function calculate(row: any) {
-  const res = await reviewApi.calculate(row.result.id)
-  ElMessage.success(`已复算：${res.data?.score ?? '—'} 分`)
-  if (activeSession.value !== row.session_id) return
-  await loadResults()
-  if (activeSession.value === row.session_id) await doPreview(row)
-}
-
-async function publish(row: any) {
-  await reviewApi.publish(row.result.id)
-  ElMessage.success('正式结论已发布并通知学生')
-  loadResults()
-}
-
-async function withdraw(row: any) {
-  const { value } = await ElMessageBox.prompt('撤回原因(学生端将显示复核中, 至少 2 个字)', '撤回发布', { inputPattern: /[\s\S]{2,}/, inputErrorMessage: '至少 2 个字' })
-  await reviewApi.withdraw(row.result.id, value)
-  ElMessage.success('已撤回')
-  loadResults()
-}
-
-async function reopen(row: any) {
-  const { value } = await ElMessageBox.prompt('重开原因', '复核重开评分', { inputPattern: /.+/, inputErrorMessage: '必填' })
-  // 通过复算预览取各评委最新有效评分记录 id
-  const res = await reviewApi.preview(row.result.id)
-  const detail = res.data.detail || []
-  if (!detail.length) { ElMessage.warning('暂无评分记录'); return }
-  for (const d of detail) {
-    await reviewApi.reopen(d.score_id, value)
+async function followNotification(id: number) {
+  targeted = true
+  const requestId = ++navigation
+  sessionsRequest++
+  clearSelection()
+  loadingPreview.value = true
+  try {
+    const { data } = await reviewApi.resultPreview(id)
+    if (requestId !== navigation || busy()) return
+    activeYear.value = data.academic_year
+    page.value = Math.floor(data.session_offset / pageSize) + 1
+    await loadSessions(data)
+  } catch {
+    if (requestId === navigation) previewError.value = true
+  } finally {
+    if (requestId === navigation) loadingPreview.value = false
   }
-  ElMessage.success('已重开全部评分, 等待评委修改后重新提交')
-  loadResults()
 }
+
+async function act(kind: 'publish' | 'withdraw' | 'reopen', item?: any) {
+  const p = preview.value
+  if (!p || acting.value) return
+  const student = `${p.student_name}（${p.student_no}）`
+  acting.value = true
+  try {
+    if (kind === 'publish') {
+      if (!p.publishable) return
+      const remaining = p.waiting.length ? `仍有 ${p.waiting.length} 名评委未提交，发布后将锁定。` : ''
+      await ElMessageBox.confirm(
+        `确认发布 ${student} 的正式结论？${p.score} 分，${p.decision === 'PASS' ? '通过' : '不通过'}。${remaining}发布后学生即可查看。`,
+        '发布正式结论', { type: 'warning', confirmButtonText: '确认发布' })
+      if (preview.value !== p) return
+      await reviewApi.publishPreview(p.assignment_id, p.context_key)
+      ElMessage.success('正式结论已发布')
+    } else {
+      const reopen = kind === 'reopen'
+      const message = reopen
+        ? `只重开 ${item.examiner_name} 对 ${student} 的评分。其余评委的评分保留，原结论暂停展示。`
+        : `撤回 ${student} 的正式结论后，学生端将显示成绩复核中。`
+      const { value } = await ElMessageBox.prompt(message, reopen ? '复核重开评分' : '撤回发布', {
+        inputPlaceholder: '请填写原因（2 至 500 字）', inputType: 'textarea', type: 'warning',
+        inputValidator: (v: string) => (v?.trim().length >= 2 && v.trim().length <= 500) || '请填写 2 至 500 字的原因',
+      })
+      if (preview.value !== p) return
+      if (reopen) await reviewApi.reopen(item.score_id, value.trim(), p.context_key)
+      else await reviewApi.withdraw(p.result_id, value.trim(), p.context_key)
+      ElMessage.success(reopen ? '已重开该评委的评分，等待重新提交' : '正式结论已撤回')
+    }
+    closePreview()
+    await loadResults(p.assignment_id)
+  } catch (error: any) {
+    if (error?.response?.status === 409) {
+      closePreview()
+      await loadResults(p.assignment_id)
+    }
+  } finally { acting.value = false }
+}
+
+useReviewTarget(busy, row => { void followNotification(row.id) })
+useWorkflowRefresh(() => loadResults(selectedId.value ?? undefined),
+  () => busy() || loadingPreview.value)
 
 async function loadRubrics() {
   const res = await rubricApi.list({})
@@ -216,8 +300,8 @@ async function enableRubric(r: any) {
 onMounted(async () => {
   const { data } = await academicYearApi.list()
   years.value = data.years
-  activeYear.value = data.active_year
-  await Promise.all([loadSessions(), loadRubrics()])
+  if (!activeYear.value) activeYear.value = data.active_year
+  await Promise.all([targeted ? Promise.resolve() : loadSessions(), loadRubrics()])
 })
 </script>
 
@@ -245,49 +329,23 @@ onMounted(async () => {
             <span class="muted">{{ s.stage_cn }} · {{ s.starts_at?.slice(5, 16).replace('T', ' ') }} · {{ s.status_cn }}</span>
           </div>
           <el-pagination v-if="sessionTotal > pageSize" v-model:current-page="page" :page-size="pageSize" :total="sessionTotal"
-                         layout="prev, pager, next" :pager-count="5" @current-change="loadSessions" />
+                         layout="prev, pager, next" :pager-count="5" @current-change="pageChanged" />
           <el-empty v-if="!sessions.length" description="暂无场次" :image-size="60" />
         </div>
 
         <div class="result-main">
-          <el-empty v-if="!rows.length" description="该场次暂无汇总记录" :image-size="70" />
-          <el-table v-else :data="rows" class="mat-table">
-            <el-table-column label="学生" width="100">
-              <template #default="{ row }"><div><strong>{{ row.student_name }}</strong><div style="font-size:11px;color:#71717a">{{ row.student_no }}</div></div></template>
-            </el-table-column>
-            <el-table-column prop="topic_title" label="课题" min-width="170" />
-            <el-table-column prop="seat_status_cn" label="席位" width="72" />
-            <el-table-column label="评分" width="70" align="center">
-              <template #default="{ row }">{{ row.score_count }} 份</template>
-            </el-table-column>
-            <el-table-column label="结论状态" width="88" align="center">
-              <template #default="{ row }">
-                <el-tag v-if="row.result" size="small" :type="(RESULT_TYPE[row.result.status] as any)">{{ row.result.status_cn }}</el-tag>
-                <span v-else class="muted">未生成</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="result.score" label="成绩" width="64" align="center" />
-            <el-table-column label="操作" min-width="180">
-              <template #default="{ row }">
-                <el-button size="small" text type="primary" :disabled="!row.result && !row.score_count" @click="doPreview(row)">{{ row.result ? '复算预览' : '生成汇总' }}</el-button>
-                <el-button v-if="row.result && ['PENDING', 'WITHDRAWN'].includes(row.result.status)" size="small" text type="warning" @click="calculate(row)">复算结论</el-button>
-                <el-button v-if="row.result && ['READY', 'UNDER_REVIEW'].includes(row.result.status)" size="small" type="success" @click="publish(row)">发布</el-button>
-                <el-button v-if="row.result?.status === 'PUBLISHED'" size="small" type="warning" @click="withdraw(row)">撤回</el-button>
-                <el-button v-if="row.result && ['PUBLISHED', 'UNDER_REVIEW', 'WITHDRAWN', 'READY'].includes(row.result.status)" size="small" text type="danger" @click="reopen(row)">复核重开</el-button>
-                <el-button v-if="row.result" size="small" text @click="exportResultDocx(row)">导出评审表</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-
-          <!-- 复算预览 -->
+          <div v-if="loadingPreview" role="status" class="review-msg">正在复算评分并核对发布条件…</div>
+          <el-alert v-else-if="previewError" title="预览读取失败，请检查评分表配置后重新选择席位" type="warning" :closable="false" />
           <div v-if="preview" class="preview-card">
             <div class="preview-head">
-              <b>{{ preview.student_name }}（{{ preview.student_no }}）汇总复算（{{ preview.valid_count }}/{{ preview.min_required }} 份有效评分）</b>
-              <el-tag v-if="preview.recompute_match === true" type="success" size="small">与发布成绩一致</el-tag>
+              <b>{{ preview.student_name }}（{{ preview.student_no }}） · {{ preview.valid_count }} 份有效评分，至少需 {{ preview.min_required }} 份</b>
+              <el-tag v-if="preview.status === 'PUBLISHED' && preview.recompute_match === true" type="success" size="small">与发布成绩一致</el-tag>
               <el-tag v-if="preview.publishable" type="warning" size="small">可发布</el-tag>
-              <el-button text size="small" @click="previewRequest++; preview = null">收起</el-button>
+              <el-button text size="small" :disabled="acting" @click="closePreview">收起</el-button>
             </div>
             <div class="preview-body">
+              <p v-if="preview.rechecking.length" class="review-msg">等待复核重交 · {{ preview.rechecking.join('、') }}</p>
+              <p v-if="preview.waiting.length" class="review-msg">尚未提交 · {{ preview.waiting.join('、') }}</p>
               <div v-for="(v, k) in preview.item_avg" :key="k" class="avg-row">{{ k }} 均分：<b>{{ v ?? '缺项' }}</b></div>
               <div v-if="preview.trimmed" class="muted" style="margin: 4px 0">已启用答辩组去极值（自动去掉 1 个最高分与 1 个最低分）</div>
               <div v-if="preview.composite?.enabled" class="composite-box">
@@ -306,8 +364,51 @@ onMounted(async () => {
               <div class="detail-note" v-if="!preview.publishable && preview.status !== 'PUBLISHED'">
                 未达发布条件：{{ (preview.blockers || []).map((b: string) => BLOCKER_CN[b] || b).join('；') || '评委人数/评分完整性/到场状态需全部满足。' }}
               </div>
+              <div v-for="item in [...preview.detail, ...preview.excluded]" :key="item.score_id" class="examiner-line">
+                <strong>{{ item.examiner_name || '未在本场名单' }} · 第 {{ item.version }} 版</strong>
+                <span class="examiner-scores">
+                  <span v-if="item.reason">未计入 · </span>
+                  <span v-for="(value, name) in item.scores" :key="name">{{ name }} {{ value }} </span>
+                </span>
+                <el-button v-if="item.can_reopen" text size="small" type="danger" :disabled="acting" @click="act('reopen', item)">
+                  复核重开
+                </el-button>
+                <div v-if="item.comment" class="examiner-note">{{ item.comment }}</div>
+              </div>
+              <div class="review-actions">
+                <el-button v-if="preview.status === 'PUBLISHED'" type="warning" plain :disabled="acting" @click="act('withdraw')">撤回发布</el-button>
+                <el-button v-if="preview.publishable" type="primary" :loading="acting" @click="act('publish')">发布正式结论</el-button>
+              </div>
             </div>
           </div>
+          <el-empty v-if="!rows.length" description="该场次暂无答辩席位" :image-size="70" />
+          <el-table v-else :data="rows" class="mat-table">
+            <el-table-column label="学生" width="100">
+              <template #default="{ row }"><div><strong>{{ row.student_name }}</strong><div style="font-size:11px;color:#71717a">{{ row.student_no }}</div></div></template>
+            </el-table-column>
+            <el-table-column prop="topic_title" label="课题" min-width="170" />
+            <el-table-column prop="seat_status_cn" label="席位" width="72" />
+            <el-table-column label="评分" width="70" align="center">
+              <template #default="{ row }">{{ row.score_count }} 份</template>
+            </el-table-column>
+            <el-table-column label="结论状态" width="88" align="center">
+              <template #default="{ row }">
+                <el-tag v-if="row.result" size="small" :type="(RESULT_TYPE[row.result.status] as any)">{{ row.result.status_cn }}</el-tag>
+                <span v-else class="muted">{{ row.score_count ? '待核对' : '待评分' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="成绩" width="64" align="center">
+              <template #default="{ row }">{{ row.result?.status === 'PUBLISHED' ? row.result.score : '—' }}</template>
+            </el-table-column>
+            <el-table-column label="操作" min-width="180">
+              <template #default="{ row }">
+                <el-button size="small" text type="primary" :disabled="acting" @click="doPreview(row)">
+                  {{ row.id === selectedId ? '刷新预览' : '核对评分' }}
+                </el-button>
+                <el-button v-if="row.result?.status === 'PUBLISHED'" size="small" text @click="exportResultDocx(row)">导出评审表</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </div>
       </div>
     </div>
@@ -413,15 +514,15 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.layout-split { display: grid; grid-template-columns: 260px 1fr; gap: 18px; }
+.layout-split { display: grid; grid-template-columns: 245px minmax(0, 1fr); gap: 18px; }
 .session-list { border-right: 1px solid #ebeef5; padding-right: 12px; }
 .list-title { font-weight: 600; font-size: 13px; margin-bottom: 10px; }
 .session-row { padding: 10px 12px; border-radius: 8px; cursor: pointer; margin-bottom: 6px; display: flex; flex-direction: column; gap: 2px; }
 .session-row:hover, .session-row.active { background: #f0f7ff; }
 .session-row .muted { font-size: 12px; color: #909399; }
 .muted { color: #909399; font-size: 12px; }
-.preview-card { margin-top: 14px; background: #f7f9fc; border-radius: 10px; padding: 14px 18px; }
-.preview-head { display: flex; gap: 10px; align-items: center; }
+.preview-card { margin-bottom: 14px; background: #f7f9fc; border-radius: 10px; padding: 14px 18px; }
+.preview-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .preview-body { margin-top: 8px; font-size: 13px; }
 .avg-row { padding: 2px 0; }
 .avg-total { margin-top: 6px; font-size: 14px; }
@@ -435,4 +536,13 @@ onMounted(async () => {
 .weight-row { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
 .weight-total { font-size: 12px; color: #909399; }
 @media (max-width: 900px) { .layout-split { grid-template-columns: 1fr; } .session-list { border-right: none; } }
+.review-msg { font-size: 13px; color: #885412; margin: 8px 0; }
+.examiner-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 12px; padding: 8px 0 4px; border-top: 1px solid #dce3ed; margin-top: 8px; }
+.examiner-scores { flex: 1 1 230px; color: #4a586a; overflow-wrap: anywhere; }
+.examiner-note { flex-basis: 100%; color: #49576b; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-actions:not(:empty) { display: flex; justify-content: flex-end; padding-top: 12px; }
+@media (max-width: 900px) {
+  .layout-split { grid-template-columns: minmax(0, 1fr); }
+  .session-list { border-right: none; max-height: 220px; overflow-y: auto; }
+}
 </style>

@@ -2,6 +2,8 @@
 import FileDownload from '@/components/FileDownload.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import { useReviewDetail } from '@/utils/useReviewDetail'
 import { deferralApi, evaluationApi, reviewApi } from '@/api/defense'
 import AiDraftSuggestion from '@/components/AiDraftSuggestion.vue'
@@ -105,7 +107,11 @@ async function saveDraft() {
   if (savingDraft.value || submitting.value || !detail.value) return
   savingDraft.value = true
   try {
-    await reviewApi.saveDraft(detail.value.assignment.id, { scores, comment: comment.value })
+    const record = detail.value
+    const { data } = await reviewApi.saveDraft(record.assignment.id, {
+      scores: { ...scores }, comment: comment.value, expected_draft: record.draft_key,
+    })
+    if (record === detail.value) record.draft_key = data.draft_key
     ElMessage.success('草稿已暂存')
     load()
   } catch {
@@ -120,7 +126,9 @@ async function submit() {
   if (!record || savingDraft.value || submitting.value || !validateScores()) return
   submitting.value = true
   try {
-    await reviewApi.submitScore(record.assignment.id, { scores, comment: comment.value })
+    await reviewApi.submitScore(record.assignment.id, {
+      scores: { ...scores }, comment: comment.value, expected_draft: record.draft_key,
+    })
     ElMessage.success('评分已提交并锁定')
     if (detail.value === record) detailVisible.value = false
     load()
@@ -192,6 +200,11 @@ async function rejectDeferral(row: any) {
   await loadDeferrals()
 }
 
+const busy = () => detailVisible.value || savingDraft.value || submitting.value || savingMinutes.value
+  || evalDialogVisible.value || evalSaving.value
+
+useReviewTarget(busy, row => open(row.id))
+useWorkflowRefresh(() => Promise.all([load(), loadEvaluations(), loadDeferrals()]), busy)
 onMounted(() => {
   load()
   loadEvaluations()

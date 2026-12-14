@@ -628,7 +628,7 @@ INVALID_TRANSITION = 40003
 
 
 def load_session(db: Session, session_id: int, for_update: bool = True) -> DefenseSession:
-    s = (db.get(DefenseSession, session_id, with_for_update=True) if for_update
+    s = (db.get(DefenseSession, session_id, with_for_update=True, populate_existing=True) if for_update
          else db.get(DefenseSession, session_id))
     if s is None:
         raise ResourceNotFoundException("答辩场次不存在")
@@ -722,7 +722,8 @@ def load_result(db: Session, result_id: int, for_update: bool = True) -> tuple:
         raise ResourceNotFoundException("答辩席位不存在")
     s = load_session(db, a.session_id, for_update=for_update)
     if for_update:
-        r = db.get(DefenseResult, result_id, with_for_update=True)
+        a = db.get(DefenseAssignment, r.assignment_id, with_for_update=True, populate_existing=True)
+        r = db.get(DefenseResult, result_id, with_for_update=True, populate_existing=True)
     cycle = db.get(GraduationCycle, a.cycle_id)
     return r, a, s, cycle, assignment_rubric(db, a, s, r)
 
@@ -765,7 +766,16 @@ def calculate_result(db: Session, result_id: int, actor) -> tuple[DefenseResult,
     return r, computed
 
 
-def publish_result(db: Session, result_id: int, actor) -> tuple[DefenseResult, dict]:
+def pending_rechecks(db: Session, assignment_id: int) -> list[int]:
+    """管理员已指定复核的评委必须重交。即使其余评分已达最低份数，也不能跳过复核。"""
+    return list(db.scalars(select(ExaminerScore.examiner_id).where(
+        ExaminerScore.assignment_id == assignment_id,
+        (ExaminerScore.status == ScoreStatus.REOPENED.value) |
+        ((ExaminerScore.version > 1) & (ExaminerScore.status == ScoreStatus.DRAFT.value)),
+    ).order_by(ExaminerScore.examiner_id)))
+
+
+def publish_result(db: Session, result_id: int, actor, *, reviewed: dict | None = None) -> tuple[DefenseResult, dict]:
     """发布正式结论: 同事务复检场次状态/到场/评委人数/评分完整性, 再走 READY -> PUBLISHED."""
     r, a, s, _cycle, rubric = load_result(db, result_id)
     if rubric is None:
@@ -774,6 +784,10 @@ def publish_result(db: Session, result_id: int, actor) -> tuple[DefenseResult, d
         raise BusinessException(
             f"场次状态「{SESSION_STATUS_CN.get(s.status, s.status)}」不允许发布结论", INVALID_TRANSITION)
     computed = compute_result(db, a, rubric)
+    if reviewed is not None and computed != reviewed:
+        raise ConflictException("评分或汇总设置已更新，请核对最新预览后再发布")
+    if pending_rechecks(db, r.assignment_id):
+        raise BusinessException("指定复核的评委尚未重新提交评分", INVALID_TRANSITION)
     if not computed["seat_attended"]:
         raise BusinessException("该学生未标记到场, 不能发布结论", INVALID_TRANSITION)
     if computed["valid_count"] < rubric.min_examiners:

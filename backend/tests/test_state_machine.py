@@ -52,7 +52,7 @@ class TransitionTableTest(unittest.TestCase):
         self.assertEqual(
             set(sm.TRANSITIONS),
             {sm.TOPIC, sm.SELECTION, sm.OPENING, sm.MIDTERM, sm.FINAL, sm.MATERIAL,
-             sm.SESSION, sm.SEAT, sm.RESULT, sm.ARCHIVE, sm.CYCLE,
+             sm.SESSION, sm.SEAT, sm.SCORE, sm.RESULT, sm.ARCHIVE, sm.CYCLE,
              sm.ANNOUNCEMENT, sm.STAGE_TASK, sm.PRACTICE_SESSION, sm.TASK_BOOK, sm.GUIDANCE,
              sm.TOPIC_CHANGE, sm.DEFENSE_DEFERRAL, sm.EXCELLENCE},
         )
@@ -61,7 +61,8 @@ class TransitionTableTest(unittest.TestCase):
         for entity in sm.TRANSITIONS:
             self.assertIn(entity, described)
         self.assertTrue(
-            {("SEAT", "postpone"), ("SEAT", "retake"), ("SEAT", "reset"), ("RESULT", "review")}
+            {("SEAT", "postpone"), ("SEAT", "retake"), ("SEAT", "reset"), ("RESULT", "review"),
+             ("SCORE", "submit"), ("SCORE", "reopen"), ("SCORE", "supersede")}
             <= set(sm.RULES)
         )
 
