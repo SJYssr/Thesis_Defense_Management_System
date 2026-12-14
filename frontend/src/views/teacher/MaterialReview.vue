@@ -178,6 +178,7 @@
 </template>
 
 <script setup lang="ts">
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import FileDownload from '@/components/FileDownload.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -316,6 +317,8 @@ async function onBatch(approve: boolean) {
 }
 
 onMounted(refresh)
+
+useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
 </script>
 
 <style scoped>

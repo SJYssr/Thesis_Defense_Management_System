@@ -4,7 +4,7 @@ import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { useAiTasksStore, type BackgroundTaskItem } from '@/stores/aiTasks'
-import { aiEnabled, loadPublicConfig, schoolName, systemName } from '@/stores/app'
+import { aiEnabled, loadPublicConfig, schoolName, systemName, workflowRevision } from '@/stores/app'
 import { notificationApi } from '@/api/common'
 import { prefetchRoute, prefetchRoleRoutes } from '@/router'
 import { useMainScroll } from './useMainScroll'
@@ -336,7 +336,9 @@ function toggleFullscreen() {
 }
 
 /* ---------- 通知中心 ---------- */
+const noticePanel = ref<{ hide: () => void }>()
 interface Notice {
+  path?: string | null
   id: number
   title: string
   content: string
@@ -363,6 +365,10 @@ async function loadNotifications(replace = false) {
   try {
     const res = await notificationApi.list({ page: 1, page_size: 10 }, controller.signal)
     if (controller.signal.aborted) return
+    const previous = notifications.value?.[0]?.id
+    const latest = res.data.items[0]?.id
+    // 首次读取、展开和已读标记都不触发额外模型请求。
+    if (notifications.value && latest && latest > (previous ?? 0)) workflowRevision.value++
     notifications.value = res.data.items
     unreadCount.value = res.data.unread || 0
   } catch {
@@ -374,6 +380,17 @@ async function loadNotifications(replace = false) {
 
 async function openNotice(n: Notice) {
   expandedNotice.value = expandedNotice.value === n.id ? null : n.id
+  await markNoticeRead(n)
+}
+
+function followNotice(n: Notice) {
+  if (!n.path?.startsWith(`/${userStore.role.toLowerCase()}/`)) return
+  noticePanel.value?.hide()
+  void markNoticeRead(n)
+  void router.push(n.path)
+}
+
+async function markNoticeRead(n: Notice) {
   if (n.is_read || markingAll.value || markingIds.has(n.id)) return
   markingIds.add(n.id)
   try {
@@ -594,6 +611,7 @@ onUnmounted(() => {
             trigger="click"
             :width="360"
             popper-style="max-width: calc(100vw - 24px)"
+            ref="noticePanel"
             @show="loadNotifications()"
           >
             <template #reference>
@@ -613,7 +631,8 @@ onUnmounted(() => {
             <el-skeleton v-else-if="!notifications" :rows="2" aria-label="正在读取通知" aria-busy="true" />
             <el-empty v-else-if="!notifications.length" description="暂无通知" :image-size="60" />
             <div v-if="notifications?.length" class="notif-list">
-              <button v-for="n in notifications" :key="n.id" type="button" class="notif-item"
+              <div v-for="n in notifications" :key="n.id" class="notif-row">
+                <button type="button" class="notif-item"
                 :class="{ unread: !n.is_read }" :aria-expanded="expandedNotice === n.id" @click="openNotice(n)">
                 <span class="notif-title">
                   <el-tag size="small" :type="n.type === 'REVIEW_RESULT' ? 'success' : n.type === 'REMINDER' ? 'warning' : 'info'">
@@ -623,7 +642,10 @@ onUnmounted(() => {
                 </span>
                 <span class="notif-content">{{ n.content }}</span>
                 <span class="notif-time">{{ (n.created_at || '').replace('T', ' ').slice(0, 16) }}</span>
-              </button>
+                </button>
+                <el-button v-if="n.path" link type="primary" size="small" class="notice-link"
+                  :aria-label="'查看相关记录 ' + n.title" @click="followNotice(n)">查看相关记录 →</el-button>
+              </div>
             </div>
           </el-popover>
 
@@ -1077,6 +1099,8 @@ onUnmounted(() => {
 }
 
 .notif-status { margin: 8px 0; }
+.notif-row { position: relative; }
+.notice-link { position: absolute; right: 8px; bottom: 6px; }
 .notif-item {
   display: block;
   width: 100%;

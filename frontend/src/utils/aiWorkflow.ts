@@ -100,6 +100,9 @@ export interface DashboardBriefResult {
   summary: string
   actions: BriefActionItem[]
   generated_at: string
+  advice?: string
+  source?: 'rules' | 'mock' | 'model'
+  degraded?: boolean
   cached?: boolean
 }
 

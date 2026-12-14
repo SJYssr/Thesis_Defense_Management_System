@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Loading, Refresh } from '@element-plus/icons-vue'
-import { aiEnabled } from '@/stores/app'
+import { aiEnabled, publicConfigLoaded, workflowRevision } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
 import { streamDashboardBrief, type DashboardBriefResult } from '@/utils/aiWorkflow'
 
@@ -13,35 +13,40 @@ const userStore = useUserStore()
 const loading = ref(false)
 const collapsed = ref(false)
 const stageMsg = ref('')
-const streamText = ref('')
 const brief = ref<DashboardBriefResult | null>(null)
 const errorMsg = ref('')
 let abortCtrl: AbortController | null = null
 
 async function loadBrief(force = false) {
-  if (!aiEnabled.value) return
   abortCtrl?.abort()
-  abortCtrl = new AbortController()
-  loading.value = true
+  const controller = new AbortController()
+  abortCtrl = controller
+  brief.value = null
   errorMsg.value = ''
-  stageMsg.value = force ? '正在实时重算态势...' : '正在获取今日行动简报...'
-  streamText.value = ''
+  loading.value = false
+  if (!aiEnabled.value || !publicConfigLoaded.value || !userStore.user?.id) return
+  loading.value = true
+  stageMsg.value = '正在核对最新待办…'
+  const active = () => !controller.signal.aborted && abortCtrl === controller
+  function show(data: DashboardBriefResult) {
+    if (active() && data.role === userStore.role) brief.value = data
+  }
   try {
-    const res = await streamDashboardBrief(force, {
-      signal: abortCtrl.signal,
-      onStage: (m) => { stageMsg.value = m },
-      onDelta: (chunk) => { streamText.value += chunk },
-      onResult: (data) => { brief.value = data },
-      onError: (m) => { errorMsg.value = m },
+    await streamDashboardBrief(force, {
+      signal: controller.signal,
+      onStage: message => { if (active()) stageMsg.value = message },
+      onMeta: show,
+      onResult: show,
+      onError: message => { if (active()) errorMsg.value = message },
     })
-    if (res) brief.value = res
+    if (active() && !brief.value && !errorMsg.value) errorMsg.value = '简报未完整返回，请重试'
   } catch (e: any) {
-    if (e?.name !== 'AbortError') {
-      errorMsg.value = e?.message || 'AI 行动简报暂不可用'
-    }
+    if (active() && e?.name !== 'AbortError') errorMsg.value = '简报暂不可用，仍可使用下方工作台。'
   } finally {
-    loading.value = false
-    stageMsg.value = ''
+    if (active()) {
+      loading.value = false
+      stageMsg.value = ''
+    }
   }
 }
 
@@ -49,7 +54,7 @@ function sendToAnnouncementDraft() {
   if (!brief.value) return
   const lines = [
     brief.value.summary,
-    '',
+    brief.value.advice || '',
     ...brief.value.actions.map((a, i) => `${i + 1}. ${a.title}：${a.detail}`),
   ].join('\n')
   sessionStorage.setItem('ai_announcement_draft', JSON.stringify({
@@ -61,22 +66,23 @@ function sendToAnnouncementDraft() {
   router.push('/admin/announcements')
 }
 
-onMounted(() => {
-  if (aiEnabled.value) void loadBrief(false)
-})
+watch([aiEnabled, publicConfigLoaded, workflowRevision, () => userStore.user?.id], () => {
+  void loadBrief()
+}, { immediate: true })
 onBeforeUnmount(() => abortCtrl?.abort())
 </script>
 
 <template>
-  <section v-if="aiEnabled" class="ai-brief-card">
+  <section v-if="aiEnabled && publicConfigLoaded" class="ai-brief-card">
     <div class="brief-head">
       <div class="head-left">
         <span class="brief-tag">AI 今日行动简报</span>
-        <span v-if="brief?.generated_at" class="brief-time">
-          {{ brief.cached ? '缓存' : '已更新' }} · {{ brief.generated_at.slice(11, 19) }}
+        <span v-if="loading" role="status" class="brief-time">
+          <el-icon class="is-loading"><Loading /></el-icon> {{ stageMsg }}
         </span>
-        <span v-else-if="loading" class="brief-time">
-          <el-icon class="is-loading"><Loading /></el-icon> {{ stageMsg || '生成中...' }}
+        <span v-else-if="brief" class="brief-time">
+          {{ brief.degraded || errorMsg ? '模型暂不可用，显示实时待办' : brief.source === 'mock' ? '演示数据' : brief.cached ? '已核对待办 · 复用建议' : '已核对待办' }}
+          · {{ brief.generated_at.slice(11, 19) }}
         </span>
       </div>
       <div class="head-actions">
@@ -103,9 +109,10 @@ onBeforeUnmount(() => abortCtrl?.abort())
       </div>
       <template v-else-if="brief">
         <p class="brief-summary">{{ brief.summary }}</p>
+        <p v-if="brief.advice" class="brief-advice"><strong>AI 建议</strong> {{ brief.advice }}</p>
         <div v-if="brief.actions?.length" class="action-grid">
-          <div
-            v-for="(act, idx) in brief.actions"
+          <button
+            v-for="(act, idx) in brief.actions" type="button"
             :key="idx"
             class="action-item"
             :class="`lv-${act.level || 'normal'}`"
@@ -113,15 +120,14 @@ onBeforeUnmount(() => abortCtrl?.abort())
           >
             <div class="act-main">
               <strong class="act-title">{{ act.title }}</strong>
-              <span class="act-detail">{{ act.detail }}</span>
+              <span v-if="act.detail" class="act-detail">{{ act.detail }}</span>
             </div>
             <span class="act-cta">{{ act.cta || '前往' }} →</span>
-          </div>
+          </button>
         </div>
       </template>
       <div v-else-if="loading" class="brief-streaming">
-        <span v-if="streamText">{{ streamText }}</span>
-        <el-skeleton v-else :rows="2" animated />
+        <el-skeleton :rows="2" animated />
       </div>
     </div>
   </section>
@@ -159,6 +165,8 @@ onBeforeUnmount(() => abortCtrl?.abort())
 }
 .head-actions { display: flex; align-items: center; gap: 6px; }
 .brief-body { margin-top: 10px; }
+.brief-advice { margin: -2px 0 12px; font-size: 13px; line-height: 1.7; color: #27594e; }
+.action-item { font: inherit; text-align: left; overflow-wrap: anywhere; min-width: 0; }
 .brief-summary {
   margin: 0 0 12px;
   font-size: 13.5px;

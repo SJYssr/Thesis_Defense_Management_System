@@ -160,10 +160,13 @@ def teacher_list_guidance(
     keyword: str | None = None,
     user: CurrentUser = Depends(require_teacher_or_admin),
     db: Session = Depends(get_db),
+    record_id: int | None = None,
 ):
     conds = []
     if user.role == "TEACHER":
         conds.append(GuidanceRecord.teacher_id == user.profile_id)
+    if record_id is not None:
+        conds.append(GuidanceRecord.id == record_id)
     if status:
         conds.append(GuidanceRecord.status == status)
     stmt = (

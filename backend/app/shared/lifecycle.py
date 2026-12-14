@@ -329,6 +329,7 @@ def build_full_lifecycle(db: Session, student_id: int, *, with_action: bool = Tr
             "key": stage_enum.value,
             "step_no": step_no,
             "revising": status == "DRAFT" and bool(review_comment),
+            "version": getattr(obj, "current_version", None),
             "label": label,
             "short_label": short_label,
             "status": status,
@@ -432,6 +433,14 @@ def student_workbench(db: Session, student_id: int) -> dict:
         },
         "deadline_info": lifecycle["deadline_info"],
         "next_action": next_action,
+        "action_context": {
+            "completed": lifecycle["completed"],
+            "cycle_id": cycle.id if cycle else None, "academic_year": cycle.academic_year if cycle else academic_year_for(db),
+            "status": active["status_cn"] if active else "已完成",
+            "version": active.get("version") if active else None,
+            "waiting": bool(active and (active["status"] in ("SUBMITTED", "PENDING") or active["locked"]
+                                        or active.get("submission_block") or active["key"] == "DEFENSE")),
+        },
         "todos": [item["text"] for item in items],
         "todo_items": items,
     }

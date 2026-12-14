@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { STAT_ICONS } from '@/components/statIcons'
 import { dashboardApi } from '@/api/common'
 import { scopeLabel, scopeLabelWithYear } from '@/utils/dashboardScope'
-import { systemName } from '@/stores/app'
+import { systemName, workflowRevision } from '@/stores/app'
 import AiBriefCard from '@/components/AiBriefCard.vue'
 import type { DashboardScopeMeta, DashboardStats, PassCountRow } from '@/types/api'
 
@@ -172,6 +172,7 @@ async function loadActivity() {
 }
 
 onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadActivity()]))
+watch(workflowRevision, () => { void Promise.allSettled([loadStatistics(), loadActivity()]) })
 </script>
 
 <template>

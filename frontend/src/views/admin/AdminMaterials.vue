@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useReviewTarget } from '@/utils/useReviewTarget'
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import FileDownload from '@/components/FileDownload.vue'
 import { downloadBlob } from '@/utils/download'
@@ -137,6 +138,11 @@ async function exportCsv() {
   downloadBlob(new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), '毕业材料清单.csv')
 }
 onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStats()]) })
+
+useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.value, row => {
+  detail.value = row as MaterialRow
+  detailVisible.value = true
+}, materialApi.adminList)
 </script>
 
 <template>
@@ -195,6 +201,10 @@ onMounted(async () => { await loadFilters(); await Promise.all([load(), loadStat
     <el-dialog v-model="detailVisible" :title="`${detail?.student_name || '学生'}的毕业材料`" width="620px">
       <el-descriptions :column="1" border><el-descriptions-item label="学号">{{ detail?.student_no }}</el-descriptions-item><el-descriptions-item label="指导教师">{{ detail?.teacher_name || '—' }}</el-descriptions-item><el-descriptions-item label="状态">{{ detail?.status_cn }}</el-descriptions-item><el-descriptions-item label="审核意见">{{ detail?.review_comment || '—' }}</el-descriptions-item></el-descriptions>
       <h4>材料文件</h4><div v-if="!detail?.files.length">暂无文件</div><div v-for="file in detail?.files || []" :key="file.id" class="detail-file"><span>{{ file.material_type_cn }} · {{ file.original_name }}</span><FileDownload :file-id="file.file_id" :filename="file.original_name" /></div>
+      <template #footer>
+        <el-button @click="detailVisible = false">关闭</el-button>
+        <el-button v-if="detail?.status === 'SUBMITTED'" type="primary" @click="openReview(detail); detailVisible = false">审核材料</el-button>
+      </template>
     </el-dialog>
     <el-dialog v-model="reviewVisible" :title="`审核 ${reviewRow?.student_name || ''} 的毕业材料`" width="520px"><el-input v-model="comment" type="textarea" :rows="4" placeholder="审核意见（驳回时必填）" /><template #footer><el-button :loading="reviewing" @click="review(false)">驳回</el-button><el-button type="primary" :loading="reviewing" @click="review(true)">通过</el-button></template></el-dialog>
   </div>

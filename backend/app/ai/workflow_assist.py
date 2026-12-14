@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -15,7 +16,7 @@ from collections.abc import Generator
 from datetime import datetime
 from difflib import SequenceMatcher
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.llm.factory import LLMFactory
@@ -31,20 +32,15 @@ from app.models.ai import AIUsageLog
 from app.models.business import (
     FinalDefense,
     GraduationCycle,
-    GraduationProcess,
     GraduationTopic,
     GuidanceRecord,
     MidtermReport,
     OpeningReport,
-    TaskBook,
-    TopicChangeRequest,
-    TopicSelection,
 )
 from app.models.defense import (
     ArchiveConsent,
     ArchivePackage,
     DefenseAssignment,
-    DefenseDeferralRequest,
     DefenseExaminer,
     DefenseResult,
     DefenseSession,
@@ -53,7 +49,7 @@ from app.models.defense import (
 from app.models.enums import ArchiveStatus, ResultStatus, SessionStatus
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.defense.service import is_blind_viewer
-from app.shared.cycle import academic_year_for, get_active_cycle
+from app.shared.cycle import get_active_cycle
 from app.shared.terminology import (
     DEFAULT_TASK_BOOK_SCHEDULE_ITEMS,
     lint_terminology,
@@ -62,7 +58,7 @@ from app.shared.terminology import (
 
 logger = logging.getLogger("app.ai.workflow_assist")
 
-BRIEF_CACHE_KEY = "cache:ai:dashboard_brief:v1:{role}:{user_id}"
+BRIEF_CACHE_KEY = "cache:ai:dashboard_brief:v2:{role}:{user_id}:{digest}"
 BRIEF_CACHE_TTL = 300
 
 ALLOWED_SCENES = frozenset({
@@ -846,192 +842,115 @@ class WorkflowAssistService:
 
 
 class DashboardBriefService:
-    """三端首页「AI 今日行动简报」(Redis 5 分钟短缓存 + 实时流式刷新)."""
+    """先推送可操作的规则快照，再补充模型建议。缓存仅存建议，不复用权限、链接或事实。"""
 
     def __init__(self, db: Session):
         self.db = db
 
-    def stream(self, user: CurrentUser, *, force: bool = False) -> Generator[dict, None, None]:
-        role = (user.role or "STUDENT").upper()
-        cache_key = BRIEF_CACHE_KEY.format(role=role, user_id=user.id)
+    def _build_snapshot(self, user: CurrentUser, role: str) -> tuple[dict, list[dict], str]:
+        from app.shared.lifecycle import student_workbench
+        from app.shared.review_queue import review_queue
 
-        if not force:
-            try:
-                cached_raw = redis_client.get(cache_key)
-                if cached_raw:
-                    cached_obj = json.loads(cached_raw)
-                    cached_obj["cached"] = True
-                    yield {"event": "result", "data": cached_obj}
-                    yield {"event": "done", "data": {"cached": True, "status": "SUCCESS"}}
-                    return
-            except Exception:  # noqa: BLE001
-                pass
+        if role != "STUDENT":
+            return review_queue(self.db, user)
+        work = student_workbench(self.db, user.profile_id)
+        cards, step, ctx = work["cards"], work["next_action"], work["action_context"]
+        actions = [{
+            "title": step["title"], "detail": step["description"][:180], "route": step["route"],
+            "cta": step["cta_label"], "level": "high" if step["urgency"] in ("danger", "warning") else "normal",
+        }]
+        for item in work["todo_items"]:
+            if item["path"] == step["route"]:
+                continue
+            actions.append({"title": item["text"], "route": item["path"], "detail": "",
+                            "cta": "查看", "level": "high" if item["level"] == "warn" else "normal"})
+        # 审核意见、任务标题等自定义文本只在本人的卡片展示，不放进模型输入。
+        snapshot = {
+            "学年": ctx["academic_year"], "阶段": cards["current_stage_cn"], "状态": ctx["status"],
+            "已完成": ctx["completed"], "版本": ctx["version"], "进度百分比": cards["progress_percent"], "当前操作": step["cta_label"],
+            "等待处理": ctx["waiting"], "任务书": cards["task_book_status_cn"],
+            "周报已确认": cards["guidance_confirmed"], "周报待批阅": cards["guidance_pending"],
+            "周报要求": cards["guidance_min_required"], "查重达标": cards["plagiarism_passed"],
+            "剩余天数": work["deadline_info"].get("days_left"),
+        }
+        summary = f"当前进度 {cards['progress_percent']}%。{step['title']}。"
+        return snapshot, actions[:3], summary
+
+    @staticmethod
+    def _advice(text: str, snapshot: dict) -> str:
+        """模型只能给出一句建议，不能改动已核实的事实、审批结论和按钮。"""
+        advice = _text(_extract_json_block(text) or {}, "advice")
+        if len(advice) > 120 or re.search(r"[{}<>/\\]|https?:|[0-9０-９]|已毕业|审核通过|正式成绩|已发送|已批准", advice):
+            raise ValueError("简报包含未经确认的结论、链接或数字")
+        if snapshot.get("等待处理") and re.search(r"(提交|补交|催促|签收|上传|撤回|重交)", advice):
+            raise ValueError("不能催促待处理的学生再次办理")
+        return advice
+
+    def stream(self, user: CurrentUser, *, force: bool = False) -> Generator[dict, None, None]:
+        role = user.role
+        yield {"event": "stage", "data": {"message": "正在核对最新进度和待办…"}}
+        snapshot, actions, summary = self._build_snapshot(user, role)
+        result = {"role": role, "summary": summary, "actions": actions, "cached": False,
+                  "generated_at": datetime.now().isoformat(timespec="seconds"), "source": "rules"}
+        yield {"event": "meta", "data": result.copy()}
+        if role == "STUDENT" and snapshot["已完成"]:
+            yield {"event": "result", "data": result}
+            yield {"event": "done", "data": {"status": "SUCCESS", "cached": False}}
+            return
 
         started = datetime.now()
-        llm = LLMFactory.get()
-        model_name = getattr(llm, "name", "unknown")
-        is_mock = model_name == "mock"
-
-        yield {"event": "stage", "data": {"message": "正在汇总实时业务态势..."}}
-        snapshot, fallback_actions, default_summary = self._build_snapshot(user, role)
-
-        system = (
-            "你是高校毕业设计管理系统智能工作台助手。请根据用户的实时业务快照，用自然专业的全中文输出今日行动简报，"
-            "绝不输出任何英文状态/阶段/风险代码或函数名。输出严格 JSON：\n"
-            "{\"summary\": \"50-90字一句话核心态势诊断\", "
-            "\"actions\": [{\"title\": \"行动标题\", \"detail\": \"具体原因与建议\", \"route\": \"从快照候选中选择的站内路由\", \"cta\": \"按钮文案\", \"level\": \"high|normal|info\"}]}"
-            "（actions 最多 3 条，route 必须取自快照中提供的有效路径）。"
-        )
-        user_p = json.dumps({"role": role, "snapshot": snapshot, "candidate_actions": fallback_actions}, ensure_ascii=False)
-
         chunks: list[str] = []
+        model_name = None
         status = "SUCCESS"
-        result_obj: dict | None = None
+        prompt = json.dumps({"身份": {"ADMIN": "教务", "TEACHER": "导师", "STUDENT": "学生"}[role],
+                             "业务快照": snapshot}, ensure_ascii=False)
+        system = (
+            '你是毕业设计管理助手。只输出 JSON {"advice":"一句建议"}。结合当前阶段给出一个具体核对方法，'
+            '中文六十字以内。不要复述状态或数量，不写数字、日期、路径和审批结论，不代替用户作决定。'
+            '等待处理时只建议核对或准备资料，不得要求任何提交、上传、催办或撤回。没有待办时不虚构任务。'
+            '教师和教务优先考虑会阻塞学生下一阶段的工作。' + untrusted_note()
+        )
         try:
-            if is_mock:
-                for i in range(0, len(default_summary), 20):
-                    piece = default_summary[i : i + 20]
-                    chunks.append(piece)
-                    yield {"event": "delta", "data": piece}
-                result_obj = {
-                    "role": role,
-                    "summary": default_summary,
-                    "actions": fallback_actions[:3],
-                    "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "cached": False,
-                }
-            else:
-                for piece in llm.stream(system, user_p, temperature=0.3):
-                    chunks.append(piece)
-                    yield {"event": "delta", "data": piece}
-                parsed = _extract_json_block("".join(chunks)) or {}
-                valid_routes = {a["route"] for a in fallback_actions}
-                actions = []
-                if isinstance(parsed.get("actions"), list):
-                    for a in parsed["actions"][:3]:
-                        if isinstance(a, dict) and a.get("title"):
-                            route = str(a.get("route") or "")
-                            if route not in valid_routes and fallback_actions:
-                                route = fallback_actions[0]["route"]
-                            actions.append({
-                                "title": str(a.get("title"))[:40],
-                                "detail": str(a.get("detail") or "")[:120],
-                                "route": route,
-                                "cta": str(a.get("cta") or "立即处理")[:12],
-                                "level": a.get("level") if a.get("level") in ("high", "normal", "info") else "normal",
-                            })
-                result_obj = {
-                    "role": role,
-                    "summary": str(parsed.get("summary") or default_summary)[:220],
-                    "actions": actions or fallback_actions[:3],
-                    "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "cached": False,
-                }
+            from app.ai.runtime_config import resolve_ai_config
 
-            try:
-                redis_client.setex(cache_key, BRIEF_CACHE_TTL, json.dumps(result_obj, ensure_ascii=False))
-            except Exception:  # noqa: BLE001
-                pass
-            yield {"event": "result", "data": result_obj}
+            llm = LLMFactory.get(self.db)
+            model_name = llm.name
+            slot = resolve_ai_config(self.db).chat
+            cycle = get_active_cycle(self.db, user.profile_id) if role == "STUDENT" else None
+            identity = [user.profile_id, cycle.id if cycle else None, slot.provider_id, slot.model, model_name, snapshot, actions]
+            digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+            key = BRIEF_CACHE_KEY.format(role=role, user_id=user.id, digest=digest)
+            if not force:
+                try:
+                    cached = redis_client.get(key)
+                    if cached:
+                        result["advice"] = self._advice(cached.decode() if isinstance(cached, bytes) else cached, snapshot)
+                        result.update(cached=True, source="model")
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("简报缓存不可用，实时生成 %s", type(exc).__name__)
+            if model_name == "mock":
+                result.update(source="mock", demo=True)
+            elif not result["cached"]:
+                yield {"event": "stage", "data": {"message": "待办已就绪，正在整理建议…"}}
+                for piece in llm.stream(system, prompt, temperature=0.2):
+                    chunks.append(piece)
+                advice = self._advice("".join(chunks), snapshot)
+                result.update(advice=advice, source="model")
+                try:
+                    redis_client.setex(key, BRIEF_CACHE_TTL, json.dumps({"advice": advice}, ensure_ascii=False))
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("简报缓存写入失败 %s", type(exc).__name__)
         except GeneratorExit:
             status = "CANCELLED"
             raise
         except Exception as exc:  # noqa: BLE001
-            status = "FAILED"
-            logger.exception("生成首页 AI 行动简报失败 role=%s", role)
-            yield {"event": "error", "data": {"message": f"行动简报生成失败：{type(exc).__name__}"}}
+            status = "DEGRADED"
+            result["degraded"] = True
+            logger.warning("简报建议不可用，保留实时待办 role=%s error=%s", role, type(exc).__name__)
         finally:
             elapsed_ms = int((datetime.now() - started).total_seconds() * 1000)
-            _record_usage(
-                self.db,
-                user_id=user.id,
-                scene="DASHBOARD_BRIEF",
-                model=model_name,
-                in_chars=len(user_p),
-                out_chars=sum(len(c) for c in chunks),
-                latency_ms=elapsed_ms,
-                status=status,
-            )
-        yield {"event": "done", "data": {"cached": False, "latency_ms": elapsed_ms, "status": status}}
-
-    def _build_snapshot(self, user: CurrentUser, role: str) -> tuple[dict, list[dict], str]:
-        year = academic_year_for(self.db)
-        if role == "STUDENT":
-            cycle = get_active_cycle(self.db, user.profile_id)
-            proc = self.db.scalar(select(GraduationProcess).where(GraduationProcess.cycle_id == cycle.id)) if cycle else None
-            tb = self.db.scalar(select(TaskBook).where(TaskBook.cycle_id == cycle.id)) if cycle else None
-            g_cnt = self.db.scalar(select(func.count(GuidanceRecord.id)).where(
-                GuidanceRecord.cycle_id == cycle.id, GuidanceRecord.status == "CONFIRMED")) if cycle else 0
-            actions: list[dict] = []
-            if cycle is None or cycle.topic_id is None:
-                actions.append({"title": "尽快完成毕业设计选题", "detail": "尚未确定最终课题，请先浏览题目中心或提交自拟申报。", "route": "/student/topics", "cta": "去选题", "level": "high"})
-            elif tb is not None and tb.status == "ISSUED":
-                actions.append({"title": "签收指导教师下发的任务书", "detail": "任务书已下发待签收，签收后即可按 9 阶段计划推进开题。", "route": "/student/task-book", "cta": "去签收", "level": "high"})
-            else:
-                stage = proc.current_stage if proc else "OPENING"
-                stage_route = {
-                    "OPENING": ("/student/opening", "完善并提交开题报告"),
-                    "MIDTERM": ("/student/midterm", "推进中期检查材料"),
-                    "FINAL": ("/student/final", "准备终期答辩材料"),
-                    "MATERIAL": ("/student/material", "上传毕业材料与查重率"),
-                    "COMPLETED": ("/student/my-archive", "核对成果归档与公开授权"),
-                }.get(stage, ("/student/opening", "推进当前阶段材料"))
-                actions.append({"title": stage_route[1], "detail": f"当前总体完成度 {proc.progress_percent if proc else 0}%，建议提交前先做术语大小写校验。", "route": stage_route[0], "cta": "前往处理", "level": "normal"})
-            actions.append({"title": "保持过程指导周报打卡", "detail": f"本学年已获导师确认指导记录 {g_cnt or 0} 次，定期同步进展有助于答辩资格核验。", "route": "/student/guidance", "cta": "写周报", "level": "info"})
-            actions.append({"title": "参考全校优秀毕设展馆", "detail": "浏览历届优秀毕业论文结构与推荐亮点，提升论文规范度。", "route": "/excellence-showcase", "cta": "看展馆", "level": "info"})
-            summary = f"当前学年（{year}）毕业设计总体完成度 {proc.progress_percent if proc else 0}%，建议优先完成当前阶段核心材料并善用术语规范校验与模拟答辩。"
-            return {"academic_year": year, "progress_percent": proc.progress_percent if proc else 0, "guidance_confirmed": g_cnt or 0}, actions, summary
-
-        if role == "TEACHER":
-            pending_sel = self.db.scalar(select(func.count(TopicSelection.id)).where(
-                TopicSelection.teacher_id == user.profile_id, TopicSelection.status == "PENDING")) or 0
-            pending_g = self.db.scalar(select(func.count(GuidanceRecord.id)).where(
-                GuidanceRecord.teacher_id == user.profile_id, GuidanceRecord.status == "PENDING_FEEDBACK")) or 0
-            pending_tc = self.db.scalar(select(func.count(TopicChangeRequest.id)).where(
-                TopicChangeRequest.teacher_id == user.profile_id, TopicChangeRequest.status == "PENDING_TEACHER")) or 0
-            pending_def = self.db.scalar(select(func.count(DefenseDeferralRequest.id)).where(
-                DefenseDeferralRequest.teacher_id == user.profile_id, DefenseDeferralRequest.status == "PENDING_TEACHER")) or 0
-            high_risk = self.db.scalar(select(func.count(GraduationProcess.id)).where(
-                GraduationProcess.teacher_id == user.profile_id, GraduationProcess.risk_level == "HIGH")) or 0
-            actions = []
-            if pending_sel + pending_tc > 0:
-                actions.append({"title": f"处理 {pending_sel + pending_tc} 项选题与换题审批", "detail": "及时审批有助于学生尽快进入任务书与开题阶段。", "route": "/teacher/selections", "cta": "去审批", "level": "high"})
-            if pending_g > 0:
-                actions.append({"title": f"批阅 {pending_g} 条待反馈过程周报", "detail": "可使用 AI 结合历史周报一键生成针对性指导意见。", "route": "/teacher/guidance", "cta": "去批阅", "level": "high"})
-            if pending_def > 0:
-                actions.append({"title": f"初审 {pending_def} 条缓答辩申请", "detail": "请在评阅工作台「缓答辩初审」页签核实后流转教务。", "route": "/teacher/review-workbench", "cta": "去初审", "level": "high"})
-            if high_risk > 0:
-                actions.append({"title": f"重点关注 {high_risk} 名严重滞后学生", "detail": "建议查看学情进度并及时约谈督促提交材料。", "route": "/teacher/students", "cta": "看进度", "level": "normal"})
-            if len(actions) < 3:
-                actions.append({"title": "检查任务书起草与下发进度", "detail": "支持按校标 9 阶段模板 AI 一键起草任务书并导出 Word。", "route": "/teacher/task-books", "cta": "任务书管理", "level": "info"})
-            summary = f"当前名下共有 {pending_sel + pending_tc} 项选题/换题待审、{pending_g} 条周报待批阅、{high_risk} 名严重滞后学生，建议优先清理积压审批。"
-            return {
-                "academic_year": year, "pending_selections": pending_sel, "pending_guidance": pending_g,
-                "pending_topic_changes": pending_tc, "pending_deferrals": pending_def, "high_risk_students": high_risk,
-            }, actions[:3], summary
-
-        # ADMIN
-        total_cycles = self.db.scalar(select(func.count(GraduationCycle.id)).where(
-            GraduationCycle.academic_year == year, GraduationCycle.status == "ACTIVE")) or 0
-        high_risk = self.db.scalar(select(func.count(GraduationProcess.id)).join(
-            GraduationCycle, GraduationCycle.id == GraduationProcess.cycle_id
-        ).where(GraduationCycle.academic_year == year, GraduationProcess.risk_level == "HIGH")) or 0
-        pending_tc = self.db.scalar(select(func.count(TopicChangeRequest.id)).where(
-            TopicChangeRequest.status == "PENDING_ADMIN")) or 0
-        pending_def = self.db.scalar(select(func.count(DefenseDeferralRequest.id)).where(
-            DefenseDeferralRequest.status == "PENDING_ADMIN")) or 0
-        pending_exc = self.db.scalar(select(func.count(ExcellenceNomination.id)).where(
-            ExcellenceNomination.academic_year == year, ExcellenceNomination.status == "NOMINATED")) or 0
-        actions = []
-        if pending_def > 0:
-            actions.append({"title": f"终审 {pending_def} 项缓答辩申请", "detail": "批准后系统将自动延期原席位并转入二辩候选池。", "route": "/admin/defense-schedule", "cta": "去终审", "level": "high"})
-        if pending_tc > 0:
-            actions.append({"title": f"终审 {pending_tc} 项中途换题申请", "detail": "终审通过将原子同步课题、任务书与各阶段记录。", "route": "/admin/selections", "cta": "去处理", "level": "high"})
-        if pending_exc > 0:
-            actions.append({"title": f"评审 {pending_exc} 篇优秀论文提名", "detail": "通过后将自动收录至全校历届优秀毕设展馆。", "route": "/admin/excellence", "cta": "去评选", "level": "normal"})
-        actions.append({"title": "核查答辩资格红绿灯与排期", "detail": f"当前学年在籍流程 {total_cycles} 人，严重滞后 {high_risk} 人，建议统一排查红绿灯缺项并发布提醒公告。", "route": "/admin/defense-schedule", "cta": "资格审查", "level": "info"})
-        summary = f"本学年（{year}）共 {total_cycles} 名学生在籍推进，当前严重滞后 {high_risk} 人，待教务终审换题 {pending_tc} 项、缓答辩 {pending_def} 项、推优提名 {pending_exc} 篇。"
-        return {
-            "academic_year": year, "active_cycles": total_cycles, "high_risk_students": high_risk,
-            "pending_topic_changes": pending_tc, "pending_deferrals": pending_def, "pending_excellence": pending_exc,
-        }, actions[:3], summary
+            if model_name and not result["cached"]:
+                _record_usage(self.db, user_id=user.id, scene="DASHBOARD_BRIEF", model=model_name,
+                              in_chars=len(prompt), out_chars=sum(map(len, chunks)), latency_ms=elapsed_ms, status=status)
+        yield {"event": "result", "data": result}
+        yield {"event": "done", "data": {"cached": result["cached"], "latency_ms": elapsed_ms, "status": status}}
