@@ -82,7 +82,7 @@
       <div class="table-toolbar">
         <div class="toolbar-left">
           <el-button type="primary" @click="openCreate">新增题目</el-button>
-          <el-button type="success" @click="onBatchPublish">批量发布</el-button>
+          <el-button type="success" :loading="publishing" @click="onBatchPublish">批量发布</el-button>
           <el-button type="danger" @click="onBatchDelete">批量删除</el-button>
         </div>
         <el-button class="export-btn" @click="onExport">
@@ -90,6 +90,9 @@
         </el-button>
       </div>
 
+      <el-alert v-if="publishErrors.length" type="warning" :title="`上次有 ${publishErrors.length} 个题目未发布`" @close="publishErrors = []">
+        <p v-for="item in publishErrors" :key="item.id">《{{ item.title }}》 · {{ item.reason }}</p>
+      </el-alert>
       <el-table v-loading="loading" :data="pagedRows" class="topic-table" empty-text="暂无符合条件的题目" @selection-change="onSelectionChange">
         <el-table-column type="selection" width="38" />
         <el-table-column prop="index" label="序号" width="44" align="center" />
@@ -365,15 +368,23 @@ async function publishDraft() {
     await refresh()
   } finally { publishing.value = false }
 }
+const publishErrors = ref<{ id: number; title: string; reason: string }[]>([])
 async function onBatchPublish() {
+  if (publishing.value) return
   const drafts = selected.value.filter(s => s.rawStatus === 'DRAFT')
   if (!drafts.length) { ElMessage.warning('请先勾选待发布题目'); return }
-  await ElMessageBox.confirm(`确定批量发布选中的 ${drafts.length} 个草稿题目吗？`, '批量发布', { type: 'info' })
-  const res = await topicApi.adminBatchPublish(drafts.map(s => s.id))
-  const ok = res.data?.succeeded?.length ?? 0
-  const fail = res.data?.failed ?? 0
-  ElMessage[fail === 0 ? 'success' : 'warning'](`批量发布完成：成功 ${ok} 条，失败 ${fail} 条`)
-  await refresh()
+  publishing.value = true
+  try {
+    await ElMessageBox.confirm(`确定批量发布选中的 ${drafts.length} 个草稿题目吗？`, '批量发布', { type: 'info' })
+    const res = await topicApi.adminBatchPublish(drafts.map(s => s.id))
+    const names = new Map(drafts.map(r => [r.id, r.title]))
+    publishErrors.value = (res.data?.errors || []).map((e: { id: number; reason: string }) =>
+      ({ ...e, title: names.get(e.id) || '题目' }))
+    ElMessage[publishErrors.value.length ? 'warning' : 'success'](
+      `已发布 ${res.data?.succeeded?.length ?? 0} 个题目，未发布 ${publishErrors.value.length} 个`)
+    await refresh()
+  } catch { /* 已取消或请求层已提示 */ }
+  finally { publishing.value = false }
 }
 async function onBatchDelete() {
   if (!selected.value.length) { ElMessage.warning('请先勾选要删除的题目'); return }

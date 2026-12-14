@@ -401,6 +401,7 @@ _RECORD_ACTIONS = {
     "request_revision": "RETURN",
     # 撤回/复核同样改变对外可见状态, 必须留痕(ReviewRecord.action 是自由文本 String(16))
     "release_full": "RELEASE",
+    "confirm": "CONFIRM",
     "revoke": "REVOKE",
     "review": "REVIEW",
 }
@@ -482,6 +483,9 @@ def _write_review_record(db: Session, rule: Rule, obj: Any, actor: Any,
     business_id = getattr(obj, "id", None)
     if business_id is None:  # 尚未落库的对象交给调用方 flush 后再留痕
         return
+    if rule.entity == GUIDANCE and rule.action == "confirm":
+        # 指导意见最长 4000 字，全文仅保存在周报中。审核流水只记录第几周已处理。
+        comment = f"第{obj.week_no}周指导记录已批阅"
     if rule.action == "submit" and comment is None and hasattr(obj, "current_version"):
         comment = f"提交第 {obj.current_version} 版"
     student_id = _resolve_student_id(db, obj)

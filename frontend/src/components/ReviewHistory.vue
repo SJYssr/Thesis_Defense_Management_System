@@ -4,10 +4,12 @@ defineProps<{
 }>()
 
 const ACTION_CN: Record<string, string> = {
+  CONFIRM: '批阅确认', RELEASE: '名额已满', REVOKE: '撤回', REVIEW: '复核',
   SUBMIT: '提交', APPROVE: '审核通过', REJECT: '驳回', RETURN: '退回', RESUBMIT: '重新提交',
 }
 
 const TYPE: Record<string, string> = {
+  CONFIRM: 'success', RELEASE: 'info', REVOKE: 'warning', REVIEW: 'warning',
   SUBMIT: 'primary', APPROVE: 'success', REJECT: 'danger', RETURN: 'warning', RESUBMIT: 'primary',
 }
 </script>

@@ -897,6 +897,26 @@ check("练习来源仅索引成功后可选", draft["practice_upload"] and draft
 other_download = client.get(f"{BASE}/files/{draft['file_id']}/download", headers=auth(s6))
 check("其他学生无法下载练习草稿", other_download.status_code == 403)
 
+# 模拟教师勾选两份待批周报后，另一窗口先完成第一份批阅。
+guide_ids = [workflow_call("POST", "/student/guidance-records", s7, json={
+    "week_no": week, "guidance_date": datetime.now().date().isoformat(), "student_summary": f"第{week}周完成案例选取与复验",
+})["id"] for week in (1, 2)]
+first_feedback = "第一周已核对案例，请补充样本量"
+second_feedback = "第二周已核对样本量"
+weekly_url = f"/teacher/guidance-records/{guide_ids[0]}/confirm"
+workflow_call("POST", weekly_url, t1, json={"teacher_feedback": first_feedback})
+batch_result = workflow_call("POST", "/teacher/guidance-records/batch-confirm", t1, json={
+    "record_ids": [*guide_ids, guide_ids[1]], "teacher_feedback": second_feedback})
+check("批量批阅逐条判定，旧条目失败，新条目仅处理一次",
+      batch_result["succeeded"] == [guide_ids[1]] and batch_result["failed"] == 1)
+check("旧窗口不得再次批阅", client.post(BASE + weekly_url, headers=auth(t1), json={
+    "teacher_feedback": "不能覆盖原指导意见"}).status_code == 409)
+weeks_by_id = {r["id"]: r["teacher_feedback"] for r in workflow_call("GET", "/student/guidance-records", s7)["items"]}
+check("学生查到两份独立周报及各自原评语", [weeks_by_id[i] for i in guide_ids] == [first_feedback, second_feedback])
+done = workflow_call("GET", "/dashboard/teacher-activity", t1)["tasks"]["done"]
+check("两份周报均可从本人已完成审核回看且没有重复", all(
+    sum(item["path"] == f"/teacher/guidance?review={record_id}" for item in done) == 1 for record_id in guide_ids))
+
 # 种子数据的终期任务已经截止。先验证真实拦截, 再由管理员明确延期后继续。
 final_tasks = workflow_call("GET", "/stage-tasks", admin, params={
     "academic_year": year, "stage": "FINAL", "status": "PUBLISHED", "page_size": 100})["items"]
