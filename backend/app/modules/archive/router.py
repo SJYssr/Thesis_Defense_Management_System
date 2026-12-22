@@ -758,7 +758,12 @@ def export_archive_package_zip(
     user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """一键打包归档 ZIP: 元数据 + 任务书/阶段报告/指导记录过程材料 + 归档原文件 + SHA-256 校验清单."""
+    """按归档状态和下载权限打包 ZIP。待归档仅限本人和管理员。
+
+    已归档时本人、导师和管理员可下载，其他登录用户需要作者的全文授权。
+    具备详情权限时还会打包可用的过程材料。缺失的原文件会被跳过，
+    请对照归档文件列表和 SHA256SUMS.txt 核实完整性。
+    """
     from app.models.business import FinalDefense, GuidanceRecord, MidtermReport, OpeningReport, TaskBook
     from app.modules.taskbook.router import build_task_book_docx
 
@@ -982,6 +987,7 @@ def approve_package(package_id: int, body: ArchiveApprove | None = None,
 
 @router.get("/archive-packages/export/list")
 def export_list(user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    """管理员导出全量归档清单 CSV，含各学年及各状态，不沿用列表页筛选。"""
     rows = db.execute(
         select(ArchivePackage, GraduationCycle).join(GraduationCycle, GraduationCycle.id == ArchivePackage.cycle_id)
         .order_by(ArchivePackage.id.desc())

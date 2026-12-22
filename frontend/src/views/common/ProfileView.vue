@@ -136,7 +136,7 @@ const userStore = useUserStore()
 
 /** 默认展示"个人信息"; 只有显式 tab=password 才切到改密页(登录页强制改密会用这个参数) */
 const tab = computed(() => (route.query.tab === 'password' ? 'password' : 'info'))
-/** P1-B: must_change_password 来自 /auth/me(profile)，只提示不强制拦截 */
+/** 登录后按 must_change_password 引导改密，GET /auth/profile 同步标记。 */
 const mustChangePassword = computed(() => userStore.mustChangePassword)
 
 const ROLE_CN: Record<string, string> = { ADMIN: '系统管理员', TEACHER: '教师', STUDENT: '学生' }

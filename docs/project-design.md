@@ -106,6 +106,8 @@
 
 以下路径省略 `/api/v1`。参数和请求体以运行中的 `/openapi.json` 为准。列表筛选字段因接口而异，常用分页参数为 `page`、`page_size`。文件下载、流式事件与健康检查不套用普通 JSON 响应格式。
 
+师生模板、台账、Word 表格及归档打包的参数和权限见[导入导出操作手册](import-export.md)。各导出接口支持的筛选条件不同。归档详情中的 `can_download` 表示当前用户能否下载，能看到文件名的评委也可能没有下载权。
+
 | 操作 | 主要方法和相对路径 |
 | --- | --- |
 | 账号与组织 | `GET /admin/org/tree`、`GET /admin/users/import-template`、`POST /admin/users/batch-import` |
