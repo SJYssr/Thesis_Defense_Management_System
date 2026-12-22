@@ -35,11 +35,13 @@ from app.core.exceptions import (
     StageValidationException,
 )
 from app.models.enums import BusinessType, ProcessStage
-from app.models.system import ReviewRecord
+from app.models.system import ReviewRecord, SysFile
 from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.modules.stages.files import verify_file
 from app.modules.stages.revisions import revision_for
 from app.shared import state_machine as sm
 from app.shared.progress import ProgressService
+from app.shared.report_files import describe
 from app.shared.review_list import review_page
 from app.shared.workflow import GraduationWorkflowService
 
@@ -109,6 +111,8 @@ STATUS_CN = {
 }
 
 FIELD_LABELS_CN: dict[str, str] = {
+    "file_text": "原件正文",
+    "file_name": "原件名称",
     "title": "题目名称",
     "topic_source": "课题来源",
     "topic_category": "课题类型",
@@ -184,13 +188,15 @@ class StageEngine:
         data = [
             student_id, self.cfg.stage.value,
             (cycle.id, cycle.teacher_id, cycle.topic_id) if cycle else None,
-            (report.id, report.status, report.current_version, report.teacher_id, report.topic_id,
+            (report.id, report.status, report.current_version, report.teacher_id, report.topic_id, report.file_id,
              [getattr(report, key) for key in self.cfg.fields]) if report else None,
         ]
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
     def _student_write(self, db: Session, student_id: int, expected_draft: str | None):
         cycle, report = self._cycle_report(db, student_id, lock=True)
+        if report and report.file_id and not expected_draft:
+            raise ConflictException("请刷新后核对当前报告原件")
         if expected_draft is not None and self._draft_key(student_id, cycle, report) != expected_draft:
             raise ConflictException("阶段材料已发生变化，本次操作未生效。请核对最新内容。")
         return cycle, report
@@ -199,6 +205,7 @@ class StageEngine:
         # 仍持锁时读取本次实际写入的内容，防止相邻窗口的草稿混入随后提交的校验值。
         db.flush()
         result = self.student_view(db, student_id)
+        result["review_history"] = self.review_history(db, student_id, result["id"])
         db.commit()
         return result
 
@@ -222,15 +229,17 @@ class StageEngine:
             "deadline_info": ProgressService.stage_deadline_info(db, self.cfg.stage.value),
         }
         if report is None:
-            return {"status": status, "status_cn": STATUS_CN[status], "can_submit": False, "content": {}, **permissions}
+            return {"status": status, "status_cn": STATUS_CN[status], "can_submit": False, "content": {}, "file": None, **permissions}
         data = {f: getattr(report, f) for f in self.cfg.fields}
         data["id"] = report.id
         data["title"] = getattr(report, "title", None)
         revision = revision_for(db, self.cfg, report) if editable else None
         return {
+            "file": describe(db.get(SysFile, report.file_id)) if report.file_id else None,
+            "has_file_text": bool(report.file_text),
             "revision": revision.public() if revision else None,
             "id": report.id, "status": report.status, "status_cn": STATUS_CN.get(report.status, report.status),
-            **permissions, "can_submit": permissions["can_edit"] and "submit" in actions,
+            **permissions, "can_submit": bool(report.file_id) and permissions["can_edit"] and "submit" in actions,
             "review_comment": report.review_comment,
             "submitted_at": report.submitted_at.isoformat() if report.submitted_at else None,
             "reviewed_at": report.reviewed_at.isoformat() if report.reviewed_at else None,
@@ -250,6 +259,8 @@ class StageEngine:
         if cycle is None:
             raise ConflictException("毕业流程已切换，请核对当前学年的阶段材料")
         self._ensure_editable(report)
+        if report and report.file_id:
+            raise ConflictException("文件报告请通过上传原件更新")
         clean = {k: v for k, v in payload.items() if k in self.cfg.fields and v is not None}
         actor = Actor.student(student_id)
         if report is None:
@@ -273,14 +284,17 @@ class StageEngine:
         content = {f: getattr(report, f) for f in self.cfg.fields}
         if hasattr(report, "title"):
             content["title"] = report.title
+        if report.file_id:
+            content = {"file_text": report.file_text or ""}
         return self.cfg.version_model(
-            **{self.cfg.version_fk: report.id},
+            **{self.cfg.version_fk: report.id}, file_id=report.file_id,
             version_no=report.current_version,
             content_json=json.dumps(content, ensure_ascii=False),
             submitted_at=report.submitted_at,
         )
 
-    def student_submit(self, db: Session, student_id: int, user_id: int, *, expected_draft: str | None = None):
+    def student_submit(self, db: Session, student_id: int, user_id: int, *, expected_draft: str | None = None,
+                       require_file: bool = False):
         from app.shared.events import push_notification
         from app.shared.task_policy import ensure_task_submission_open
 
@@ -289,12 +303,16 @@ class StageEngine:
         ensure_task_submission_open(db, student_id, self.cfg.stage.value)
         if cycle is None:
             raise ConflictException("毕业流程已切换，请核对当前学年的阶段材料")
-        if report is None:
-            raise StageValidationException(f"请先填写{self.cfg.label}内容")
+        if report is None or (require_file and not report.file_id):
+            raise StageValidationException(f"请先上传{self.cfg.label}原件")
         self._ensure_editable(report)
-        missing = [f for f in self.cfg.required_fields if not (getattr(report, f) or "").strip()]
-        if missing:
-            raise BusinessException(f"以下必填项为空: {', '.join(missing)}")
+        if report.file_id:
+            verify_file(db, self.cfg, report, user_id=user_id)
+        else:
+            # 仅兼容历史表单的内部操作。学生送审接口必须携带已上传的原件。
+            missing = [f for f in self.cfg.required_fields if not (getattr(report, f) or "").strip()]
+            if missing:
+                raise BusinessException(f"以下必填项为空: {', '.join(missing)}")
 
         # 状态 / 版本号 / submitted_at / 留痕统一由状态机处理(§3 原则 1)
         sm.transition(db, self.entity, report, "submit", Actor.student(student_id, user_id))
@@ -340,11 +358,12 @@ class StageEngine:
             .where(getattr(self.cfg.version_model, self.cfg.version_fk) == report_id)
             .order_by(self.cfg.version_model.version_no.desc())
         ).scalars().all()
+        files = self._files(db, rows)
         return [
             {
-                "id": v.id,
+                "id": v.id, "file": files.get(v.file_id),
                 "version_no": v.version_no,
-                "content": json.loads(v.content_json) if v.content_json else {},
+                "content": json.loads(v.content_json) if v.content_json and not v.file_id else {},
                 "submitted_at": v.submitted_at.isoformat() if v.submitted_at else None,
             }
             for v in rows
@@ -365,7 +384,12 @@ class StageEngine:
         old_data = json.loads(by_no[from_v].content_json or "{}")
         new_data = json.loads(by_no[to_v].content_json or "{}")
 
-        ordered_fields = list(self.cfg.fields)
+        if any(v.file_id for v in rows):
+            files = self._files(db, rows)
+            for snapshot, data in ((by_no[from_v], old_data), (by_no[to_v], new_data)):
+                if snapshot.file_id:
+                    data["file_name"] = (files.get(snapshot.file_id) or {}).get("original_name", "原件不可用")
+        ordered_fields = [] if all(v.file_id for v in rows) else list(self.cfg.fields)
         for k in list(old_data.keys()) + list(new_data.keys()):
             if k not in ordered_fields:
                 ordered_fields.append(k)
@@ -379,6 +403,18 @@ class StageEngine:
             if changed:
                 changed_count += 1
             lines: list[dict] = []
+            # 长篇报告按行比较，避免 ndiff 在大段相似原文中递归执行逐字符对照。
+            if fname == "file_text":
+                old_lines, new_lines = old_text.splitlines(), new_text.splitlines()
+                matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
+                for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+                    if tag in ("delete", "replace"):
+                        lines.extend({"op": "remove", "text": s} for s in old_lines[i1:i2])
+                    if tag in ("insert", "replace", "equal"):
+                        op = "equal" if tag == "equal" else "add"
+                        lines.extend({"op": op, "text": s} for s in new_lines[j1:j2])
+                diffs.append({"field": fname, "label": FIELD_LABELS_CN[fname], "changed": changed, "lines": lines})
+                continue
             for raw in difflib.ndiff(old_text.splitlines(), new_text.splitlines()):
                 if raw.startswith("? "):
                     continue
@@ -410,6 +446,11 @@ class StageEngine:
 
     # ---------- 教师/管理员 ----------
 
+    @staticmethod
+    def _files(db: Session, rows: list) -> dict:
+        ids = {r.file_id for r in rows if r.file_id}
+        return {f.id: describe(f) for f in db.scalars(select(SysFile).where(SysFile.id.in_(ids)))} if ids else {}
+
     def _list_items(self, db: Session, reports: list) -> list[dict]:
         if not reports:
             return []
@@ -422,7 +463,10 @@ class StageEngine:
             select(TeacherProfile.id, SysUser.real_name).join(SysUser, SysUser.id == TeacherProfile.user_id)
             .where(TeacherProfile.id.in_({r.teacher_id for r in reports if r.teacher_id}))
         )}
-        return [self._list_item(r, *students.get(r.student_id, (None, None)), teachers.get(r.teacher_id))
+        files = self._files(db, [r for r in reports if r.status != "DRAFT"])
+        return [{**self._list_item(r, *students.get(r.student_id, (None, None)), teachers.get(r.teacher_id)),
+                 "file": files.get(r.file_id), "file_draft": bool(r.file_id and r.status == "DRAFT"),
+                 "has_file_text": bool(r.file_id and r.status != "DRAFT" and r.file_text)}
                 for r in reports]
 
     def _list_item(self, report, student_name, student_no, teacher_name) -> dict:
@@ -519,6 +563,10 @@ class StageEngine:
             raise ResourceNotFoundException(f"{self.cfg.label}记录不存在")
         own = teacher_profile_id is not None and report.teacher_id == teacher_profile_id
         examiner = (not own) and self._is_examiner(db, getattr(report, "cycle_id", None), teacher_profile_id)
+        if examiner and report.file_id:
+            from app.shared.fileperm import _can_read_stage_as_examiner
+
+            examiner = _can_read_stage_as_examiner(db, report.cycle_id, teacher_profile_id)
         if teacher_profile_id is not None and not own and not examiner:
             # 对象级权限: 教师 A 绝不能访问教师 B 学生的材料(roadmap 场景5)
             raise ResourceNotFoundException(f"{self.cfg.label}记录不存在")
@@ -555,6 +603,8 @@ class StageEngine:
             raise ConflictException("学生已提交新版本，请核对修改后再审核")
         if expected_version is not None and report.status != "SUBMITTED":
             raise ConflictException("材料已撤回或已完成审核，请核对最新状态")
+        if report.file_id and action == "approve":
+            verify_file(db, self.cfg, report)
         if score is not None:
             log.debug("%s 审核忽略 score 参数(分数唯一真源 DefenseResult.score)", self.cfg.label)
 

@@ -77,9 +77,13 @@
             <el-table-column v-if="isAdmin" label="指导教师" width="90" align="center">
               <template #default="{ row }">{{ row.teacher_name || '—' }}</template>
             </el-table-column>
-            <el-table-column label="题目名称" min-width="200">
+            <el-table-column label="报告文件 / 题目" min-width="200">
               <template #default="{ row }">
-                <span class="topic-title">{{ row.content?.title || `${row.student_name || ''}的${STAGE_CN[stage]}` }}</span>
+                <div v-if="row.file" class="list-file">
+                  <span class="topic-title">{{ row.file.original_name }}</span>
+                  <FileDownload :file-id="row.file.file_id" :filename="row.file.original_name" />
+                </div>
+                <span v-else class="topic-title">{{ row.content?.title || `${row.student_name || ''}的${STAGE_CN[stage]}` }}</span>
               </template>
             </el-table-column>
             <el-table-column label="版本" width="58" align="center">
@@ -123,7 +127,7 @@
     </div>
 
     <!-- 详情: 弹窗展示（不再常驻右侧占位） -->
-    <el-dialog v-model="detailVisible" :title="STAGE_CN[stage] + '详情'" width="780px" append-to-body destroy-on-close class="detail-dialog">
+    <el-dialog v-model="detailVisible" :title="STAGE_CN[stage] + '详情'" width="min(900px, 96vw)" append-to-body destroy-on-close class="detail-dialog">
       <div v-if="detailFailed" role="status">详情加载失败。<el-button link type="primary" @click="retry">重试</el-button></div>
       <el-skeleton v-else-if="!current" :rows="4" aria-label="正在加载审核详情" aria-busy="true" />
       <template v-else>
@@ -138,10 +142,10 @@
                 <span class="k">审核状态</span>
                 <span class="v" style="display:flex;align-items:center;gap:10px">
                   <span class="status-tag" :class="current.statusClass">{{ current.statusCn }}</span>
-                  <el-button v-if="(current.current_version || 0) >= 2" size="small" plain type="primary" @click="diffVisible = true">
-                    查看版本变更对比（v{{ current.current_version }}）
+                  <el-button v-if="(current.current_version || 0) >= 1" size="small" plain type="primary" @click="diffVisible = true">
+                    提交记录（v{{ current.current_version }}）
                   </el-button>
-                  <el-button size="small" plain :loading="exportingDocx" @click="exportCurrentDocx">
+                  <el-button v-if="!current.file && !current.file_draft" size="small" plain :loading="exportingDocx" @click="exportCurrentDocx">
                     导出 Word
                   </el-button>
                 </span>
@@ -155,13 +159,19 @@
                 <el-button v-if="!comment && canReview" size="small" @click="reuseDraft">沿用旧评语草稿</el-button>
               </template>
             </el-alert>
-            <RevisionPanel v-if="current.revision && canReview" :revision="current.revision" :fields="meta.fields"
+            <RevisionPanel v-if="current.revision && canReview" :revision="current.revision" :fields="revisionFields"
               @locate="focusField" />
             <div class="sec-title"><i class="sec-icon cyan" />{{ STAGE_CN[stage] }}内容</div>
-            <div v-for="f in meta.fields" :key="f.key" :id="`review-field-${f.key}`" tabindex="-1" class="field-block">
-              <div class="field-label">{{ f.label }}</div>
-              <div class="content-block">{{ current.content?.[f.key] || '未填写' }}</div>
+            <div v-if="current.file" id="review-field-file_text" tabindex="-1" class="field-block">
+              <ReportDocument :file="current.file" :label="STAGE_CN[stage]" />
             </div>
+            <p v-else-if="current.file_draft">学生尚未提交当前草稿。</p>
+            <template v-else>
+              <div v-for="f in meta.fields" :key="f.key" :id="`review-field-${f.key}`" tabindex="-1" class="field-block">
+                <div class="field-label">{{ f.label }}</div>
+                <div class="content-block">{{ current.content?.[f.key] || '未填写' }}</div>
+              </div>
+            </template>
 
             <div class="sec-title"><i class="sec-icon purple" />审核历史</div>
             <ReviewHistory :records="current?.review_history || []" />
@@ -175,13 +185,13 @@
               />
               <div class="sec-title"><i class="sec-icon green" />指导意见（退回修改 / 不通过时必填）</div>
               <AiSuggestion
-                v-if="detailVisible && !reviewing && !isExaminer"
+                v-if="detailVisible && !reviewing && !isExaminer && (!current.file || current.has_file_text)"
                 scene="stage_review_assist" title="辅审摘要与评语" @stale="reloadChangedReview(current)"
                 :payload="{ stage, report_id: current.id, version: current.current_version }"
                 v-slot="{ result, apply }"
               >
                 <strong v-if="result.terminology?.issue_count">术语大小写提醒 {{ result.terminology.issue_count }} 处</strong>
-                <RevisionFollowups :items="result.followups" :fields="meta.fields" @locate="focusField" />
+                <RevisionFollowups :items="result.followups" :fields="revisionFields" @locate="focusField" />
                 <div>{{ result.summary }}</div>
                 <ul v-if="result.weaknesses?.length">
                   <li v-for="(weakness, index) in result.weaknesses" :key="index">{{ weakness }}</li>
@@ -232,6 +242,9 @@ import { Search, Refresh, Select, CloseBold } from '@element-plus/icons-vue'
 import { useReviewDetail } from '@/utils/useReviewDetail'
 import { useReviewList } from '@/utils/reviewList'
 import { stageApi, type StageDecision } from '@/api/business'
+import { legacyStageFields } from '@/utils/stageFields'
+import ReportDocument from '@/components/ReportDocument.vue'
+import FileDownload from '@/components/FileDownload.vue'
 import ReviewHistory from '@/components/ReviewHistory.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
 import AiSuggestion from '@/components/AiSuggestion.vue'
@@ -259,49 +272,12 @@ const isAdmin = computed(() => route.meta.reviewer === 'admin')
 const listLoader = (params: Record<string, unknown>, signal?: AbortSignal) =>
   isAdmin.value ? stageApi.adminList(stage.value, params, signal) : stageApi.teacherList(stage.value, params, signal)
 
-const META: Record<string, { title: string; fields: { key: string; label: string }[] }> = {
-  opening: {
-    title: '开题报告审核',
-    fields: [
-      { key: 'title', label: '课题名称' },
-      { key: 'topic_source', label: '课题来源' },
-      { key: 'topic_category', label: '课题类型' },
-      { key: 'research_significance', label: '一、研究意义' },
-      { key: 'research_background', label: '二、研究（设计）的目的' },
-      { key: 'literature_review', label: '三、文献综述（或设计资料的准备情况）' },
-      { key: 'technical_route', label: '四、研究思路' },
-      { key: 'research_method', label: '五、研究方法' },
-      { key: 'research_content', label: '六、研究内容' },
-      { key: 'expected_results', label: '预期成果' },
-      { key: 'schedule_plan', label: '七、时间安排' },
-      { key: 'references', label: '八、参考文献' },
-    ],
-  },
-  midterm: {
-    title: '中期答辩审核',
-    fields: [
-      { key: 'progress_description', label: '总体进度说明' },
-      { key: 'completed_content', label: '已完成内容' },
-      { key: 'remaining_content', label: '剩余工作' },
-      { key: 'existing_problems', label: '存在问题' },
-      { key: 'next_plan', label: '下一步计划' },
-    ],
-  },
-  final: {
-    title: '终期答辩审核',
-    fields: [
-      { key: 'summary', label: '工作总结' },
-      { key: 'innovation', label: '创新点' },
-      { key: 'technical_solution', label: '技术方案' },
-      { key: 'test_result', label: '测试结果' },
-    ],
-  },
-}
-const meta = computed(() => META[stage.value])
+const meta = computed(() => legacyStageFields[stage.value])
+const revisionFields = computed(() => current.value?.file ? [{ key: 'file_text', label: '原件正文' }] : meta.value.fields)
 const STAGE_CN = computed<Record<string, string>>(() => ({
   opening: '开题报告',
-  midterm: '中期答辩',
-  final: '终期答辩',
+  midterm: '中期报告',
+  final: '终期答辩材料',
 }))
 
 const CHECK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L6.4 11.8l1.5-1.5 2.9 2.9 5.3-5.3 1.5 1.5-6.8 6.8z"/>'
@@ -455,6 +431,7 @@ useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
 </script>
 
 <style scoped>
+.list-file { display: flex; align-items: start; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
 .old-draft { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 8px; }
 .field-block:focus { outline: 2px solid #287c60; outline-offset: 4px; border-radius: 5px; }
 /* 统计卡 */

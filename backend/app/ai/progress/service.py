@@ -155,7 +155,8 @@ class ProgressAnalysisService:
             if not report or report.cycle_id != cycle_id or report.student_id != student_id:
                 continue
             if report.status in ("SUBMITTED", "APPROVED"):
-                text = "\n".join((getattr(report, field) or "")[:300] for field in fields).strip()
+                text = ((report.file_text or "")[:900] if report.file_id
+                        else "\n".join((getattr(report, field) or "")[:300] for field in fields).strip())
                 if text:
                     sources[f"{label}第{report.current_version}版"] = text
             review = db.scalar(select(ReviewRecord).where(

@@ -120,8 +120,15 @@ export type StageDecision = 'approve' | 'reject' | 'request_revision'
 
 export const stageApi = {
   view: (stage: string) => request.get(STAGE_API[stage].studentBase),
-  save: (stage: string, content: Record<string, string>, expected: string) =>
-    request.post(STAGE_API[stage].studentBase, { content, expected_draft: expected }),
+  upload: (stage: string, file: File, expected: string, progress: (percent: number) => void) => {
+    const body = new FormData()
+    body.append('expected_draft', expected)
+    body.append('file', file)
+    return request.post(STAGE_API[stage].studentBase, body, {
+      timeout: 120000,
+      onUploadProgress: ({ loaded, total }) => { if (total) progress(Math.round(loaded / total * 100)) },
+    })
+  },
   submit: (stage: string, expected: string) =>
     request.post(`${STAGE_API[stage].studentBase}/submit`, undefined, { params: { expected_draft: expected } }),
   withdraw: (stage: string, expected: string) =>

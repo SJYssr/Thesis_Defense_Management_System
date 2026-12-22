@@ -10,17 +10,18 @@ import io
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Form, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ResourceNotFoundException
+from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, require_admin, require_student, require_teacher
 from app.core.response import ResponseUtil
 from app.db.session import get_db
 from app.modules.stages.engine import StageConfig, StageEngine
+from app.modules.stages.files import upload_report
 from app.shared.doc_export import build_stage_report_docx
 
 STAGE_STATUS_CN = {
@@ -35,6 +36,8 @@ def _stage_docx_response(db: Session, cfg: StageConfig, report) -> StreamingResp
     from app.models.user import ClassInfo, College, Major, StudentProfile, SysUser, TeacherProfile
     from app.shared import sysconfig
 
+    if report.file_id:
+        raise BusinessException("该报告为上传的原件，请直接预览或下载原文件")
     sp = db.get(StudentProfile, report.student_id)
     stu_u = db.get(SysUser, sp.user_id) if sp else None
     tp = db.get(TeacherProfile, report.teacher_id) if report.teacher_id else None
@@ -88,11 +91,6 @@ def _stage_docx_response(db: Session, cfg: StageConfig, report) -> StreamingResp
 REVIEW_DECISION = Literal["approve", "reject", "request_revision"]
 
 
-class SaveRequest(BaseModel):
-    expected_draft: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    content: dict[str, str] = Field(default_factory=dict, description="字段→内容")
-
-
 class ReviewRequest(BaseModel):
     expected_version: int | None = Field(default=None, ge=0, description="打开审核页时看到的提交版本")
     comment: str | None = Field(default=None, max_length=500)
@@ -112,13 +110,16 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
         return ResponseUtil.success(data)
 
     @router.post("")
-    def save(body: SaveRequest, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-        return ResponseUtil.success(engine.student_save(db, user.profile_id, body.content, expected_draft=body.expected_draft))
+    def save(file: UploadFile, expected_draft: Annotated[str, Form(pattern=r"^[0-9a-f]{64}$")],
+             user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+        """上传或替换本阶段报告原件。携带当前 draft_key，返回草稿及可预览文件。确认后另行提交审核。"""
+        return ResponseUtil.success(upload_report(db, engine, user, file, expected_draft))
 
     @router.post("/submit")
     def submit(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
                expected_draft: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
-        return ResponseUtil.success(engine.student_submit(db, user.profile_id, user.id, expected_draft=expected_draft))
+        return ResponseUtil.success(engine.student_submit(db, user.profile_id, user.id, expected_draft=expected_draft,
+                                                           require_file=True))
 
     @router.post("/withdraw")
     def withdraw(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
@@ -142,7 +143,7 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
     def export_docx(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
         report = engine.get_report(db, user.profile_id)
         if report is None:
-            raise ResourceNotFoundException(f"尚未保存{cfg.label}，请先填写并保存草稿")
+            raise ResourceNotFoundException(f"尚未保存{cfg.label}，请先上传报告原件")
         return _stage_docx_response(db, cfg, report)
 
     return router

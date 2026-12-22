@@ -49,11 +49,11 @@ def teacher_action(db: Session, student_id: int, sender_id: int, lifecycle: dict
         kind, record_id = "TASK_BOOK", book.id if book else None
         if book and book.status == "ISSUED":
             title = "等待学生签收任务书"
-            detail = "任务书已下发，学生签收后才能填写开题报告。"
-            reminder = "请先在「毕业设计任务书」中查看并签收任务书，签收后即可填写开题报告。"
+            detail = "任务书已下发，学生签收后才能上传开题报告。"
+            reminder = "请先在「毕业设计任务书」中查看并签收任务书，签收后即可上传开题报告。"
         else:
             title = "请先下发任务书"
-            detail = "学生正在等待任务书，下发并签收后才能填写开题报告。"
+            detail = "学生正在等待任务书，下发并签收后才能上传开题报告。"
         route, cta = f"/teacher/task-books?review={cycle.id}", "查看任务书" if reminder else "填写任务书"
     elif step["locked"] and student["route"] == "/student/guidance":
         pending = db.scalar(select(GuidanceRecord).where(

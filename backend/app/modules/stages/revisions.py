@@ -140,6 +140,7 @@ def revision_for(db: Session, cfg: StageConfig, report, *, content: dict | None 
     if not comment:
         return None
 
+    fields = ["file_text"] if getattr(report, "file_id", None) else cfg.fields
     before = None
     if version:
         snapshot = db.scalar(select(cfg.version_model.content_json).where(
@@ -147,9 +148,9 @@ def revision_for(db: Session, cfg: StageConfig, report, *, content: dict | None 
         ))
         try:
             data = json.loads(snapshot) if snapshot else None
-            if isinstance(data, dict) and any(key in data for key in cfg.fields):
-                before = {key: _clean(data.get(key)) for key in cfg.fields}
+            if isinstance(data, dict) and any(key in data for key in fields):
+                before = {key: _clean(data.get(key)) for key in fields}
         except (TypeError, ValueError):
             pass
-    current = {key: _clean(content.get(key) if content is not None else getattr(report, key, None)) for key in cfg.fields}
+    current = {key: _clean(content.get(key) if content is not None else getattr(report, key, None)) for key in fields}
     return Revision(comment[:500], version, before, current)

@@ -1,5 +1,5 @@
 """Authoritative evidence for a student's current defense practice."""
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, literal, or_, select, union_all
 from sqlalchemy.orm import Session, aliased, defer
 
 from app.models.ai import AIDocument, AIDocumentChunk
@@ -76,6 +76,21 @@ def material_files(db: Session, cycle) -> list:
     return result
 
 
+def approved_report_files(db: Session, cycle) -> list:
+    """与审批、历史版本和草稿隔离。索引只认本人在本课题通过的当前原件。"""
+    statements = [
+        select(literal(kind).label("material_type"), SysFile.id, SysFile.original_name)
+        .select_from(model).join(SysFile, SysFile.id == model.file_id)
+        .join(StudentProfile, StudentProfile.id == model.student_id)
+        .where(model.student_id == cycle.student_id, model.cycle_id == cycle.id, model.topic_id == cycle.topic_id,
+               model.status == "APPROVED", SysFile.uploader_id == StudentProfile.user_id,
+               SysFile.business_id == model.id, SysFile.business_type == "STAGE_" + kind.removesuffix("_REPORT"),
+               SysFile.deleted_at.is_(None))
+        for kind, (model, _) in REPORTS.items()
+    ]
+    return db.execute(union_all(*statements)).all()
+
+
 def practice_upload_filter(owner_user_id, cycle_id):
     """Used in both the document list and retrieval; a formal attachment cannot masquerade as a practice upload."""
     attached = select(GraduationMaterialFile.id).where(GraduationMaterialFile.file_id == SysFile.id).exists()
@@ -91,7 +106,7 @@ def practice_cycle(db: Session, student_id: int) -> GraduationCycle | None:
 
 
 def authorized_files(db: Session, cycle) -> tuple[set[tuple[int, str]], set[int]]:
-    files = {(row.id, row.material_type) for row in material_files(db, cycle)}
+    files = {(row.id, row.material_type) for row in material_files(db, cycle) + approved_report_files(db, cycle)}
     owner = select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id).scalar_subquery()
     uploads = set(db.scalars(select(SysFile.id).where(practice_upload_filter(owner, cycle.id))))
     return files, uploads
@@ -175,6 +190,6 @@ def _current_sources(db: Session, cycle: GraduationCycle, condition, *, refresh:
             model, fields = REPORTS[doc.document_type]
             report = db.scalar(select(model).where(model.student_id == student_id, model.cycle_id == cycle.id,
                                                     model.topic_id == cycle.topic_id, model.status == "APPROVED"))
-            if report is not None and doc.content_text == report_text(report, fields):
+            if report is not None and not report.file_id and doc.content_text == report_text(report, fields):
                 valid.append(doc)
     return valid

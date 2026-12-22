@@ -214,7 +214,7 @@ def _next_action_for(steps: list[dict], completed: bool, blockers: list[str]) ->
         }
 
     urgency = "danger" if overdue else ("warning" if active.get("days_left") is not None and active["days_left"] <= 7 else "normal")
-    desc = active.get("detail_note") or f"请按时完成{active['label']}的填写与提交。"
+    desc = active.get("detail_note") or f"请按时上传{active['label']}，预览核对后提交审核。"
     if blockers and len(blockers) > 1:
         desc = f"{desc}（距离毕业还需完成 {len(blockers)} 项）"
     return {

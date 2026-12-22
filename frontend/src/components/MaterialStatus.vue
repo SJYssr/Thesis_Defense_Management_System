@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FileDownload from './FileDownload.vue'
 import StatusTag from './StatusTag.vue'
 import ReviewHistory from './ReviewHistory.vue'
 defineProps<{ view: any; failed?: boolean; versions?: any[]; versionState?: 'loading' | 'ready' | 'error'; history?: any[] }>()
@@ -26,6 +27,10 @@ defineEmits<{ retryVersions: [] }>()
         <div v-else class="version-list">
           <div v-for="v in versions" :key="v.id" class="version-row">
             V{{ v.version_no }} · {{ (v.submitted_at || '').replace('T', ' ').slice(0, 16) }}
+            <div v-if="v.file" class="version-file">
+              <span>{{ v.file.original_name }}</span>
+              <FileDownload :file-id="v.file.file_id" :filename="v.file.original_name" />
+            </div>
           </div>
           <div v-if="!versions?.length" class="version-row muted">{{ view?.current_version ? `当前版本 V${view.current_version}` : '暂无提交版本' }}</div>
         </div>
@@ -63,6 +68,7 @@ h4 { font-size: 13.5px; font-weight: 600; color: #18181b; margin: 22px 0 10px; }
   font-size: 12.5px;
   color: #3f3f46;
 }
+.version-file { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
 .version-row.muted { color: #a1a1aa; }
 .teacher-note {
   background: #fdf6e7;

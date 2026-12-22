@@ -190,7 +190,17 @@ export type UploadKind = 'DOCUMENT' | 'ARCHIVE' | 'IMAGE' | 'MEDIA'
  */
 export type PracticeMaterialKind = 'REPORT' | 'SOURCE_CODE'
 
+export interface ReportFile {
+  file_id: number
+  original_name: string
+  extension: string
+  size: number
+  uploaded_at: string
+  sha256: string
+}
+
 export interface UploadPolicy {
+  stage_report: string[]
   practice: Record<PracticeMaterialKind, string[]>
   practice_max_upload_size_mb?: Partial<Record<PracticeMaterialKind, number>>
   allowed_extensions: string[]

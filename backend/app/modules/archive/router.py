@@ -28,7 +28,6 @@ from app.core.exceptions import BusinessException, ConflictException, Permission
 from app.core.permissions import CurrentUser, get_current_user, require_admin, require_student
 from app.core.response import ResponseUtil, page_dict
 from app.db.session import get_db
-from app.models.ai import AIDocument
 from app.models.business import (
     GraduationCycle,
     GraduationMaterial,
@@ -45,7 +44,7 @@ from app.models.defense import (
     DefenseResult,
 )
 from app.models.enums import ArchiveStatus, BusinessType, ConsentVisibility, ResultStatus
-from app.models.system import OperationLog, ReviewRecord, SysFile, TopicAttachment
+from app.models.system import OperationLog, ReviewRecord, SysFile
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.modules.archive.workflow import approved_files, candidates, package_versions, verify_package
 from app.shared import state_machine as sm
@@ -342,11 +341,9 @@ def _unreferenced_condition():
     用 EXISTS 取反而不是 NOT IN: ai_document.file_id 可空, 子查询一旦出现 NULL,
     NOT IN 会让整条谓词恒为假(文件列表恒空) —— NOT IN 的经典陷阱。
     """
-    referenced = [
-        select(model.id).where(model.file_id == SysFile.id).exists()
-        for model in (ArchiveFile, GraduationMaterialFile, TopicAttachment, AIDocument)
-    ]
-    return ~or_(*referenced)
+    from app.tasks.file_gc import referenced_exists
+
+    return ~referenced_exists()
 
 
 def _cycle_archive_file_ids(cycle_id: int):
@@ -805,6 +802,16 @@ def export_archive_package_zip(
                 ("终期答辩材料", FinalDefense, ("summary", "innovation", "technical_solution", "test_result")),
             ):
                 rep = db.execute(select(model).where(model.cycle_id == cycle.id)).scalar_one_or_none()
+                if rep is not None and rep.file_id:
+                    if rep.status == "APPROVED" and rep.student_id == cycle.student_id:
+                        original = db.get(SysFile, rep.file_id)
+                        if original and not original.deleted_at:
+                            path = storage.abs_path(original.storage_path)
+                            if path.is_file():
+                                name = _safe_zip_name(original.original_name, f"file_{original.id}")
+                                _add_bytes(zf, f"02_过程材料/{label}_v{rep.current_version}_{name}",
+                                           path.read_bytes(), expected_sha=original.sha256)
+                    continue
                 if rep is not None:
                     lines = [f"# {label} (v{rep.current_version} / 状态: {rep.status})", ""]
                     for f in fields:

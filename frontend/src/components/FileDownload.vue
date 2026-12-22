@@ -5,7 +5,7 @@ import { downloadBlob } from '@/utils/download'
 import FilePreviewDrawer from './FilePreviewDrawer.vue'
 
 const PREVIEW_EXTS = new Set([
-  'pdf', 'md', 'markdown', 'txt', 'docx', 'png', 'jpg', 'jpeg', 'gif', 'webp',
+  'pdf', 'md', 'markdown', 'txt', 'docx', 'xlsx', 'pptx', 'png', 'jpg', 'jpeg', 'gif', 'webp',
   'csv', 'json', 'yaml', 'yml', 'xml', 'sql', 'py', 'ts', 'tsx', 'js', 'jsx',
   'vue', 'java', 'c', 'cpp', 'h', 'go', 'rs', 'html', 'css', 'sh',
 ])

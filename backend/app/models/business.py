@@ -138,6 +138,8 @@ class OpeningReport(Base, TimestampMixin):
     __tablename__ = "opening_report"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
+    file_text: Mapped[str | None] = mapped_column(Text, comment="原件提取文本，供预审和版本对照")
     student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
     cycle_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), unique=True, index=True)
     topic_id: Mapped[int] = mapped_column(BigInteger, index=True)
@@ -165,6 +167,7 @@ class OpeningReportVersion(Base):
     __tablename__ = "opening_report_version"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
     opening_report_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("opening_report.id"), index=True)
     version_no: Mapped[int] = mapped_column(Integer)
     content_json: Mapped[str] = mapped_column(Text, comment="提交时内容快照")
@@ -176,6 +179,8 @@ class MidtermReport(Base, TimestampMixin):
     __tablename__ = "midterm_report"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
+    file_text: Mapped[str | None] = mapped_column(Text, comment="原件提取文本，供预审和版本对照")
     student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
     cycle_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), unique=True, index=True)
     topic_id: Mapped[int] = mapped_column(BigInteger, index=True)
@@ -196,6 +201,7 @@ class MidtermReportVersion(Base):
     __tablename__ = "midterm_report_version"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
     midterm_report_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("midterm_report.id"), index=True)
     version_no: Mapped[int] = mapped_column(Integer)
     content_json: Mapped[str] = mapped_column(Text)
@@ -209,6 +215,8 @@ class FinalDefense(Base, TimestampMixin):
     __tablename__ = "final_defense"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
+    file_text: Mapped[str | None] = mapped_column(Text, comment="原件提取文本，供预审和版本对照")
     student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
     cycle_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), unique=True, index=True)
     topic_id: Mapped[int] = mapped_column(BigInteger, index=True)
@@ -229,6 +237,7 @@ class FinalDefenseVersion(Base):
     __tablename__ = "final_defense_version"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
     final_defense_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("final_defense.id"), index=True)
     version_no: Mapped[int] = mapped_column(Integer)
     content_json: Mapped[str] = mapped_column(Text)

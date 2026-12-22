@@ -22,6 +22,7 @@ from app.core.response import ResponseUtil
 from app.db.session import get_db
 from app.models.system import OperationLog, SysFile
 from app.shared.fileperm import ensure_file_access
+from app.shared.report_preview import TEXT_LIMIT, office_preview
 from app.shared.storage import read_upload, storage
 from app.shared.upload_policy import (
     UPLOAD_QUOTA_EXCEEDED,  # noqa: F401  兼容既有 from ... import 引用
@@ -133,25 +134,6 @@ _TEXT_EXTS = {
     "md", "markdown", "txt", "csv", "json", "yaml", "yml", "xml", "sql",
     "py", "ts", "tsx", "js", "jsx", "vue", "java", "c", "cpp", "h", "go", "rs", "html", "css", "sh",
 }
-_PREVIEW_TEXT_LIMIT = 512 * 1024  # 512 KB 文本预览截断上限
-
-
-def _extract_docx_text(path) -> tuple[str, bool]:
-    from docx import Document
-
-    doc = Document(str(path))
-    parts: list[str] = []
-    for p in doc.paragraphs:
-        if p.text.strip():
-            parts.append(p.text)
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [c.text.strip().replace("\n", " ") for c in row.cells]
-            if any(cells):
-                parts.append(" | ".join(cells))
-    text = "\n\n".join(parts)
-    truncated = len(text) > _PREVIEW_TEXT_LIMIT
-    return (text[:_PREVIEW_TEXT_LIMIT] if truncated else text), truncated
 
 
 def build_file_preview(record: SysFile, *, display_name: str | None = None,
@@ -170,17 +152,17 @@ def build_file_preview(record: SysFile, *, display_name: str | None = None,
         return {**base, "mode": "image", "previewable": True, "inline_url": inline_path or f"/files/{record.id}/inline"}
     if ext in _TEXT_EXTS:
         raw = path.read_bytes()
-        truncated = len(raw) > _PREVIEW_TEXT_LIMIT
-        text = raw[:_PREVIEW_TEXT_LIMIT].decode("utf-8", errors="replace")
+        truncated = len(raw) > TEXT_LIMIT
+        text = raw[:TEXT_LIMIT].decode("utf-8", errors="replace")
         mode = "markdown" if ext in ("md", "markdown") else "text"
         return {**base, "mode": mode, "previewable": True, "content": text, "truncated": truncated}
-    if ext == "docx":
+    if ext in ("docx", "pptx", "xlsx"):
         try:
-            text, truncated = _extract_docx_text(path)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("docx 预览解析失败 file_id=%s: %s", record.id, exc)
-            return {**base, "mode": "unsupported", "previewable": False, "message": "Word 文档解析失败，请下载原文件查看"}
-        return {**base, "mode": "docx", "previewable": True, "content": text, "truncated": truncated}
+            parts = office_preview(path.read_bytes(), ext)
+        except Exception as exc:
+            log.warning("文档预览解析失败 file_id=%s: %s", record.id, type(exc).__name__)
+            return {**base, "mode": "unsupported", "previewable": False, "message": "解析失败，请下载原文件查看"}
+        return {**base, "mode": ext, "previewable": True, **parts}
     return {**base, "mode": "unsupported", "previewable": False, "message": "当前格式暂不支持在线预览，请下载到本地查看"}
 
 

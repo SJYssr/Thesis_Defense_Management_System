@@ -7,7 +7,7 @@
 判定口径(顺序即优先级, 全部下推 SQL, 不做 N+1):
   scanned            = business_type IS NULL AND deleted_at IS NULL
   skipped_recent     = 上述集合中 created_at >= now - retention_days (未到期, 一律不删)
-  skipped_referenced = 上述集合中已到期但被 4 张表任一 file_id 引用
+  skipped_referenced = 上述集合中已到期但被任一业务表的 file_id 引用
   deletable          = business_type IS NULL AND deleted_at IS NULL
                        AND created_at < now - retention_days AND 无引用
 business_type 非空的记录(如 MATERIAL/ARCHIVE)任何情况都不参与扫描, 一条都不碰。
@@ -39,13 +39,22 @@ def default_session_factory():
 
 
 def referencing_models():
-    """引用 sys_file.id 的 4 张表(新增引用方必须同步加进这里)."""
+    """引用 sys_file.id 的业务表(新增引用方必须同步加进这里)."""
     from app.models.ai import AIDocument
-    from app.models.business import GraduationMaterialFile
+    from app.models.business import (
+        FinalDefense,
+        FinalDefenseVersion,
+        GraduationMaterialFile,
+        MidtermReport,
+        MidtermReportVersion,
+        OpeningReport,
+        OpeningReportVersion,
+    )
     from app.models.defense import ArchiveFile
     from app.models.system import TopicAttachment
 
-    return (AIDocument, GraduationMaterialFile, ArchiveFile, TopicAttachment)
+    return (AIDocument, GraduationMaterialFile, ArchiveFile, TopicAttachment,
+            OpeningReport, OpeningReportVersion, MidtermReport, MidtermReportVersion, FinalDefense, FinalDefenseVersion)
 
 
 def referenced_exists():

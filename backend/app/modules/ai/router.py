@@ -204,6 +204,7 @@ def rag_config(_: CurrentUser = Depends(require_student)):
 
 
 class StagePrecheckRequest(BaseModel):
+    file_id: int | None = Field(default=None, gt=0)
     report_id: int | None = Field(default=None, gt=0)
     version: int | None = Field(default=None, ge=0)
     stage: str = Field(pattern="^(opening|midterm|final)$")
@@ -318,15 +319,31 @@ def precheck_stage_report(
     cfg = REPORT_STAGES[body.stage]
     rep = StageEngine(cfg).get_report(db, user.profile_id)
     if ((body.report_id is not None and (rep is None or rep.id != body.report_id))
-            or (body.version is not None and (rep is None or rep.current_version != body.version))):
+            or (body.version is not None and (rep is None or rep.current_version != body.version))
+            or (body.file_id is not None and (rep is None or rep.file_id != body.file_id))):
         raise BusinessException("材料版本已变化，请重新打开当前阶段材料", 40900)
     # 仅省略 content 才读取已保存草稿，编辑中清空表单不能带回旧内容。
-    if body.content is None:
+    is_file = bool(rep and rep.file_id)
+    if is_file:
+        content = {"file_text": (rep.file_text or "").strip()}
+    elif body.content is None:
         content = {k: (getattr(rep, k, None) or "").strip() for k in cfg.fields}
     else:
         content = {k: body.content.get(k, "").strip() for k in cfg.fields}
 
-    local_result = _local_precheck(body.stage, content)
+    if is_file:
+        length = len(content["file_text"])
+        local_result = {
+            "stage": body.stage, "stage_cn": cfg.label, "degraded": True, "score": None, "level": "请核对原件",
+            "summary": f"已提取 {length} 个字符，请对照原件检查排版、图表和签字。",
+            "missing_sections": [], "format_issues": [], "actionable_tips": [],
+            "note": "本次未使用模型，仅核对可读取的文字，不影响送审。",
+        }
+        if not length:
+            local_result["summary"] = "未提取到正文，请直接预览原件。"
+            return ResponseUtil.success(local_result)
+    else:
+        local_result = _local_precheck(body.stage, content)
     revision = revision_for(db, cfg, rep, content=content) if rep and rep.status in (
         "REJECTED", "RESUBMIT_REQUIRED", "DRAFT",
     ) else None
@@ -339,8 +356,8 @@ def precheck_stage_report(
 
     facts = {
         "材料": cfg.label,
-        "必填栏目": [_PRECHECK_LABELS[k] for k in cfg.required_fields],
-        "草稿": {_PRECHECK_LABELS[k]: v[:1500] for k, v in content.items()},
+        "必填栏目": [] if is_file else [_PRECHECK_LABELS[k] for k in cfg.required_fields],
+        "草稿": {_PRECHECK_LABELS[k]: v[:12000 if is_file else 1500] for k, v in content.items()},
     }
     if revision:
         facts["退回复查"] = revision.prompt(_PRECHECK_LABELS)
@@ -349,9 +366,12 @@ def precheck_stage_report(
     try:
         llm = LLMFactory.get(db)
         if getattr(llm, "name", None) == "mock":
-            local_result["note"] = "当前为离线演示模式，仅检查栏目完整性和字数。"
+            if not is_file:
+                local_result["note"] = "当前为离线演示模式，仅检查栏目完整性和字数。"
             return ResponseUtil.success(local_result)
         sys_prompt = resolve_system_prompt(db, "STAGE_PRECHECK")
+        if is_file:
+            sys_prompt += "\n仅核对上传原件的文字摘录，不按旧表单栏目检查必填项。未提取到的图表及文字不能断言缺失。"
         if revision:
             from app.ai.prompts import untrusted_note
 
@@ -384,12 +404,14 @@ def precheck_stage_report(
             "note": "AI 预审建议仅作提交前参考，不会阻断正常提交。",
         })
     except AIServiceUnavailable:
-        local_result["note"] = "当前未配置会话模型，已自动降级为本地完整性与字数规范预检（不阻断提交）。"
+        if not is_file:
+            local_result["note"] = "当前未配置会话模型，已自动降级为本地完整性与字数规范预检（不阻断提交）。"
         return ResponseUtil.success(local_result)
     except Exception as exc:  # noqa: BLE001
         # 模型解析异常可能包含学生草稿或供应商响应原文。
         logger.warning("提交前 AI 规范预审降级: %s", type(exc).__name__)
-        local_result["note"] = "AI 模型响应异常，已自动回退为本地完整性与字数规范预检（不阻断提交）。"
+        if not is_file:
+            local_result["note"] = "AI 模型响应异常，已自动回退为本地完整性与字数规范预检（不阻断提交）。"
         return ResponseUtil.success(local_result)
 
 
@@ -478,7 +500,7 @@ def delete_document(document_id: int, user: CurrentUser = Depends(require_studen
 
 @router.post("/documents/index-reports")
 def index_stage_reports(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-    """将已通过的开题/中期/终期报告文本纳入知识库."""
+    """同步本期已通过的开题、中期与终期报告原件，兼容历史表单正文。"""
     _check_ai_rate(user, db)
     rag = RAGService(db)
     result = rag.index_stage_reports(user.profile_id)

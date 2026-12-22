@@ -149,20 +149,29 @@ await nextTick()
 assert.equal(reads.length, 5)
 console.log('审核列表通过，涵盖快速筛选、消息合并、选中保护、分页收缩与迟到响应')
 
-const compareDrafts = loadHook('stageDraft', 'compareDrafts')
-const keys = ['method', 'plan', 'title', 'background']
-const baseline = { method: '观察法', plan: '第七周', title: '原题', background: '原文' }
-const local = { ...baseline, method: '对照实验', title: '', background: '已修改' }
-const remote = { ...baseline, method: '问卷调研', plan: '第八周', background: '已修改' }
-const merged = compareDrafts(keys, baseline, local, remote, true)
-assert.deepEqual({ ...merged.values }, { method: '对照实验', plan: '第八周', title: '', background: '已修改' })
-assert.equal(merged.differences.length, 1)
-assert.deepEqual({ ...merged.differences[0] }, { key: 'method', local: '对照实验', saved: '问卷调研' })
-const detached = compareDrafts(keys, baseline, local, remote, false)
-assert.deepEqual({ ...detached.values }, remote)
-assert.equal(detached.differences.length, 2)
-assert.deepEqual({ ...detached.differences[1] }, { key: 'title', local: '', saved: '原题' })
-console.log('阶段草稿通过，涵盖独立字段、同字段冲突、清空字段、相同修改及跨学年隔离')
+const validateReport = loadHook('reportFile', 'validateReport')
+const policy = { stage_report: ['.pdf', '.docx'], max_upload_size_mb: 2 }
+const report = { name: '开题报告.DOCX', size: 2097152 }
+assert.equal(validateReport(report, policy), '')
+assert.match(validateReport(report, null), /规则/)
+assert.match(validateReport({ ...report, size: 0 }, policy), /为空/)
+assert.match(validateReport({ ...report, size: 2097153 }, policy), /超过/)
+assert.match(validateReport({ ...report, name: '开题报告.pdf.exe' }, policy), /不支持/)
+assert.match(validateReport(report, { ...policy, stage_report: ['.pdf'] }), /不支持/)
+const { materialWriteScope } = loadHook('materialWrites', '({ materialWriteScope })', { currentSessionGeneration: () => owner })
+let resolveUpload
+const write = materialWriteScope('opening').runWrite(() => new Promise(resolve => { resolveUpload = resolve }))
+const same = materialWriteScope('opening')
+assert.equal(same.previousWrite, write)
+assert.equal(same.runWrite(() => assert.fail('不能重复上传')), write)
+assert.equal(materialWriteScope('midterm').previousWrite, undefined)
+owner++
+assert.equal(materialWriteScope('opening').previousWrite, undefined)
+owner--
+resolveUpload()
+await write
+assert.equal(materialWriteScope('opening').previousWrite, undefined)
+console.log('报告文件通过，覆盖策略变化、大小、类型、重复上传、页面切换和账号隔离')
 
 // 后台更新失败时保留上一份，迟到响应和页面卸载都不能改写新数据。
 const lifecycle = effectScope()

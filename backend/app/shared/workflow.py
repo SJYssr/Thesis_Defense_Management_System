@@ -178,7 +178,7 @@ class GraduationWorkflowService:
             if tb is None or tb.status != "ACKNOWLEDGED":
                 issued = tb is not None and tb.status == "ISSUED"
                 raise StagePrerequisite(
-                    "导师已下发任务书，签收后即可填写开题报告。" if issued
+                    "导师已下发任务书，签收后即可上传开题报告。" if issued
                     else "教务已开启任务书签收门槛，请等待导师下发任务书并完成签收。",
                     "/student/task-book", "签收任务书" if issued else "查看任务书状态")
         return sel

@@ -609,6 +609,10 @@ class WorkflowAssistService:
         revision = revision_for(self.db, cfg, rep)
         field_map = {key: value.strip()[:1200] for key in cfg.fields
                      if isinstance(value := getattr(rep, key, None), str) and value.strip()}
+        if rep.file_id:
+            if not rep.file_text:
+                raise BusinessException("原件没有可提取的文字，请直接预览并人工审核")
+            field_map = {"file_text": rep.file_text[:12000]}
         lint = lint_terminology(field_map)
 
         system = (
@@ -721,7 +725,11 @@ class WorkflowAssistService:
             report = self.db.scalar(select(model).where(
                 model.cycle_id == cycle.id, model.status.in_(("SUBMITTED", "APPROVED"))
             ))
-            if report:
+            if report and report.file_id:
+                # 盲审原件可能内嵌身份信息，仅使用已脱敏的课题信息。
+                if not blind and report.file_text:
+                    mat_ctx[stage.lower()] = {"file_text": mask(report.file_text)[:2000]}
+            elif report:
                 mat_ctx[stage.lower()] = {
                     field: mask(getattr(report, field))[:500] for field in fields if getattr(report, field)
                 }
@@ -825,6 +833,7 @@ class WorkflowAssistService:
             "previous_reason": row.nomination_reason if reuse else "",
             "review_comment": row.review_comment if reuse else "",
             "summary": (fin.summary or "")[:600] if fin else "",
+            "终期原件摘录": fin.file_text[:1200] if fin and fin.status == "APPROVED" and fin.file_text else "",
             "innovation": (fin.innovation or "")[:400] if fin else "",
         }, ensure_ascii=False)
         mock = {

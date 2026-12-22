@@ -10,7 +10,10 @@ import time
 from io import BytesIO
 from zipfile import ZipFile
 
+import fitz
 import httpx
+from docx import Document
+from pptx import Presentation
 
 BASE = os.getenv("SMOKE_BASE_URL", "http://127.0.0.1:8000/api/v1").rstrip("/")
 client = httpx.Client(timeout=120, trust_env=False)
@@ -81,7 +84,8 @@ check("未选题学生查询开题(空)", r.json()["code"] == 0 and r.json()["da
 r = client.post(f"{BASE}/student/opening-report/submit", headers=auth(s6))
 check("未选题提交开题被拒(场景1)", r.json()["code"] == 40001, r.text)
 
-r = client.post(f"{BASE}/student/midterm", headers=auth(s6), json={"content": {}})
+r = client.post(f"{BASE}/student/midterm", headers=auth(s6), data={"expected_draft": "0" * 64},
+                files={"file": ("中期报告.txt", b"midterm", "text/plain")})
 check("未开题提交中期被拒(场景4)", r.json()["code"] == 40001, r.text)
 
 print("== 4. 对象级数据权限(场景5) ==")
@@ -814,7 +818,7 @@ def wait_for_index(token, field: str, target: int, label: str) -> dict:
             check(f"{label}完成索引且可用于本人练习", True)
             return doc
         if (doc and doc.get("practice_state") == "FAILED") or time.monotonic() >= deadline:
-            raise AssertionError(f"{label}未就绪，索引状态 {state}，练习状态 {doc.get('practice_state') if doc else None}")
+            raise AssertionError(f"{label}未就绪，索引状态 {state}，练习状态 {doc.get('practice_state') if doc else None}，原因 {doc.get('error_message') if doc else None}")
         time.sleep(0.5)
 
 
@@ -938,17 +942,51 @@ check("两份周报均可从本人已完成审核回看且没有重复", all(
 # 种子数据的终期任务已经截止。先验证真实拦截, 再由管理员明确延期后继续。
 final_tasks = workflow_call("GET", "/stage-tasks", admin, params={
     "academic_year": year, "stage": "FINAL", "status": "PUBLISHED", "page_size": 100})["items"]
-for student_path, teacher_path, fields in [
-    ("opening-report", "opening-reports", ["title", "research_background", "research_content", "research_method", "schedule_plan"]),
-    ("midterm", "midterms", ["progress_description", "completed_content", "next_plan"]),
-    ("final-defense", "final-defenses", ["summary", "technical_solution", "test_result"]),
+
+
+def report_docx(route: str) -> bytes:
+    document = Document()
+    document.add_heading("毕业设计开题报告", 1)
+    document.add_paragraph("毕业设计全流程验收内容，验证业务状态、版本与持久化。"
+                           "由学生上传报告原件，再由导师审阅，核对退回修改后的历史版本、学年归属和学生文件访问权限。")
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text, table.cell(0, 1).text = "技术路线", route
+    stream = BytesIO()
+    document.save(stream)
+    return stream.getvalue()
+
+
+with fitz.open() as midterm_pdf:
+    midterm_pdf.new_page().insert_text((72, 80), "Midterm report: progress and next steps for the review workflow.")
+    midterm_bytes = midterm_pdf.tobytes()
+deck = Presentation()
+slide = deck.slides.add_slide(deck.slide_layouts[1])
+slide.shapes.title.text = "终期答辩材料"
+slide.placeholders[1].text = ("对毕业设计全流程、审核权限和资料版本进行了自动化测试与复核。"
+                              "通过真实数据库核对阶段审核的权限、材料原件保真和历史版本独立性。")
+slides = BytesIO()
+deck.save(slides)
+report_files = {}
+for student_path, teacher_path, filename, raw in [
+    ("opening-report", "opening-reports", "开题报告.docx", report_docx("先梳理审批流程")),
+    ("midterm", "midterms", "中期报告.pdf", midterm_bytes),
+    ("final-defense", "final-defenses", "终期答辩材料.pptx", slides.getvalue()),
 ]:
-    content = {field: "毕业设计全流程验收内容，验证业务状态、版本与持久化。" for field in fields}
     empty_form = workflow_call("GET", f"/student/{student_path}", s7)
-    saved = workflow_call("POST", f"/student/{student_path}", s7,
-                          json={"content": content, "expected_draft": empty_form["draft_key"]})
-    outdated = client.post(f"{BASE}/student/{student_path}", headers=auth(s7),
-                           json={"expected_draft": empty_form["draft_key"], "content": {fields[0]: "陈旧内容"}})
+    form = {"expected_draft": empty_form["draft_key"]}
+    files = {"file": (filename, raw)}
+    saved = workflow_call("POST", f"/student/{student_path}", s7, data=form, files=files)
+    attachment_id = saved["file"]["file_id"]
+    preview_path = f"/files/{attachment_id}/preview"
+    preview = workflow_call("GET", preview_path, s7)
+    check(f"{student_path} 上传即草稿，可直接预览原件", saved["status"] == "DRAFT"
+          and preview["previewable"] and preview["mode"] == filename.rsplit(".", 1)[1])
+    check(f"{student_path} 导师无法访问未提交的草稿原件",
+          client.get(BASE + preview_path, headers=auth(t1)).status_code == 403)
+    if preview["mode"] == "pdf":
+        inline = client.get(BASE + preview["inline_url"], headers=auth(s7))
+        check("PDF 在线预览保留原文件", inline.content == raw and inline.headers["content-type"] == "application/pdf")
+    outdated = client.post(f"{BASE}/student/{student_path}", headers=auth(s7), data=form, files=files)
     check(f"{student_path} 旧标签页不能覆盖首份草稿", outdated.status_code == 409 and outdated.json()["code"] == 40900)
     outdated = client.post(f"{BASE}/student/{student_path}/submit", headers=auth(s7),
                            params={"expected_draft": empty_form["draft_key"]})
@@ -956,7 +994,7 @@ for student_path, teacher_path, fields in [
     if student_path == "final-defense":
         check("终期任务截止时草稿可保存且提前告知不能提交", saved["can_edit"] and not saved["can_submit"]
               and saved["submission_block"]["kind"] == "LATE_DENIED")
-        denied = client.post(f"{BASE}/student/{student_path}/submit", headers=auth(s7))
+        denied = client.post(f"{BASE}/student/{student_path}/submit", headers=auth(s7), params={"expected_draft": saved["draft_key"]})
         check("已截止且禁止补交的终期任务拒绝真实提交", denied.json()["code"] == 40003, denied.text[:200])
         for task in final_tasks:
             changed = {**task, "due_at": (datetime.now() + timedelta(days=7)).isoformat(timespec="seconds")}
@@ -969,6 +1007,11 @@ for student_path, teacher_path, fields in [
         pending_tasks = workflow_call("GET", "/stage-tasks/mine", s7)["tasks"]
         check("已交终期任务只归入等待审核", any(row["stage"] == "FINAL" and row["work_state"] == "IN_REVIEW"
               and not row["overdue"] and not row["done"] for row in pending_tasks))
+    for reader in (t1, admin):
+        check(f"{student_path} 教师及教务预览内容与学生一致", workflow_call("GET", preview_path, reader) == preview)
+    check(f"{student_path} 其他学生不能预览或下载",
+          all(client.get(f"{BASE}/files/{attachment_id}/{action}", headers=auth(s6)).status_code == 403
+              for action in ("preview", "download", "inline")))
     pending_home = workflow_call("GET", "/dashboard/home", s7)
     pending_progress = workflow_call("GET", "/student/progress", s7)
     check(f"{student_path} 提交后首页与进度同步等待审核",
@@ -1010,22 +1053,31 @@ for student_path, teacher_path, fields in [
               and "补充技术路线" in revision["description"])
         returned = workflow_call("GET", f"/student/{student_path}", s7)
         check("退回后自动关联被审版本", returned["revision"]["version"] == 1 and returned["revision"]["has_snapshot"])
-        content["technical_route"] = "先梳理选题和开题审核流程，再设计状态机并验证返回值。"
-        workflow_call("POST", f"/student/{student_path}", s7, json={"content": content})
+        raw = report_docx("先梳理选题和开题审核流程，再设计状态机并验证返回值。")
+        changed = workflow_call("POST", f"/student/{student_path}", s7, data={"expected_draft": returned["draft_key"]},
+                                files={"file": (filename, raw)})
+        check("同名替换生成独立原件并保留上次意见", changed["file"]["file_id"] != attachment_id
+              and changed["revision"]["version"] == 1 and "补充技术路线" in changed["revision"]["comment"])
+        check("新草稿不覆盖原来送审的 Word 表格", "先梳理审批流程" in workflow_call("GET", preview_path, t1)["content"])
+        attachment_id = changed["file"]["file_id"]
         check("暂存修改后首页仍保留导师要求", "补充技术路线" in
               workflow_call("GET", "/dashboard/home", s7)["next_action"]["description"])
-        workflow_call("POST", f"/student/{student_path}/submit", s7)
+        workflow_call("POST", f"/student/{student_path}/submit", s7, params={"expected_draft": changed["draft_key"]})
         versions = workflow_call("GET", f"/student/{student_path}/versions", s7)
-        check("退回修改后保留两份提交版本", len(versions) == 2, str(versions)[:100])
+        check("退回修改后保留两份提交版本", len(versions) == 2 and versions[0]["file"] != versions[1]["file"], str(versions)[:100])
         reviewed = workflow_call("GET", f"/teacher/{teacher_path}/{saved['id']}", t1)
         check("教师打开重交记录可见退回意见和真实改动", reviewed["revision"]["comment"] == "补充技术路线后重新提交"
-              and [f["field"] for f in reviewed["revision"]["fields"] if f["state"] == "changed"] == ["technical_route"])
+              and [f["field"] for f in reviewed["revision"]["fields"] if f["state"] == "changed"] == ["file_text"])
         stale = client.post(f"{BASE}/teacher/{teacher_path}/{saved['id']}/approve", headers=auth(t1),
                             json={"expected_version": 1, "comment": "旧版本不应生效"})
         check("旧窗口不能审批新提交的第二版", stale.status_code == 409 and stale.json()["code"] == 40900)
+    report_files[attachment_id] = raw
     workflow_call("POST", f"/teacher/{teacher_path}/{saved['id']}/approve", t1,
                   json={"comment": "审核通过", "expected_version": 2 if student_path == "opening-report" else 1})
 
+workflow_call("POST", "/ai/documents/index-reports", s7)
+for report_file_id in report_files:
+    wait_for_index(s7, "file_id", report_file_id, "已通过的阶段原件")
 thesis_bytes = ("全流程论文检索标识星海。系统使用FastAPI实现业务接口，Redis完成向量检索，"
                 "采用学生标识隔离论文数据，并以状态机处理正式评分和归档。" * 20).encode("utf-8")
 material = workflow_call("POST", "/student/material/files", s7, params={"material_type": "THESIS"},
@@ -1205,6 +1257,9 @@ check("重交后旧版确认不会误批", stale.status_code == 409)
 updated = workflow_call("GET", archive_path, admin)
 check("学院重新看到两份待确认的文件", updated["status"] == "PENDING" and len(updated["files"]) == 2)
 workflow_call("POST", archive_path + "/approve", admin, json={"comment": "确认归档", "expected_review": updated["review_version"]})
+with ZipFile(BytesIO(client.get(BASE + archive_path + "/export-zip", headers=auth(s7)).content)) as bundle:
+    packed = [bundle.read(name) for name in bundle.namelist() if name.startswith("02_过程材料/")]
+    check("个人归档包保留三个阶段最后通过的原件", all(data in packed for data in report_files.values()))
 student_archive_notes = workflow_call("GET", "/notifications", s7)["items"]
 check("退回和确认均通知学生", {"归档申请已退回", "毕业成果已归档"}.issubset(
     {n["title"] for n in student_archive_notes if n["path"] == "/student/my-archive"}))
@@ -1313,6 +1368,8 @@ workflow_call("POST", consent_path, s7, json={"visibility": "FULL_TEXT"})
 visible = showcase_page("三端私有测试关键词")["items"][0]
 check("显式授权后可读作者姓名和论文原件", visible["full_text_allowed"] and bool(visible["student_name"])
       and client.get(showcase_file, headers=auth(s6)).content == thesis_bytes)
+with ZipFile(BytesIO(client.get(BASE + archive_path + "/export-zip", headers=auth(s6)).content)) as bundle:
+    check("公开全文不向其他学生提供阶段原件", not any(n.startswith("02_过程材料/") for n in bundle.namelist()))
 author_name = visible["student_name"]
 check("按已授权姓名检索", showcase_page(author_name)["total"] >= 1)
 workflow_call("DELETE", consent_path, s7)

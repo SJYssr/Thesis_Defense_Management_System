@@ -1,0 +1,207 @@
+"""阶段原件的草稿、送审、换件、历史回看、访问权限及失败保护。"""
+import io
+import json
+import unittest
+from datetime import datetime, timedelta
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import fitz
+from docx import Document
+from fastapi import UploadFile
+from openpyxl import Workbook
+from sqlalchemy import func, select
+
+from app.ai.rag.practice_sources import approved_report_files
+from app.core.exceptions import (
+    BusinessException,
+    ConflictException,
+    FileException,
+    PermissionDeniedException,
+    ResourceNotFoundException,
+)
+from app.core.permissions import CurrentUser
+from app.models.business import GraduationCycle, OpeningReport, OpeningReportVersion
+from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSession
+from app.models.system import SysFile
+from app.modules.ai.router import StagePrecheckRequest, precheck_stage_report
+from app.modules.archive.router import _unreferenced_condition
+from app.modules.file.router import build_file_preview
+from app.modules.opening.router import OPENING_CONFIG
+from app.modules.stages.engine import StageEngine
+from app.modules.stages.files import upload_report
+from app.shared.fileperm import ensure_file_access
+from app.shared.storage import LocalStorage
+from app.shared.upload_policy import normalize_business
+from app.tasks.file_gc import referenced_exists
+from tests.test_stages_review import DRAFT_PAYLOAD, new_session, seed
+
+STUDENT = CurrentUser(11, "s1", "学生甲", "STUDENT", 1)
+OTHER = CurrentUser(12, "s2", "学生乙", "STUDENT", 2)
+TEACHER = CurrentUser(21, "t1", "导师", "TEACHER", 1)
+MEMBER = CurrentUser(22, "t2", "教师", "TEACHER", 2)
+
+
+class StageFilesTest(unittest.TestCase):
+    def setUp(self):
+        self.db = new_session()
+        self.addCleanup(self.db.close)
+        seed(self.db)
+        self.db.commit()
+        self.stage = StageEngine(OPENING_CONFIG)
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.storage = LocalStorage(tmp.name)
+        for module in ("app.shared.report_files", "app.modules.file.router"):
+            self.enterContext(patch(f"{module}.storage", self.storage))
+
+    def upload(self, data=b"first draft", name="开题报告.txt", key=None):
+        key = key or self.stage.student_view(self.db, 1)["draft_key"]
+        return upload_report(self.db, self.stage, STUDENT,
+                             UploadFile(filename=name, file=io.BytesIO(data)), key)
+
+    def submit(self, draft):
+        return self.stage.student_submit(self.db, 1, STUDENT.id, expected_draft=draft["draft_key"], require_file=True)
+
+    def test_invalid_files_and_quota_do_not_create_rows(self):
+        for data, name in ((b"", "empty.txt"), (b"wrong", "bad.docx"), (b"not pdf", "a.pdf"),
+                           (b"abc", "a.exe"), (b"\x00", "a.txt"), (b"zip", "a.zip"), (b"abc", "../a.md")):
+            with self.subTest(name=name), self.assertRaises(FileException):
+                self.upload(data, name)
+        with patch("app.shared.report_files.ensure_daily_quota", side_effect=FileException("超限")):
+            with self.assertRaises(FileException):
+                self.upload()
+        with patch("app.shared.report_files.max_upload_size_mb", return_value=1):
+            with self.assertRaises(FileException):
+                self.upload(b"x" * (1024 * 1024 + 1))
+        self.assertIsNone(self.stage.get_report(self.db, 1))
+        self.assertEqual(list(self.storage.base_dir.rglob("*")), [])
+        with self.assertRaises(FileException):
+            normalize_business("STAGE_OPENING", 1)
+
+    def test_same_name_stale_writes_rejected_and_old_unsubmitted_file_released(self):
+        key = self.stage.student_view(self.db, 1)["draft_key"]
+        first = self.upload()
+        with self.assertRaises(ConflictException):
+            self.upload(key=key)
+        self.db.rollback()
+        second = self.upload(b"changed")
+        self.assertNotEqual(first["draft_key"], second["draft_key"])
+        with self.assertRaises(ConflictException):
+            self.submit(first)
+        self.db.rollback()
+        self.assertIsNone(self.db.get(SysFile, first["file"]["file_id"]).business_type)
+        self.assertEqual(list(self.db.scalars(select(SysFile.id).where(referenced_exists()))),
+                         [second["file"]["file_id"]])
+        with self.assertRaises(ConflictException):
+            self.stage.student_submit(self.db, 1, STUDENT.id)
+        self.db.rollback()
+        with self.assertRaises(ConflictException):
+            self.stage.student_save(self.db, 1, DRAFT_PAYLOAD)
+        self.assertEqual(self.stage.student_view(self.db, 1)["file"], second["file"])
+
+    def test_commit_failure_removes_new_bytes_and_keeps_last_draft(self):
+        original = self.upload()
+        with patch.object(self.db, "commit", side_effect=RuntimeError("commit")):
+            with self.assertRaises(RuntimeError):
+                self.upload(b"second")
+        self.assertEqual(self.db.scalar(select(func.count(SysFile.id))), 1)
+        self.assertEqual([f.read_bytes() for f in self.storage.base_dir.rglob("*") if f.is_file()], [b"first draft"])
+        self.assertEqual(self.stage.student_view(self.db, 1)["draft_key"], original["draft_key"])
+
+    def test_withdraw_replace_and_resubmit_keeps_both_originals(self):
+        v1 = self.submit(self.upload())
+        with self.assertRaises(BusinessException):
+            self.upload(b"locked")
+        self.db.rollback()
+        self.stage.student_withdraw(self.db, 1, STUDENT.id, expected_draft=v1["draft_key"])
+        draft = self.upload(b"second draft")
+        old_file = self.db.get(SysFile, v1["file"]["file_id"])
+        new_file = self.db.get(SysFile, draft["file"]["file_id"])
+        ensure_file_access(self.db, TEACHER, old_file)
+        with self.assertRaises(PermissionDeniedException):
+            ensure_file_access(self.db, TEACHER, new_file)
+        self.assertIsNone(self.stage.review_detail(self.db, self.stage.get_for_review(self.db, v1["id"], 1))["file"])
+        v2 = self.submit(draft)
+        self.assertEqual([v["file"] for v in self.stage.student_versions(self.db, 1)], [v2["file"], v1["file"]])
+        self.assertEqual(self.db.scalar(select(func.count(OpeningReportVersion.id))), 2)
+        self.assertEqual(self.stage.diff_versions(self.db, v2["id"], 1, 2)["changed_fields_count"], 1)
+        self.assertFalse(self.db.scalar(select(SysFile.id).where(_unreferenced_condition())))
+        self.assertEqual(build_file_preview(old_file)["content"], "first draft")
+        self.assertEqual(build_file_preview(new_file)["content"], "second draft")
+        cycle = self.db.get(GraduationCycle, 1)
+        self.assertEqual(approved_report_files(self.db, cycle), [])
+        self.stage.review(self.db, v2["id"], 21, "TEACHER", teacher_profile_id=1, decision="approve", expected_version=2)
+        self.assertEqual([row.id for row in approved_report_files(self.db, cycle)], [new_file.id])
+
+    def test_examiner_needs_assignment_and_cannot_read_blind_original(self):
+        pending = self.submit(self.upload())
+        file = self.db.get(SysFile, pending["file"]["file_id"])
+        for user in (OTHER, MEMBER):
+            with self.assertRaises(PermissionDeniedException):
+                ensure_file_access(self.db, user, file)
+        start = datetime(2026, 5, 1, 8)
+        session = DefenseSession(id=10, academic_year="2026-2027", stage="FINAL", title="答辩", is_blind=True,
+                                 starts_at=start, ends_at=start + timedelta(hours=2), status="PUBLISHED")
+        self.db.add_all([session, DefenseAssignment(session_id=10, cycle_id=1, seat_status="SCHEDULED"),
+                         DefenseExaminer(session_id=10, teacher_id=2)])
+        self.db.flush()
+        with self.assertRaises(PermissionDeniedException):
+            ensure_file_access(self.db, MEMBER, file)
+        with self.assertRaises(ResourceNotFoundException):
+            self.stage.get_for_review(self.db, pending["id"], 2)
+        session.is_blind = False
+        self.db.flush()
+        ensure_file_access(self.db, MEMBER, file)
+        self.assertFalse(self.stage.get_for_review(self.db, pending["id"], 2).can_edit)
+
+    def test_tampered_file_cannot_submit_or_pass_and_can_be_returned(self):
+        draft = self.upload()
+        file = self.db.get(SysFile, draft["file"]["file_id"])
+        path = self.storage.abs_path(file.storage_path)
+        path.write_bytes(b"changed on disk")
+        with self.assertRaises(FileException):
+            self.submit(draft)
+        self.assertEqual(self.db.get(OpeningReport, draft["id"]).status, "DRAFT")
+        pending = self.submit(self.upload(b"recovered"))
+        self.storage.abs_path(self.db.get(SysFile, pending["file"]["file_id"]).storage_path).unlink()
+        with self.assertRaises(FileException):
+            self.stage.review(self.db, pending["id"], 21, "TEACHER", teacher_profile_id=1, decision="approve")
+        self.stage.review(self.db, pending["id"], 21, "TEACHER", teacher_profile_id=1,
+                          decision="request_revision", comment="请核对原件")
+        self.assertEqual(self.stage.student_view(self.db, 1)["status"], "RESUBMIT_REQUIRED")
+
+    def test_image_pdf_and_legacy_view_do_not_need_text_fields(self):
+        self.stage.student_save(self.db, 1, DRAFT_PAYLOAD)
+        with self.assertRaises(BusinessException):
+            self.submit(self.stage.student_view(self.db, 1))
+        with fitz.open() as pdf:
+            page = pdf.new_page()
+            page.draw_rect((20, 20, 200, 220))
+            draft = self.upload(pdf.tobytes(), "开题报告.PDF")
+        self.assertFalse(draft["has_file_text"])
+        check = StagePrecheckRequest(stage="opening", file_id=draft["file"]["file_id"], content=DRAFT_PAYLOAD)
+        result = json.loads(precheck_stage_report(check, STUDENT, self.db).body)["data"]
+        self.assertIn("未提取到正文", result["summary"])
+        self.assertEqual(self.submit(draft)["status"], "SUBMITTED")
+
+    def test_office_preview_preserves_paragraph_and_table_order(self):
+        buffer = io.BytesIO()
+        doc = Document()
+        doc.add_heading("开题报告", level=1)
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = "研究计划"
+        doc.add_paragraph("导师签字")
+        doc.save(buffer)
+        draft = self.upload(buffer.getvalue(), "报告.docx")
+        file = self.db.get(SysFile, draft["file"]["file_id"])
+        blocks = build_file_preview(file)["blocks"]
+        self.assertEqual((blocks[0]["text"], blocks[1]["cells"], blocks[2]["text"]),
+                         ("开题报告", ["研究计划"], "导师签字"))
+        buf = io.BytesIO()
+        book = Workbook()
+        book.active.append(["内容", "进度"])
+        book.active.append(["开题", 0])
+        book.save(buf)
+        draft = self.upload(buf.getvalue(), "工作表.xlsx")
+        self.assertEqual(build_file_preview(self.db.get(SysFile, draft["file"]["file_id"]))["blocks"][-1]["cells"],
+                         ["开题", "0"])

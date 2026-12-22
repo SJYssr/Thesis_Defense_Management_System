@@ -19,12 +19,37 @@ def _student_profile_id(db: Session, user) -> int | None:
     return user.profile_id
 
 
+def _can_read_stage_as_examiner(db: Session, cycle_id: int | None, teacher_id: int) -> bool:
+    """原件可能带有姓名和学号，不向仅有盲审席位的评委开放。"""
+    from app.models.defense import DefenseSession
+
+    return bool(cycle_id and db.scalar(select(DefenseExaminer.id)
+        .join(DefenseAssignment, DefenseAssignment.session_id == DefenseExaminer.session_id)
+        .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
+        .where(DefenseAssignment.cycle_id == cycle_id, DefenseExaminer.teacher_id == teacher_id,
+               DefenseSession.is_blind.is_(False)).limit(1)))
+
+
 def ensure_file_access(db: Session, user, file: SysFile) -> None:
     """对象级文件权限: 上传人/管理员/文件属主学生/指导教师/被指派评委/全文明授权."""
     if user.role == "ADMIN":
         return
     if file.uploader_id == user.id:
         return
+
+    if (file.business_type or "").startswith("STAGE_"):
+        # 只有实际送审过的版本才可通过审核入口读取。业务标签本身不能授予访问权。
+        from app.modules.stages.catalog import REPORT_STAGES
+
+        cfg = REPORT_STAGES.get(file.business_type.removeprefix("STAGE_").lower())
+        if cfg and user.role == "TEACHER" and user.profile_id is not None:
+            version = cfg.version_model
+            report = db.scalar(select(cfg.model).join(version, getattr(version, cfg.version_fk) == cfg.model.id)
+                               .where(cfg.model.id == file.business_id, version.file_id == file.id))
+            if report and (report.teacher_id == user.profile_id or
+                           _can_read_stage_as_examiner(db, report.cycle_id, user.profile_id)):
+                return
+        raise PermissionDeniedException("无权读取该阶段报告原件")
 
     if file.business_type == "AI_PRACTICE":
         raise PermissionDeniedException("练习材料只对上传学生开放")

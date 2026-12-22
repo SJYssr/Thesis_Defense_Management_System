@@ -16,7 +16,15 @@ from app.ai.document.splitter import split_sections
 from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import AIServiceUnavailable, LLMFactory
 from app.ai.rag.index_diagnostics import IndexIssue, public_index_error
-from app.ai.rag.practice_sources import REPORTS, cycle_documents, indexable_file, material_files, practice_documents, report_text
+from app.ai.rag.practice_sources import (
+    REPORTS,
+    approved_report_files,
+    cycle_documents,
+    indexable_file,
+    material_files,
+    practice_documents,
+    report_text,
+)
 from app.ai.rag.retriever import HybridRetriever, RetrievedChunk
 from app.ai.rag.vector_projection import apply_projection, record_projection
 from app.ai.vector.store import student_scope_filter, vec_to_b64, vector_store
@@ -158,7 +166,7 @@ class RAGService:
         pending = []
         if cycle:
             self.db.get(GraduationCycle, cycle.id, with_for_update=True)
-            for row in material_files(self.db, cycle):
+            for row in material_files(self.db, cycle) + approved_report_files(self.db, cycle):
                 doc = self.db.scalar(select(AIDocument).where(
                     AIDocument.student_id == student_id, AIDocument.cycle_id == cycle_id,
                     AIDocument.file_id == row.id, AIDocument.document_type == row.material_type,
@@ -175,7 +183,7 @@ class RAGService:
             stmt = select(model).where(model.student_id == student_id, model.status == "APPROVED",
                                         model.cycle_id == cycle_id)
             report = self.db.scalar(stmt.order_by(model.id.desc()).limit(1))
-            if report is None:
+            if report is None or report.file_id:
                 continue
             content = report_text(report, fields)
             if not content:

@@ -136,11 +136,12 @@ class PolicyEndpointTest(unittest.TestCase):
 
         body = json.loads(get_upload_policy(user=STUDENT, db=self.db).body)
         data = body["data"]
-        self.assertEqual(set(data), {"allowed_extensions", "by_kind", "practice", "practice_max_upload_size_mb",
+        self.assertEqual(set(data), {"allowed_extensions", "by_kind", "practice", "stage_report", "practice_max_upload_size_mb",
                                      "max_upload_size_mb", "max_upload_daily_mb"})
         self.assertEqual(set(data["by_kind"]), {"DOCUMENT", "ARCHIVE", "IMAGE", "MEDIA"})
         self.assertEqual(data["practice_max_upload_size_mb"], {"REPORT": 7, "SOURCE_CODE": 7})
         self.assertEqual(data["practice"]["SOURCE_CODE"], [".zip"])
+        self.assertEqual(data["stage_report"], data["practice"]["REPORT"])
         self.assertIn(".pdf", data["practice"]["REPORT"])
         self.assertNotIn(".doc", data["practice"]["REPORT"])
         self.assertIn(".mp4", data["allowed_extensions"])

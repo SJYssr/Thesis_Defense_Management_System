@@ -32,8 +32,9 @@ MAX_SOURCE_ARCHIVE_MB = 32
 MAX_RECORDING_MB = 3
 RECORDING_SAMPLE_RATE = 16000
 MAX_RECORDING_SECONDS = 90
+REPORT_EXTENSIONS = DOCUMENT_EXTENSIONS.intersection(PARSERS)
 PRACTICE_EXTENSIONS = {
-    "REPORT": DOCUMENT_EXTENSIONS.intersection(PARSERS),
+    "REPORT": REPORT_EXTENSIONS,
     "SOURCE_CODE": ARCHIVE_EXTENSIONS.intersection({".zip"}),
 }
 
@@ -89,6 +90,8 @@ def ensure_daily_quota(db: Session, user_id: int, incoming: int) -> int:
 def normalize_business(business_type: str | None, business_id: int | None) -> tuple[str | None, int | None]:
     """规整业务归属: 类型去空格并限长, 空串视为未提供."""
     cleaned = (business_type or "").strip()[:32] or None
+    if cleaned and cleaned.upper().startswith("STAGE_"):
+        raise FileException("阶段报告请从对应阶段页面上传")
     if cleaned and cleaned.upper() == "AI_PRACTICE":
         raise FileException("练习材料请从模拟答辩页面上传")
     return cleaned, business_id
@@ -100,6 +103,7 @@ def upload_policy(db: Session) -> dict:
     return {
         "practice_max_upload_size_mb": practice_upload_limits(configured_mb),
         "practice": {kind: sorted(extensions) for kind, extensions in PRACTICE_EXTENSIONS.items()},
+        "stage_report": sorted(REPORT_EXTENSIONS),
         "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
         "by_kind": {
             "DOCUMENT": sorted(DOCUMENT_EXTENSIONS),
