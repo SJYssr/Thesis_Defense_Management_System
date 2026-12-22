@@ -96,7 +96,7 @@ Beat 按上海时区调度，每 5 秒检查待处理报告，每 15 秒检查�
 CHROMIUM_BINARY=/path/to/chromium npm run verify:office
 ```
 
-GitHub CI 在前端作业中使用 Chrome 执行同一套[浏览器脚本](../frontend/scripts/verify-office-browser.mjs)。脚本在内存生成 Word 和演示文稿，通过本地 Vite 验证分页、日期栏、表格、图片、外链隔离、缩放、窄屏、翻页和损坏文件后的恢复。macOS 若有 `textutil`，还会生成旧版 DOC 检查连续阅读。此脚本无需业务账号，文件归属、提交和退回另用真实 API 核对。
+GitHub CI 在前端作业中使用 Chrome 执行同一套[浏览器脚本](../frontend/scripts/verify-office-browser.mjs)。脚本在内存生成 Word 和演示文稿，通过本地 Vite 验证分页、日期栏、跨页合并表头、空白签字格、末页空段、图片、外链隔离、缩放、窄屏、翻页和损坏文件后的恢复。macOS 若有 `textutil`，还会生成旧版 DOC 检查连续阅读。此脚本无需业务账号，文件归属、提交和退回另用真实 API 核对。
 
 1. 导师上传任务书。签收前撤回换件，核实学生在未下发时无法打开，重新下发后可以预览和签收。
 2. 学生上传周报，刷新后继续提交。检查导师批阅前后指导次数，批阅前不得计次。
@@ -109,12 +109,14 @@ GitHub CI 在前端作业中使用 Chrome 执行同一套[浏览器脚本](../fr
 
 在两个终端的 `backend/` 目录设置相同的 `POSTGRES_*`、`REDIS_*`、`UPLOAD_DIR` 和测试密钥。下面使用本机端口 18080。显式将 `APP_ENV` 设为 `test`，清除遗留的迁移地址。`AI_TEST_MODE=mock` 只验证业务流程与接口，不能据此评判模型质量。
 
+冒烟会连续模拟多轮答辩。在一次性测试环境中沿用 [`.env.example`](../backend/.env.example) 的每分钟 30 次 AI 调用额度。未设置时的默认值 10 可能在第 4 轮返回 HTTP 429。已有站点保留自身限流设置。
+
 **终端一**在新建的空环境执行迁移，确认目标库中没有用户和 Redis 键后装入种子，再启动 API。
 
 ```bash
 set -e
 unset ALEMBIC_DATABASE_URL
-export APP_ENV=test AI_TEST_MODE=mock CELERY_ENABLED=false
+export APP_ENV=test AI_TEST_MODE=mock CELERY_ENABLED=false AI_RATE_LIMIT_PER_MINUTE=30
 .venv/bin/python -m alembic upgrade head
 .venv/bin/python - <<'PY'
 from sqlalchemy import text
@@ -185,7 +187,7 @@ AI_TEST_MODE=mock .venv/bin/python rag_experiment.py --save "$report_dir/report.
 使用独立 PostgreSQL、Redis Search、上传目录和真实 HTTP 接口，AI 使用 `AI_TEST_MODE=mock`。后端 Ruff、840 项单测、4 项离线语音测试和 591 项冒烟检查通过。前端构建、298 处静态路由调用、33 条响应断言和 62 条会话断言通过。6 处动态调用另行核对文件下载、预览、原件流、朗读和转写。空库升级至 `0027_task_and_weekly`，并核对新增迁移的降级和重升。
 
 - 浏览器核对了导师下发、学生签收、周报草稿恢复与批阅计次、开题退回同名换件、历史原件、管理端复核、中期提交和终期截止拦截。
-- 本地使用 6 份 DOCX、2 份 PPTX 和 3 份 PDF 核对原件。6 份 DOCX 的正文去除空白后与预览逐字一致。开题、任务书和长表格三个样本与本机 WPS 分别为 7、3、6 页。字形与部分换行仍有差异，页数一致不等于不同设备逐像素一致。两份 PPTX 共 53 页，另用合成 DOC 验证旧格式。真实样本未纳入仓库。
+- 本地使用 6 份 DOCX、2 份 PPTX 和 3 份 PDF 核对原件。6 份 DOCX 在本机 WPS 和浏览器的页数逐份相符，共 28 页。两份任务书分别为 4 页和 3 页，三份报告分别为 6 页、7 页和 7 页，指导记录为 1 页。按原单元格合并跨页标题、去掉排版空白后核对正文，未发现漏字。字形与部分换行仍有差异，页数一致不等于不同设备逐像素一致。两份 PPTX 共 53 页，另用合成 DOC 验证旧格式。真实样本未纳入仓库。
 
 ### 同日较早的综合验收
 

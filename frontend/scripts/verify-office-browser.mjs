@@ -23,6 +23,31 @@ def encode(doc):
     doc.save(stream)
     return base64.b64encode(stream.getvalue()).decode()
 
+# 空签字区和末段分别落在续页，检查两者都不会被当作空内容清除。
+def signature_table(remaining):
+    grid = Document()
+    section = grid.sections[0]
+    section.page_height = Pt(336)
+    section.top_margin = section.bottom_margin = Pt(36)
+    table = grid.add_table(rows=8, cols=2)
+    table.autofit = False
+    table.style = 'Table Grid'
+    for col, width in zip(table.columns, (13, 280)):
+        col.width = Pt(width)
+        for cell in col.cells:
+            cell.width = Pt(width)
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "指导记录"
+    caption = table.cell(1, 0).merge(table.cell(6, 0)).paragraphs[0]
+    caption.paragraph_format.space_after = Pt(0)
+    caption.paragraph_format.line_spacing = Pt(20)
+    caption.add_run("进度安排").font.size = Pt(12)
+    for i, height in enumerate([216, 26, *[remaining] * 5, 38]):
+        table.rows[i].height = Pt(height)
+        if 0 < i < 7:
+            table.cell(i, 1).text = "阶段 " + str(i)
+    grid.add_paragraph()
+    return grid
+
 doc = Document()
 doc.add_heading("开题报告", 1)
 row = doc.add_table(rows=1, cols=2).rows[0]
@@ -45,7 +70,8 @@ doc.add_paragraph("指导教师签字")
 slides = Presentation()
 for title in ["中期检查", "工作进度"]:
     slides.slides.add_slide(slides.slide_layouts[1]).shapes.title.text = title
-print(json.dumps(dict(docx=encode(doc), pptx=encode(slides))))
+print(json.dumps(dict(docx=encode(doc), pptx=encode(slides),
+                      blank_row=encode(signature_table(50)), blank_end=encode(signature_table(44)))))
 `], { encoding: 'utf8' }))
 
 const server = await createServer({
@@ -63,9 +89,10 @@ try {
       import Preview from '/src/components/OfficePreview.vue'
       const current = shallowRef()
       createApp({ render: () => current.value && h(Preview, current.value) }).mount('#app')
+      let revision = 0
       window.preview = ([data, format]) => {
         const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
-        current.value = { key: data.length, file: new Blob([bytes]), format, filename: 'test.' + format }
+        current.value = { key: ++revision, file: new Blob([bytes]), format, filename: 'test.' + format }
       }
     </script></body></html>`)
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BINARY })
@@ -111,6 +138,17 @@ try {
     return body && body.clientWidth > 0 && body.clientWidth <= 380 && body.scrollWidth <= body.clientWidth + 1
   })
   assert.ok(await frame.locator('body').evaluate(body => body.scrollWidth <= body.clientWidth + 1))
+  for (const [sample, rows] of [[samples.blank_row, 1], [samples.blank_end, 0]]) {
+    await show('docx', sample)
+    await frame.getByText('阶段 6', { exact: true }).waitFor()
+    await counter.waitFor()
+    const sections = frame.locator('section.docx')
+    assert.equal(await sections.count(), 3)
+    assert.equal(await sections.nth(2).locator('tr').count(), rows)
+    assert.equal(await sections.nth(2).locator('article').innerText().then(t => t.trim()), '')
+    assert.deepEqual(await frame.locator('td[rowspan]').allTextContents(), ['进', '度安排'])
+    assert.equal(await sections.locator('tr').count(), 8)
+  }
   await show('pptx')
   await frame.getByText('中期检查').waitFor()
   await button('下一页').click()
@@ -131,7 +169,7 @@ try {
   assert.ok([...workers].some(path => path.includes('docx-preview.worker')))
   assert.ok([...workers].some(path => path.includes('pptx.worker')))
   assert.deepEqual(errors, [])
-  console.log('原件预览通过：Word 分页、表格、插图、链接隔离、缩放、窄屏、PPTX 翻页和异常恢复')
+  console.log('原件预览通过：Word 分页、跨页表头、空白签字行、插图、链接隔离、缩放、窄屏、PPTX 翻页和异常恢复')
 } finally {
   await browser?.close()
   await server.close()
