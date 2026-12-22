@@ -1,3 +1,66 @@
+// WebKit 会在折叠表格边框时把不足一个 CSS 像素的细线舍去。保留原线型和颜色，
+// 用完整的边框声明写回（只写 width 会被排版器的 border 简写覆盖）。
+function preserveHairlines(root: HTMLElement) {
+  const ratio = root.ownerDocument.defaultView?.devicePixelRatio || 1
+  // 向上保留两位小数，避免 1⅓px 在 1.5 倍屏幕上被向下截断。
+  const width = Math.ceil(100 * Math.ceil(ratio) / ratio) / 100
+  const changes: [HTMLElement, string, string][] = []
+  for (const cell of root.querySelectorAll<HTMLElement>('article td, article table')) {
+    const style = getComputedStyle(cell)
+    for (const edge of ['top', 'bottom', 'left', 'right']) {
+      const prop = 'border-' + edge
+      const size = parseFloat(style.getPropertyValue(prop + '-width'))
+      if (size > 0 && size < 1) {
+        const line = style.getPropertyValue(prop + '-style')
+        const color = style.getPropertyValue(prop + '-color')
+        changes.push([cell, prop, width + 'px ' + line + ' ' + color])
+      }
+    }
+  }
+  for (const [cell, prop, value] of changes) cell.style.setProperty(prop, value)
+}
+
+// WPS 中勾选项末尾的全角空格不单独占行。只消除折行处的空白宽度，保留复制的原文。
+function trimWrappedSpace(p: HTMLParagraphElement) {
+  const walker = p.ownerDocument.createTreeWalker(p, NodeFilter.SHOW_TEXT)
+  let last: Text | undefined
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (node.length) last = node
+  }
+  if (!last?.data.endsWith('\u3000')) return
+  const tail = last.splitText(last.length - 1)
+  const span = p.ownerDocument.createElement('span')
+  span.style.fontSize = '0'
+  tail.before(span)
+  span.append(tail)
+}
+
+// 自动行距基于文档网格的行高。若原字号已经适合一格，按倍数放大一次即可，
+// 避免替代字体的升部和降部触发排版器再次向上取整到两格。
+export function prepareTableGrid(root: HTMLElement) {
+  preserveHairlines(root)
+  const lines = new Map<HTMLParagraphElement, number>()
+  for (const p of root.querySelectorAll<HTMLParagraphElement>('article td > p[data-docx-paragraph-grid-pitch]')) {
+    const pitch = p.dataset.docxParagraphGridPitch
+    const multiple = Number(p.dataset.docxParagraphGridMultiple)
+    if (!pitch?.endsWith('pt') || !(multiple >= 1 && multiple <= 2) ||
+        p.dataset.docxParagraphGridAtLeast !== 'false' || p.querySelector('img,svg,object,canvas,br,math')) continue
+    let size = parseFloat(getComputedStyle(p).fontSize)
+    for (const run of p.querySelectorAll('[style*="font-size"]')) {
+      size = Math.max(size, parseFloat(getComputedStyle(run).fontSize))
+    }
+    if (size * .75 * 1.2 <= parseFloat(pitch)) lines.set(p, parseFloat(pitch) * multiple)
+  }
+  for (const [p, height] of lines) {
+    delete p.dataset.docxParagraphGridPitch
+    p.style.lineHeight = height + 'pt'
+  }
+  for (const [p, height] of lines) {
+    if (p.textContent.endsWith('\u3000') && p.textContent.trim() && p.offsetHeight * .75 > height * 1.5) trimWrappedSpace(p)
+  }
+}
+
 // 分页器会清掉纯空白的续页。表格里的空白行可以是签字区，末尾段落也占行高。
 // 隐藏的换行标记只参与内容判定，不增加文字或布局高度。
 function preserveBlankRows(root: HTMLElement) {
@@ -52,6 +115,11 @@ export function prepareTables(root: HTMLElement) {
   }
   for (const { paragraph, line } of labels) paragraph.style.height = line + 'px'
   return () => {
+    // 表头前可能有 colgroup。在分页完成后一次补齐上框线，避免 WebKit 每移动一行
+    // 都重新计算整张表的折叠边框。
+    for (const cell of root.querySelectorAll<HTMLElement>('article tr:first-of-type > td[data-split-cell]')) {
+      cell.style.borderTop = 'var(--cell-frame-top)'
+    }
     if (!labels.length) return
     // 分页器会把合并格的属性复制给每页的续格，一次遍历即可按原格分组。
     for (const cell of root.querySelectorAll<HTMLTableCellElement>('td[data-merged-label]')) {

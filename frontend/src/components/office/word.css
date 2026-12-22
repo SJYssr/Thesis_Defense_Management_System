@@ -1,11 +1,11 @@
 /* 优先使用文档声明的字体，缺字时选用本机同类中文字体。 */
 @font-face {
   font-family: "宋体";
-  src: local("SimSun"), local("Songti SC"), local("STSong"), local("Noto Serif CJK SC");
+  src: local("SimSun"), local("STSongti-SC-Light"), local("STSong"), local("SimSong-Regular"), local("Songti SC"), local("Noto Serif CJK SC");
 }
 @font-face {
   font-family: "黑体";
-  src: local("SimHei"), local("Heiti SC"), local("PingFang SC"), local("Noto Sans CJK SC");
+  src: local("SimHei"), local("STHeiti"), local("STHeitiSC-Medium"), local("Heiti SC"), local("PingFangSC-Regular"), local("Noto Sans CJK SC");
 }
 @font-face {
   font-family: "方正小标宋简体";
@@ -17,10 +17,24 @@
 #pages section.docx { margin: 0; box-shadow: 0 1px 6px rgb(29 43 37 / 15%); }
 section.docx article { text-autospace: normal; line-break: normal; overflow-wrap: anywhere; }
 /* 浏览器的表格边框按整像素对齐。给宋体等宽字留出不足半个汉字的折行余量。 */
-section.docx td p[style*="line-height:"] span[style*="font-family: 宋体"]:not([style*="letter-spacing:"]) { letter-spacing: -.005em; }
+section.docx td p[style*="line-height:"]:not([data-char-spacing]) span[style*="font-family: 宋体"]:not([style*="letter-spacing:"]) { letter-spacing: -.005em; }
+/* Range 在行首拆开跨页段落时会留下空的间距容器，不能把它的边距带到上一行。 */
+section.docx span[data-word-spacing]:empty { display: none; }
+/* 分页时预留表底线，表顶线在行位置确定后补上。 */
+section.docx tr:last-child > td[data-split-cell] { border-bottom: var(--cell-frame-bottom) !important; }
+section.docx td p[data-grid-marker]:not([data-docx-continued])::before {
+  display: inline-block;
+  width: var(--marker-width);
+  line-height: var(--marker-height) !important;
+}
 /* Word 固定行距的行框由段落决定，不能被制表符或上标再次撑高。 */
 section.docx p[style*="line-height:"][style*="pt;"] :is(a,span):not(.docx-text-scale):not(:has(svg,img,canvas,math,br)) { line-height: 0 !important; }
-section.docx p :is(sup,sub) { line-height: 0; vertical-align: baseline; position: relative; }
-section.docx p sup { top: -.45em; }
+section.docx p :is(sup,sub) { font-size: 65%; line-height: 0; vertical-align: baseline; position: relative; }
+section.docx p sup { top: -.48em; }
 section.docx p sub { bottom: -.22em; }
+/* 固定行距的中文段落按字面基线放置，保留插图、制表符和浮动对象的原始坐标。 */
+section.docx article > p[style*="line-height:"][style*="pt;"]:not(:has(svg,img,canvas,math,br)) > span[style*="宋体"]:not([data-docx-tab]) {
+  position: relative;
+  top: .06em;
+}
 section.docx .docx-tab-stop { min-height: 0 !important; height: 0 !important; vertical-align: baseline !important; }

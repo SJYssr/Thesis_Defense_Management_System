@@ -74,6 +74,8 @@
 
 [预览组件](../frontend/src/components/FilePreviewContent.vue)从 `GET /files/{id}/preview` 取得预览类型，按需从 `/inline` 获取原件。归档改走 `/archive-files/{archive_file_id}` 下的对应接口。Word 和 PPTX 由本站打包的浏览器组件读取，在禁用脚本的隔离框架中显示，阻止外链资源加载。[辅助正文](../backend/app/shared/report_preview.py)供文字对比和建议使用，排版始终来自原件。支持范围见[核对显示效果](import-export.md#核对显示效果)。
 
+[DOCX 排版](../frontend/src/components/office/word.ts)在浏览器内完成。对启用了标点压缩的中文文档，按原件的字号、缩进和中西文间距试排行尾。表格按文档网格计算自动行距，长单元格在段落或行间分页，分页完成后补齐续表边框。组合图按原件的线宽和箭头方向绘制。宿主页根据阅读位置同步工具栏页码，缩放只改变显示比例。预览不提供编辑或回写接口，教师批阅和学生换件仍走各自的业务流程。
+
 ### 检索和角色助手
 
 1. [上传策略](../backend/app/shared/upload_policy.py)与[文件存储](../backend/app/shared/storage.py)统一校验文件。页面从 `GET /files/upload-policy` 获取限制。练习上传记录归属 `AI_PRACTICE`，与正式毕业材料分开。

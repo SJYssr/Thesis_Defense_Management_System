@@ -103,6 +103,11 @@ function allowRowBreaks(row: HTMLTableRowElement, height: number) {
   if (cell.querySelector(':scope > :not(p)')) return
   // 先拆长段，避免表格在页尾因放不下整段而空掉半页。
   cell.querySelectorAll<HTMLParagraphElement>(':scope > p').forEach(allowLineBreaks)
+  // 拆出的行之间没有横线。每次分页后，只在各页的首尾行绘制原单元格的外框。
+  const style = getComputedStyle(cell)
+  cell.style.setProperty('--cell-frame-top', cell.style.borderTop || style.borderTop)
+  cell.style.setProperty('--cell-frame-bottom', cell.style.borderBottom || style.borderBottom)
+  cell.dataset.splitCell = 'true'
   const parts = Array.from(cell.children)
   const rows = row.ownerDocument.createDocumentFragment()
   for (const [index, part] of parts.entries()) {

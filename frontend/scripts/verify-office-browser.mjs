@@ -13,7 +13,9 @@ import base64, io, json
 from docx import Document
 from docx.shared import Inches, Pt
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
+from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from PIL import Image
 from pptx import Presentation
@@ -48,6 +50,78 @@ def signature_table(remaining):
     grid.add_paragraph()
     return grid
 
+def chinese_report():
+    report = Document()
+    control = report.settings.element.find(qn('w:characterSpacingControl'))
+    if control is None:
+        control = OxmlElement('w:characterSpacingControl')
+        report.settings.element.append(control)
+    control.set(qn('w:val'), 'compressPunctuation')
+    return report
+
+def typeset_report():
+    report = chinese_report()
+    section = report.sections[0]
+    section.page_width = Pt(216)
+    section.left_margin = section.right_margin = Pt(48)
+    for text in ('中文段落，行尾留标点。下一行', '项目 AI-2026 编号'):
+        p = report.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        p.paragraph_format.line_spacing = Pt(18)
+        p.add_run(text).font.size = Pt(12)
+    # 组合图中的空框和带箭头连接线。线宽为 0.95 磅，不能取整为 CSS 边框宽度。
+    report.add_paragraph().add_run()._r.append(parse_xml("""
+    <w:drawing xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+        xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+        xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+      <wp:inline><wp:extent cx="1270000" cy="381000"/><wp:docPr id="1" name="组合"/>
+        <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">
+          <wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr>
+            <a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="381000"/>
+              <a:chOff x="0" y="0"/><a:chExt cx="1270000" cy="381000"/></a:xfrm>
+          </wpg:grpSpPr>
+          <wps:wsp><wps:cNvPr id="2" name="起点"/><wps:cNvSpPr/><wps:spPr>
+            <a:xfrm><a:off x="12700" y="12700"/><a:ext cx="444500" cy="355600"/></a:xfrm>
+            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+            <a:ln w="12700"><a:solidFill><a:srgbClr val="234255"/></a:solidFill></a:ln>
+          </wps:spPr><wps:bodyPr/></wps:wsp>
+          <wps:wsp><wps:cNvPr id="3" name="连接"/><wps:cNvCnPr/><wps:spPr>
+            <a:xfrm><a:off x="457200" y="190500"/><a:ext cx="762000" cy="0"/></a:xfrm>
+            <a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>
+            <a:ln w="12065"><a:solidFill><a:srgbClr val="234255"/></a:solidFill>
+              <a:tailEnd type="triangle" w="med" len="med"/></a:ln>
+          </wps:spPr><wps:bodyPr/></wps:wsp></wpg:wgp>
+        </a:graphicData></a:graphic>
+      </wp:inline>
+    </w:drawing>"""))
+    return report
+
+def grid_report():
+    report = chinese_report()
+    section = report.sections[0]
+    section.page_height = Pt(306)
+    section.top_margin = section.bottom_margin = Pt(30)
+    report.settings.element.find(qn('w:compat')).append(OxmlElement('w:adjustLineHeightInTable'))
+    grid = section._sectPr.find(qn('w:docGrid'))
+    grid.set(qn('w:type'), 'lines')
+    grid.set(qn('w:linePitch'), '320')
+    style = report.styles.add_style('GridBody', WD_STYLE_TYPE.PARAGRAPH)
+    style.font.size = Pt(12)
+    style.paragraph_format.first_line_indent = Pt(36)
+    style.element.pPr.ind.set(qn('w:firstLineChars'), '200')
+    style.paragraph_format.space_after = Pt(0)
+    style.paragraph_format.line_spacing = 1.5
+    table = report.add_table(rows=1, cols=1)
+    table.style = 'Table Grid'
+    cell = table.cell(0, 0)
+    for i in range(26):
+        p = cell.add_paragraph() if i else cell.paragraphs[0]
+        p.style = style
+        p.add_run("表格行" + str(i)).font.size = Pt(12)
+    return report
+
 doc = Document()
 doc.add_heading("开题报告", 1)
 row = doc.add_table(rows=1, cols=2).rows[0]
@@ -76,6 +150,7 @@ slides = Presentation()
 for title in ["中期检查", "工作进度"]:
     slides.slides.add_slide(slides.slide_layouts[1]).shapes.title.text = title
 print(json.dumps(dict(docx=encode(doc), pptx=encode(slides), report=encode(report),
+                      grid=encode(grid_report()), typeset=encode(typeset_report()),
                       blank_row=encode(signature_table(50)), blank_end=encode(signature_table(44)))))
 `], { encoding: 'utf8' }))
 
@@ -183,6 +258,42 @@ try {
     assert.deepEqual(await frame.locator('td[rowspan]').allTextContents(), ['进', '度安排'])
     assert.equal(await sections.locator('tr').count(), 8)
   }
+  await show('docx', samples.typeset)
+  await counter.waitFor()
+  const reportBody = frame.locator('section.docx article')
+  const paragraphs = (await reportBody.locator(':scope > p').allTextContents()).join('')
+  assert.equal(paragraphs, '中文段落，行尾留标点。下一行项目 AI-2026 编号')
+  assert.ok(await reportBody.locator('span[data-word-spacing]').evaluateAll(spans =>
+    spans.some(s => parseFloat(s.style.letterSpacing) < 0 && /[，。]/.test(s.textContent))), '应按设置收紧行尾标点')
+  assert.equal(await reportBody.locator('span[data-word-spacing]').filter({ hasText: /^AI-2026$/ }).count(), 1)
+  assert.equal(await reportBody.locator('span[title="起点"] svg rect').count(), 1)
+  const connector = reportBody.locator('span[title="连接"] svg g')
+  assert.equal(await connector.locator('line').count(), 1)
+  assert.equal(await connector.locator('path').count(), 1)
+  assert.ok(Math.abs(Number(await connector.getAttribute('stroke-width')) - 12065 / 9525) < .001)
+  await show('docx', samples.grid)
+  await frame.getByText('表格行25', { exact: true }).waitFor()
+  await counter.waitFor()
+  assert.equal(await sheets.count(), 3)
+  const parts = await sheets.evaluateAll(items => items.map(sheet => {
+    const cells = [...sheet.querySelectorAll('article td')]
+    const first = getComputedStyle(cells[0].querySelector('p'))
+    return {
+      lines: cells.map(cell => cell.textContent),
+      indent: parseFloat(first.textIndent),
+      height: parseFloat(first.lineHeight),
+      top: parseFloat(getComputedStyle(cells[0]).borderTopWidth),
+      bottom: parseFloat(getComputedStyle(cells.at(-1)).borderBottomWidth),
+      inner: cells.slice(1, -1).some(cell => parseFloat(getComputedStyle(cell).borderTopWidth) > 0),
+    }
+  }))
+  assert.deepEqual(parts.map(s => s.lines.length), [10, 10, 6])
+  assert.deepEqual(parts.flatMap(s => s.lines), Array.from({ length: 26 }, (_, i) => '表格行' + i))
+  for (const part of parts) {
+    assert.ok(Math.abs(part.indent - 32) < .1, '按两字符缩进')
+    assert.ok(Math.abs(part.height - 32) < .1, '按文档网格计算 1.5 倍行距')
+    assert.ok(part.top > 0 && part.bottom > 0 && !part.inner, '续表应保留外框且无额外横线')
+  }
   await show('pptx')
   await frame.getByText('中期检查').waitFor()
   await button('下一页').click()
@@ -203,7 +314,7 @@ try {
   assert.ok([...workers].some(path => path.includes('docx-preview.worker')))
   assert.ok([...workers].some(path => path.includes('pptx.worker')))
   assert.deepEqual(errors, [])
-  console.log('原件预览通过：Word 滚动页码、分页、跨页表头、空白签字行、插图、链接隔离、缩放、窄屏、PPTX 翻页和异常恢复')
+  console.log('原件预览通过：Word 滚动页码、中文标点与缩进、组合图、网格行距、续表边框、跨页表头、空白签字行、插图、链接隔离、缩放、窄屏、PPTX 翻页和异常恢复')
 } finally {
   await browser?.close()
   await server.close()
