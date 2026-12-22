@@ -240,7 +240,7 @@ async function withdraw() {
   const key = view.value.submission_key
   if (!key) { await load(); return }
   try {
-    await ElMessageBox.confirm('确定撤回已提交的毕业材料为草稿吗？撤回后可继续增删文件并重新提交。', '撤回修改', {
+    await ElMessageBox.confirm('确定撤回已提交的毕业材料为草稿吗？撤回后可继续增删文件并重新提交。', '撤回提交', {
       type: 'warning',
       confirmButtonText: '确认撤回',
       cancelButtonText: '取消',
@@ -254,7 +254,7 @@ async function withdraw() {
     const res = await materialApi.withdraw(key)
     if (!mounted) return
     view.value = { ...view.value, ...res.data }
-    ElMessage.success('已撤回为草稿，可修改文件后重新提交')
+    ElMessage.success('已撤回为草稿，可替换文件后重新提交')
     await load()
   } catch (error: any) {
     if (mounted && error?.response?.data?.code === 40900) await load()
@@ -299,7 +299,7 @@ onBeforeUnmount(() => { mounted = false })
             <strong>毕业材料已提交，等待教师审核</strong>
             <span>审核前如需替换论文或补充附件，可先撤回为草稿。</span>
           </div>
-          <el-button size="small" :loading="withdrawing" :disabled="busy" @click="runWrite(withdraw)">撤回修改</el-button>
+          <el-button size="small" :loading="withdrawing" :disabled="busy" @click="runWrite(withdraw)">撤回提交</el-button>
         </div>
 
         <el-alert v-if="canEdit && view.review_comment && ['REJECTED', 'RESUBMIT_REQUIRED'].includes(view.status)"

@@ -66,8 +66,8 @@ const { state, result, meta, run, apply } = useAutoSuggestion({
       </span>
     </div>
     <div class="ai-state" role="status" aria-live="polite">
-      <span v-if="state === 'loading'"><el-icon class="is-loading"><Loading /></el-icon> 正在分析，可继续编辑</span>
-      <span v-else-if="state === 'stale'">记录已变化，已停止生成。请保留手写内容，重新打开记录后核对。</span>
+      <span v-if="state === 'loading'"><el-icon class="is-loading"><Loading /></el-icon> 正在分析，可继续操作</span>
+      <span v-else-if="state === 'stale'">记录已变化，已停止生成。请重新打开记录，核对最新内容。</span>
       <span v-else-if="state === 'failed'">暂时未能生成建议，可继续操作或稍后重试。</span>
       <span v-else-if="state === 'applied'">已采用，请核对后再提交。</span>
       <span v-else-if="result">{{ result.degraded ? '本地规则检查' : result.demo ? '演示数据，仅供测试' : '建议仅供参考' }}</span>

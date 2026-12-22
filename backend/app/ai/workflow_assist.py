@@ -209,7 +209,7 @@ class WorkflowAssistService:
                 elif (datetime.now() - last_stage).total_seconds() >= 4:
                     # 长生成也保留流的取消点，不向浏览器发送未经复核的正文。
                     last_stage = datetime.now()
-                    yield {"event": "stage", "data": {"scene": scene, "message": "正在整理建议，可继续编辑。"}}
+                    yield {"event": "stage", "data": {"scene": scene, "message": "正在整理建议，可继续操作。"}}
 
             if guarded:
                 self.db.expire_all()
@@ -433,7 +433,7 @@ class WorkflowAssistService:
                 "[2] 霍春阳. Vue.js 设计与实现[M]. 北京: 人民邮电出版社, 2022.\n"
                 "[3] Baron Schwartz. 高性能 MySQL[M]. 北京: 电子工业出版社, 2022."
             ),
-            "_preview": f"已按学校《毕业论文（设计）任务书》标准结构为「{title}」生成研究目的与任务、基本要求、9 阶段进度安排及参考资料，点击「一键填入表单」即可编辑下发。",
+            "_preview": f"已按学校《毕业论文（设计）任务书》标准结构为「{title}」生成研究目的与任务、基本要求、9 阶段进度安排及参考资料，请在本地核对并完善任务书，上传后下发。",
         }
 
         def parser(raw: str, fb: dict) -> dict:
@@ -486,7 +486,7 @@ class WorkflowAssistService:
         mock = {
             "field": target_field,
             "draft": current_text or f"围绕「{title}」，建议从（1）国外研究现状、（2）国内研究现状及（3）现有系统不足与本课题改进方向三个层次展开论述，并在架构中规范使用 Spring Boot、Vue.js、MySQL 与 Redis 等术语。",
-            "_preview": "已为栏目生成学术化写作参考草稿，可直接微调后填入表单。",
+            "_preview": "已提供写作参考，请核对后在本地完善报告。",
         }
 
         def parser(raw: str, fb: dict) -> dict:

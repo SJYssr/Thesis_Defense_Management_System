@@ -125,7 +125,7 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
     def withdraw(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
                  expected_draft: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
         info = engine.student_withdraw(db, user.profile_id, user.id, expected_draft=expected_draft)
-        return ResponseUtil.success(info, message="已撤回为草稿，可修改后重新提交")
+        return ResponseUtil.success(info, message="已撤回为草稿，可替换文件后重新提交")
 
     @router.get("/versions")
     def versions(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):

@@ -26,6 +26,9 @@ export function addStyle(doc: Document, css: string) {
 
 export function pageViewer(root: HTMLElement, pages: HTMLElement[], signal: AbortSignal,
   onPage: (page: number) => void): Viewer {
+  // 文件中的表单域也只展示原值。保留正文选择和复制，不禁用整个阅读区。
+  for (const field of root.querySelectorAll('input, textarea, select, button')) field.setAttribute('disabled', '')
+  for (const field of root.querySelectorAll('[contenteditable]')) field.setAttribute('contenteditable', 'false')
   const doc = root.ownerDocument
   const win = doc.defaultView!
   const viewport = root.parentElement!

@@ -249,7 +249,7 @@ class StageEngine:
 
     def _ensure_editable(self, report) -> None:
         if report is not None and report.status not in EDITABLE_STATUSES:
-            raise BusinessException(f"当前状态为「{STATUS_CN.get(report.status)}」, 不允许编辑")
+            raise BusinessException(f"当前状态为「{STATUS_CN.get(report.status)}」，无法替换文件")
 
     def student_save(self, db: Session, student_id: int, payload: dict, as_draft: bool = True,
                      *, expected_draft: str | None = None):

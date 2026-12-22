@@ -155,6 +155,7 @@ try {
   await counter.waitFor()
   assert.equal(await counter.innerText(), '1 / 2')
   assert.equal(await page.locator('iframe').getAttribute('sandbox'), 'allow-same-origin')
+  assert.equal(await frame.locator('input:enabled,textarea:enabled,select:enabled,[contenteditable]:not([contenteditable="false"])').count(), 0)
   assert.equal(await frame.locator('a[href^="https:"]').count(), 0)
   assert.equal(await frame.locator('section.docx img').evaluate(img => img.naturalWidth), 12)
   const dates = frame.locator('td').last()

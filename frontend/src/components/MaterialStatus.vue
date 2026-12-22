@@ -13,11 +13,11 @@ defineEmits<{ retryVersions: [] }>()
     <template v-else>
       <div class="ms-status"><StatusTag :status="view.status" /></div>
 
-      <h4>编辑权限</h4>
+      <h4>文件上传</h4>
       <span class="prereq" :class="view?.can_edit === false ? 'locked' : 'ok'">
         {{ view.edit_block_reason || (view.can_edit === false
-          ? (view?.status === 'APPROVED' ? '该阶段已审核通过，不可编辑' : '材料已提交，等待审核')
-          : '当前材料可编辑') }}
+          ? (view?.status === 'APPROVED' ? '已审核通过，文件已锁定' : '材料已提交，等待审核')
+          : '可上传或替换文件') }}
       </span>
 
       <template v-if="versions">

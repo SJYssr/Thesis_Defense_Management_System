@@ -49,10 +49,10 @@
             <el-button
               v-if="row.status === 'NOT_CREATED' || row.status === 'DRAFT'"
               link type="primary" size="small"
-              @click="openEditor(row)"
+              @click="openTaskBook(row)"
             >{{ row.status === 'NOT_CREATED' ? '上传任务书' : '预览并下发' }}</el-button>
-            <el-button v-else link type="primary" size="small" @click="openEditor(row)">查看</el-button>
-            <el-button v-if="row.status === 'ISSUED'" link type="warning" size="small" @click="onRevise(row)">撤回修改</el-button>
+            <el-button v-else link type="primary" size="small" @click="openTaskBook(row)">查看</el-button>
+            <el-button v-if="row.status === 'ISSUED'" link type="warning" size="small" @click="onRevise(row)">撤回下发</el-button>
             <el-button v-if="row.id && !row.file" link type="primary" size="small" @click="onExport(row)">导出Word</el-button>
           </template>
         </el-table-column>
@@ -84,12 +84,12 @@
         </el-descriptions>
 
         <el-alert v-if="stale" type="warning" :closable="false" title="任务书或课题已变更，请核对最新版本后操作。">
-          <el-button size="small" plain @click="openEditor(current)">重新载入</el-button>
+          <el-button size="small" plain @click="openTaskBook(current)">重新载入</el-button>
         </el-alert>
-        <ReportDocument v-if="isEditable || current.file" label="任务书" :file="current.file"
-          :editable="isEditable && !stale" :busy="saving" :progress="progress" @upload="upload" />
+        <ReportDocument v-if="canUpload || current.file" label="任务书" :file="current.file"
+          :can-upload="canUpload && !stale" :busy="saving" :progress="progress" @upload="upload" />
         <template v-if="current.id && !current.file">
-          <el-alert v-if="isEditable" type="info" :closable="false"
+          <el-alert v-if="canUpload" type="info" :closable="false"
             title="这是历史表单草稿。可先导出 Word，上传文件后将替换这份草稿。" />
           <LegacyTaskBook :tb="current" />
         </template>
@@ -99,8 +99,8 @@
           <el-button :disabled="saving" @click="drawerVisible = false">关闭</el-button>
           <el-button v-if="current.id && !current.file" @click="onExport(current)">导出 Word</el-button>
           <el-button v-if="current.status === 'ISSUED'" type="warning" plain :disabled="stale || saving"
-            @click="onRevise(current)">撤回修改</el-button>
-          <el-button v-if="isEditable" type="primary" :disabled="stale || !current.file || saving"
+            @click="onRevise(current)">撤回下发</el-button>
+          <el-button v-if="canUpload" type="primary" :disabled="stale || !current.file || saving"
             :loading="saving && progress === null" @click="issue">下发任务书</el-button>
         </div>
       </template>
@@ -145,9 +145,9 @@ const drawerVisible = ref(false)
 const saving = ref(false)
 const current = ref<any>(null)
 const progress = ref<number | null>(null)
-const isEditable = computed(() => !!current.value && ['NOT_CREATED', 'DRAFT'].includes(current.value.status))
+const canUpload = computed(() => !!current.value && ['NOT_CREATED', 'DRAFT'].includes(current.value.status))
 let latestEditor = 0
-async function openEditor(row: any) {
+async function openTaskBook(row: any) {
   if (saving.value) return
   const requestId = ++latestEditor
   try {
@@ -161,7 +161,7 @@ async function openEditor(row: any) {
 
 async function upload(file: File) {
   const book = current.value
-  if (!isEditable.value || stale.value || saving.value) return
+  if (!canUpload.value || stale.value || saving.value) return
   saving.value = true
   progress.value = 0
   try {
@@ -178,7 +178,7 @@ async function upload(file: File) {
 
 async function issue() {
   const book = current.value
-  if (!book?.file || !isEditable.value || stale.value || saving.value) return
+  if (!book?.file || !canUpload.value || stale.value || saving.value) return
   saving.value = true
   try {
     await taskBookApi.issue(book.cycle_id, book.version_key)
@@ -222,7 +222,7 @@ async function onExport(row: any) {
 }
 
 useWorkflowRefresh(reload, () => drawerVisible.value || saving.value || loading.value)
-useReviewTarget(() => drawerVisible.value || saving.value, row => openEditor({ cycle_id: row.id }))
+useReviewTarget(() => drawerVisible.value || saving.value, row => openTaskBook({ cycle_id: row.id }))
 onMounted(load)
 </script>
 

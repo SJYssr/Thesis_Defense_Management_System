@@ -96,7 +96,7 @@
       <el-alert v-if="stale" title="周报或学年已变更，请重新核对当前文件。" :closable="false" type="warning">
         <el-button size="small" :loading="loading" @click="refreshDraft">重新载入</el-button>
       </el-alert>
-      <ReportDocument label="周报" :file="data.draft_file" :editable="!stale" :busy="submitting"
+      <ReportDocument label="周报" :file="data.draft_file" :can-upload="!stale" :busy="submitting"
         :progress="progress" @upload="upload" />
       <p v-if="data.draft_file" class="muted">文件草稿已保存，提交后导师才能批阅。</p>
       <template #footer>

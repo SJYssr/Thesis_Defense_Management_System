@@ -46,14 +46,14 @@ const failed = ref(false)
 const exporting = ref(false)
 const operation = ref<'upload' | 'submit' | 'withdraw' | null>(null)
 const progress = ref<number | null>(null)
-const canEdit = computed(() => !!view.value?.can_edit && !failed.value)
+const canUpload = computed(() => !!view.value?.can_edit && !failed.value)
 const canWithdraw = computed(() => !!view.value?.can_withdraw && !failed.value)
 const legacyFields = computed(() => legacyStageFields[stage].fields.filter(f => view.value?.content?.[f.key]))
 const reportPanel = ref<HTMLElement>()
 let viewRequest = 0
 const deadlineText = computed(() => {
   const info = view.value?.deadline_info
-  if (!canEdit.value || !info?.deadline || view.value?.submission_block) return ''
+  if (!canUpload.value || !info?.deadline || view.value?.submission_block) return ''
   const dateStr = String(info.deadline).slice(0, 10)
   if (typeof info.days_left === 'number') {
     return info.days_left < 0
@@ -107,7 +107,7 @@ async function loadView(background = false) {
 }
 
 async function write(action: 'upload' | 'submit' | 'withdraw', file?: File) {
-  if (!active() || operation.value || (action === 'withdraw' ? !canWithdraw.value : !canEdit.value)) return
+  if (!active() || operation.value || (action === 'withdraw' ? !canWithdraw.value : !canUpload.value)) return
   if (action === 'submit' && (!view.value?.file || view.value.submission_block)) return
   const key = view.value?.draft_key
   if (!key) { await loadView(); return }
@@ -116,7 +116,7 @@ async function write(action: 'upload' | 'submit' | 'withdraw', file?: File) {
   try {
     if (action === 'withdraw') {
       try {
-        await ElMessageBox.confirm('撤回后可以替换原件，已提交的版本仍会保留。', '撤回修改', {
+        await ElMessageBox.confirm('撤回后可以替换原件，已提交的版本仍会保留。', '撤回提交', {
           confirmButtonText: '确认撤回', cancelButtonText: '取消', type: 'warning',
         })
       } catch { return }
@@ -169,7 +169,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
   <header class="student-heading stage-head-row">
     <div>
       <h1>{{ label }}</h1>
-      <p>上传文件后自动保存草稿，核对原件后提交导师审核。</p>
+      <p>在本地完成文件，上传后预览原件并提交导师审核。</p>
     </div>
     <div v-if="deadlineText || stage === 'opening'" class="stage-actions">
       <span v-if="deadlineText" class="stage-deadline">{{ deadlineText }}</span>
@@ -207,33 +207,33 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
             <span>如需替换文件，可在导师审核前撤回。</span>
           </div>
           <el-button size="small" :loading="operation === 'withdraw'" :disabled="!!operation" @click="runWrite(withdraw)">
-            撤回修改
+            撤回提交
           </el-button>
         </div>
 
 
-        <SubmissionWindowNotice v-if="canEdit && view.submission_block" :block="view.submission_block"
+        <SubmissionWindowNotice v-if="canUpload && view.submission_block" :block="view.submission_block"
           :record-id="view.id" :cycle-id="view.cycle_id" :busy="!!operation" :read="() => stageApi.view(stage)"
           @checked="view.submission_block = $event" />
-        <div v-if="view.revision && canEdit" class="guide-banner pending">
+        <div v-if="view.revision && canUpload" class="guide-banner pending">
           <div class="guide-copy">
             <strong>上次退回意见</strong><span>{{ view.revision.comment }}</span>
           </div>
         </div>
-        <div v-if="canEdit || view.file" ref="reportPanel">
+        <div v-if="canUpload || view.file" ref="reportPanel">
           <div class="report-title">
             <h3 class="block-title">{{ view.file ? '报告原件' : '上传' + label }}</h3>
-            <el-button v-if="canEdit" type="primary" :loading="operation === 'submit'"
+            <el-button v-if="canUpload" type="primary" :loading="operation === 'submit'"
               :disabled="!!operation || !view.file || !!view.submission_block" @click="runWrite(() => write('submit'))">
               提交审核
             </el-button>
           </div>
-          <ReportDocument :label="label" :file="view.file" :editable="canEdit" :busy="!!operation" :progress="progress"
+          <ReportDocument :label="label" :file="view.file" :can-upload="canUpload" :busy="!!operation" :progress="progress"
             @upload="file => runWrite(() => write('upload', file))" />
         </div>
         <div v-if="view.id && !view.file && legacyFields.length" class="legacy">
           <h3>历史表单</h3>
-          <p v-if="canEdit">上传前可先导出旧表单留存。重新提交时请上传完整文件。</p>
+          <p v-if="canUpload">上传前可先导出旧表单留存。重新提交时请上传完整文件。</p>
           <el-button plain size="small" :loading="exporting" @click="exportLegacy">导出历史 Word 表格</el-button>
           <dl><template v-for="f in legacyFields" :key="f.key">
             <dt>{{ f.label }}</dt><dd>{{ view.content[f.key] }}</dd>
@@ -247,7 +247,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
     <div class="stage-insights">
       <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState"
         :history="view?.review_history" @retry-versions="loadVersions" />
-      <AiSuggestion v-if="canEdit && view.file && view.has_file_text && !operation" scene="stage_precheck"
+      <AiSuggestion v-if="canUpload && view.file && view.has_file_text && !operation" scene="stage_precheck"
         title="报告预审" :payload="{ stage, report_id: view.id, version: view.current_version, file_id: view.file.file_id }"
         hint="基于当前文件的可读文字提供建议，不影响提交。" @stale="loadView()" v-slot="{ result }">
         <RevisionFollowups :items="result.followups" :fields="[{ key: 'file_text', label: '原件正文' }]"

@@ -278,12 +278,12 @@ def revise_task_book(
         raise ResourceNotFoundException("任务书不存在")
     sm.transition(db, sm.TASK_BOOK, tb, "revise", user)
     notify_workflow(db, student_id=cycle.student_id, category="STAGE_REMINDER",
-                    title="导师已撤回任务书修改", content="请等待导师重新下发，签收前请核对新版本。",
+                    title="导师已撤回任务书", content="请等待导师重新下发，签收前请核对新版本。",
                     business_type=BusinessType.TASK_BOOK.value, business_id=tb.id)
     audit.record(db, user, "TASK_BOOK", "REVISE_TASK_BOOK", commit=False,
                  detail={"task_book_id": tb.id, "cycle_id": cycle.id})
     db.commit()
-    return ResponseUtil.success(_task_book_payload(db, cycle, tb), message="已撤回任务书为草稿，可修改后重新下发")
+    return ResponseUtil.success(_task_book_payload(db, cycle, tb), message="已撤回任务书为草稿，可替换文件后重新下发")
 
 
 # ---------- 学生 ----------

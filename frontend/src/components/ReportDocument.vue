@@ -12,7 +12,7 @@ import FilePreviewContent from './FilePreviewContent.vue'
 const props = defineProps<{
   label: string
   file?: ReportFile | null
-  editable?: boolean
+  canUpload?: boolean
   busy?: boolean
   progress?: number | null
 }>()
@@ -34,10 +34,10 @@ async function loadPolicy() {
   } catch { /* 显示重试入口，避免使用过期的格式或大小限制。 */ }
   finally { loading.value = false }
 }
-watch(() => props.editable, value => { if (value) void loadPolicy() }, { immediate: true })
+watch(() => props.canUpload, value => { if (value) void loadPolicy() }, { immediate: true })
 
 function selectFile(file: File) {
-  if (!props.busy && props.editable) {
+  if (!props.busy && props.canUpload) {
     const problem = validateReport(file, policy.value)
     if (problem) ElMessage.warning(problem)
     else emit('upload', file)
@@ -52,11 +52,11 @@ function selectFile(file: File) {
       <el-icon class="file-icon" :size="21" aria-hidden="true"><Document /></el-icon>
       <div class="file-name">
         <strong>{{ file.original_name }}</strong>
-        <small>{{ formatReportSize(file.size) }} · {{ formatDateTime(file.uploaded_at) }}</small>
+        <small>只读预览 · {{ formatReportSize(file.size) }} · {{ formatDateTime(file.uploaded_at) }}</small>
       </div>
       <FileDownload :key="file.file_id" :file-id="file.file_id" :filename="file.original_name">下载原件</FileDownload>
     </div>
-    <template v-if="editable">
+    <template v-if="canUpload">
       <el-skeleton v-if="loading" :rows="1" aria-label="读取上传规则" />
       <div v-else-if="!policy" role="status">
         上传规则读取失败。<el-button type="primary" link @click="loadPolicy">重试</el-button>

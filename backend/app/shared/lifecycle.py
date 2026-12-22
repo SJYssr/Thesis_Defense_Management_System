@@ -167,7 +167,8 @@ def _next_action_for(steps: list[dict], completed: bool, blockers: list[str]) ->
             "step_key": key,
             "title": f"「{active['label']}」需要修改重交",
             "description": active.get("detail_note") or "请根据导师审核意见修改后重新提交。",
-            "cta_label": f"立即修改{active['short_label']}",
+            "cta_label": (f"重新上传{active['short_label']}" if key in ("OPENING", "MIDTERM", "FINAL")
+                          else f"查看{active['short_label']}"),
             "route": active["route"],
             "urgency": "danger",
         }
@@ -332,8 +333,10 @@ def build_full_lifecycle(db: Session, student_id: int, *, with_action: bool = Tr
             note = "导师正在审核选题，无需重复申请。" if stage_enum == ProcessStage.SELECTION else "已提交，等待指导教师审核，无需重复提交。"
         elif status == "DRAFT" and review_comment:
             note = f"请继续对照上次审核意见修改。{review_comment}"
+        elif status == "DRAFT" and getattr(obj, "file_id", None):
+            note = "文件已上传，核对原件后即可提交审核"
         elif status == "DRAFT":
-            note = "草稿已保存，完善后即可正式提交"
+            note = "草稿已保存，完成准备后即可正式提交"
         else:
             note = f"当前可推进{label}"
 

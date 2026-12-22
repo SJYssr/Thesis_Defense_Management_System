@@ -315,7 +315,7 @@ def upload_material_file(file: UploadFile,
     GraduationWorkflowService.require_can_submit_material(db, user.profile_id)
     m = _get_or_create(db, user.profile_id, expected_cycle_id)
     if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
-        raise BusinessException("当前状态不允许修改材料")
+        raise BusinessException("当前状态不允许增删文件")
     # 先做"只读校验"(读流 + 大小 + 配额), 再做有副作用的状态迁移与落盘:
     # 配额不足时不该留下已迁移的状态, 否则同一事务回滚语义依赖调用方的 get_db 实现
     content, original_name, mime, size, sha256 = read_upload(file, max_upload_size_mb(db))
@@ -382,7 +382,7 @@ def delete_material_file(mf_id: int, user: CurrentUser = Depends(require_student
         raise ConflictException("毕业材料已切换，请刷新页面查看当前学年的附件")
     GraduationWorkflowService.require_can_submit_material(db, user.profile_id)
     if m.status not in ("NOT_SUBMITTED", "DRAFT", "REJECTED", "RESUBMIT_REQUIRED"):
-        raise BusinessException("当前状态不允许修改材料")
+        raise BusinessException("当前状态不允许增删文件")
     db.delete(mf)
     cleanup_jobs = []
     if mf.material_type in FILE_TYPES:
@@ -503,7 +503,7 @@ def withdraw_material(user: CurrentUser = Depends(require_student), db: Session 
     ProgressService.recompute(db, user.profile_id, cycle_id=m.cycle_id)
     db.commit()
     item = _student_access(db, user.profile_id, m, _material_item(db, m, with_history=True))
-    return ResponseUtil.success(item, message="已撤回为草稿，可修改后重新提交")
+    return ResponseUtil.success(item, message="已撤回为草稿，可增删文件后重新提交")
 
 
 # ---------- 教师 ----------
