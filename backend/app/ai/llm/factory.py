@@ -403,7 +403,7 @@ class MockLLM(BaseLLMService):
         material = ctx.get("materials") or ctx.get("检索上下文") or ""
         return (f"基于检索到的资料, 对问题回答如下:\n\n"
                 f"{ref or (str(material)[:400] if material else '') or '当前知识库中未找到直接相关内容, 建议补充材料后重试。'}\n\n"
-                f"(离线演示模式: 配置 LLM_API_KEY 后将获得真实大模型回答)")
+                "（离线演示模式。使用真实模型需在「系统设置 → AI 服务」绑定会话和向量模型，并关闭测试模式。）")
 
     @staticmethod
     def _extract_context(user: str) -> dict:
