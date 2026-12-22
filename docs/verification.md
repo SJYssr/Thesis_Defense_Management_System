@@ -96,7 +96,7 @@ Beat 按上海时区调度，每 5 秒检查待处理报告，每 15 秒检查�
 CHROMIUM_BINARY=/path/to/chromium npm run verify:office
 ```
 
-[浏览器脚本](../frontend/scripts/verify-office-browser.mjs)在内存生成 Word 和演示文稿，通过本地 Vite 验证分页、日期栏、表格、图片、外链隔离、缩放、窄屏、翻页和损坏文件后的恢复。macOS 若有 `textutil`，还会生成旧版 DOC 检查连续阅读。此脚本无需业务账号，文件归属、提交和退回另用真实 API 核对。
+GitHub CI 在前端作业中使用 Chrome 执行同一套[浏览器脚本](../frontend/scripts/verify-office-browser.mjs)。脚本在内存生成 Word 和演示文稿，通过本地 Vite 验证分页、日期栏、表格、图片、外链隔离、缩放、窄屏、翻页和损坏文件后的恢复。macOS 若有 `textutil`，还会生成旧版 DOC 检查连续阅读。此脚本无需业务账号，文件归属、提交和退回另用真实 API 核对。
 
 1. 导师上传任务书。签收前撤回换件，核实学生在未下发时无法打开，重新下发后可以预览和签收。
 2. 学生上传周报，刷新后继续提交。检查导师批阅前后指导次数，批阅前不得计次。

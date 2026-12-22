@@ -1,4 +1,4 @@
-# 日常检查覆盖后端静态检查、单元和数据库并发测试，以及前端构建、接口与会话恢复。
+# 日常检查覆盖后端静态检查、单元和数据库并发测试，以及前端构建、接口、会话恢复和原件预览。
 # 需要独立 Redis、演示数据和完整迁移的 smoke_test.py 在隔离环境单独验收。
 name: CI
 
@@ -66,7 +66,7 @@ jobs:
         run: python -m unittest discover -s ../services/practice_voice -p test_voice.py -v
 
   frontend:
-    name: 前端 · build + 契约 + 401
+    name: 前端 · build + 契约 + 401 + 原件预览
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -105,3 +105,14 @@ jobs:
           node scripts/verify-teacher-progress-reminder.mjs
           node scripts/verify-practice-recorder.mjs
           node scripts/verify-practice-reminders.mjs
+
+      - name: 准备生成测试原件的 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 用浏览器验证 Word 和演示文稿预览
+        run: |
+          grep -E '^python-(docx|pptx)==' ../backend/requirements.txt | python -m pip install -r /dev/stdin
+          export PYTHON_BINARY="$(command -v python)"
+          CHROMIUM_BINARY="$(command -v google-chrome)" npm run verify:office
