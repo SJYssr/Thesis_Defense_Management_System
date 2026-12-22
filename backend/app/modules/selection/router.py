@@ -314,7 +314,7 @@ def _review_selection(db: Session, selection_id: int, user: CurrentUser,
     task_cycle = s.cycle_id if approve and needs_task_book(db, s) else None
     if task_cycle and user.role == "ADMIN":
         notify_workflow(db, teacher_id=s.teacher_id, title="教务已通过选题，请下发任务书",
-                        content="学生完成签收后才能填写开题报告，请核对任务书内容并下发。",
+                        content="请上传任务书，预览核对后下发。学生签收后才能上传开题报告。",
                         business_type="TASK_BOOK_CYCLE", business_id=task_cycle)
     db.commit()
     return {"id": s.id, "status": s.status, "message": message, "released_count": released,

@@ -140,7 +140,7 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
         if first:
             counts["任务书下发"] = first.total
             queue.append((first.since.isoformat() if first.since else "", {
-                "title": f"任务书待下发 · {first.total} 项", "detail": "学生签收后才能填写开题报告，请先核对并下发任务书。",
+                "title": f"任务书待下发 · {first.total} 项", "detail": "学生签收后才能上传开题报告，请先核对并下发任务书原件。",
                 "route": workflow_path("TEACHER", "TASK_BOOK_CYCLE", first.cycle_id),
                 "cta": "上传任务书", "level": "high",
             }))

@@ -662,7 +662,7 @@ onMounted(async () => {
           </el-form-item>
           <el-form-item label="学校名称">
             <el-input v-model="form.school_name" maxlength="50" show-word-limit placeholder="例如：XX大学（可选）" />
-            <div class="field-hint">自动作为导出《开题报告》《任务书》《过程指导记录表》《答辩评审表》等 Word 文档的学校抬头（留空则使用通用标题）</div>
+            <div class="field-hint">用于指导记录表、答辩评审表和历史表单的 Word 导出。留空时使用通用标题，上传的原件保持不变。</div>
           </el-form-item>
         </el-form>
       </section>

@@ -19,7 +19,7 @@
 ### P1｜从选题到排期
 
 1. **阶段任务。** 任务按学年、组织范围和指导关系生效。发布和修改保留版本。用尚未开放、禁止补交和允许补交三种情况验证提交入口与后端判断一致。
-2. **指导过程。** 选题满额时释放其余待审申请。按学校设置检查任务书签收与已确认指导次数。退回后学生能查看原意见，导师复审能比较新旧版本。换题和缓答辩保留导师、教务两级审核。
+2. **指导过程。** 选题满额时释放其余待审申请。检查导师上传任务书、下发和学生签收，周报提交和批阅计次，以及三个阶段报告的[原件预览](docs/import-export.md#上传与预览原件)。退回后同名换件仍须保留旧稿和原意见。换题和缓答辩保留导师、教务两级审核。
 3. **排期与改期。** 毕业材料通过后，合格记录进入教务待排列表。校验场地、容量、学生、评委、主席和盲审回避。发布后通知到人，改期保留原因和版本并重新确认。需要二辩的学生按原席位处理。
 
 ### P2｜从评阅到正式发布
@@ -88,10 +88,10 @@
 | 十三 | 组织 | 学院、专业和班级逐级维护。按[导入手册](docs/import-export.md#批量导入师生)核对模板示例、预检结果和学生班级。 |
 | 十四 | 题目 | `graduation_topic` 记录导师、来源、提议学生、名额和状态，附件通过 `topic_attachment` 关联。 |
 | 十五 | 选题 | `topic_selection` 关联流程。审批时复核容量，换题申请另存 `topic_change_request`。 |
-| 十六 | 开题 | `opening_report` 保存来源、类型、研究内容、技术路线和进度计划等，支持按校标导出。 |
-| 十七 | 版本 | 提交产生内容快照，[版本服务](backend/app/modules/stages/revisions.py)支持核对旧稿和复审差异。 |
-| 十八 | 中期 | `midterm_report` 记录进展、问题和后续计划。实际场次另在正式答辩模块管理。 |
-| 十九 | 终期 | `final_defense` 保存终期材料。学生正式成绩单独读取 `defense_result.score`。 |
+| 十六 | 开题 | `opening_report.file_id` 关联上传的报告。预览直接读取原件，历史表单仍可按校标导出。 |
+| 十七 | 版本 | 提交后保留原件引用和内容快照。[版本服务](backend/app/modules/stages/revisions.py)支持按版本核对原件和可读文字差异。 |
+| 十八 | 中期 | `midterm_report` 关联中期原件及提取的正文。实际场次另在正式答辩模块管理。 |
+| 十九 | 终期 | `final_defense` 关联终期材料原件。学生正式成绩单独读取 `defense_result.score`。 |
 | 二十 | 毕业材料 | `graduation_material` 关联文件、查重来源、查重率和报告，审核通过后转入排期与归档流程。 |
 | 二十一 | 文件 | `sys_file` 记录归属、存储路径和 SHA-256。上传策略、文件存储与[下载权限](backend/app/shared/fileperm.py)集中处理。 |
 | 二十二 | 审核 | `review_record` 必须带学生编号。无学生维度的变更在 `operation_log` 留痕。 |
@@ -142,9 +142,9 @@
 | 五十七 | 登录 | `POST /auth/login` 登录，`GET /auth/profile` 确认身份，`POST /auth/logout` 退出。 |
 | 五十八 | 会话续期 | [会话模块](frontend/src/api/session.ts)合并并发续期。普通请求遇到 401 最多重放一次，切换账号后丢弃旧响应。 |
 | 五十九 | 接口定位 | [接口速查](docs/project-design.md#接口速查)按业务查找入口，实际请求体和必填参数见 FastAPI 的 OpenAPI 描述。 |
-| 六十 | 开题接口 | `POST /student/opening-report/submit` 提交。三类阶段路由由[路由工厂](backend/app/modules/stages/router_factory.py)统一生成。 |
-| 六十一 | 中期接口 | `POST /student/midterm/submit` 提交，`GET /student/midterm/versions` 查看历史。 |
-| 六十二 | 终期接口 | `POST /student/final-defense/submit` 提交材料。正式评委评分另走席位接口。 |
+| 六十 | 开题接口 | `POST /student/opening-report` 上传，`POST /student/opening-report/submit` 提交。三类阶段路由由[路由工厂](backend/app/modules/stages/router_factory.py)统一生成。 |
+| 六十一 | 中期接口 | `POST /student/midterm` 上传，`POST /student/midterm/submit` 提交，`GET /student/midterm/versions` 查看历史。 |
+| 六十二 | 终期接口 | `POST /student/final-defense` 上传，`POST /student/final-defense/submit` 提交材料。正式评委评分另走席位接口。 |
 | 六十三 | 毕业材料接口 | `POST /student/material/files` 上传，`PUT /student/material/plagiarism` 登记查重，`POST /student/material/submit` 提交。 |
 | 六十四 | 进度接口 | `GET /student/progress`、`GET /teacher/students/progress`、`GET /admin/progress` 分别按角色返回。 |
 | 六十五 | AI 接口 | 学生问答、Super-Agent、流程辅助和模拟答辩各有入口。管理员管理供应商、模型、提示词和日志。 |

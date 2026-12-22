@@ -33,7 +33,7 @@
 | --- | --- | --- |
 | 选题 | `PENDING → APPROVED / REJECTED / CANCELLED` | 满额释放其他待审申请。自拟课题获批时同步建立已通过的选题 |
 | 换题、缓答辩 | `PENDING_TEACHER → PENDING_ADMIN → APPROVED` | 审批可驳回，学生可在待审阶段撤回 |
-| 任务书、周报 | `DRAFT → ISSUED → ACKNOWLEDGED`，`PENDING_FEEDBACK → CONFIRMED` | 未签收的任务书可撤回修改。指导次数按已确认记录计算 |
+| 任务书、周报 | `DRAFT → ISSUED → ACKNOWLEDGED`，`PENDING_FEEDBACK → CONFIRMED` | 上传任务书后由导师下发，签收前可撤回。周报草稿不创建指导记录，提交后等待批阅，确认后计次 |
 | 报告和毕业材料 | `DRAFT → SUBMITTED → APPROVED` | 待审可撤回到草稿，驳回或要求修改分别记 `REJECTED`、`RESUBMIT_REQUIRED`，允许改后再交 |
 | 正式场次 | `DRAFT → PUBLISHED → IN_PROGRESS → FINISHED` | 草稿、已发布或进行中场次可按规则取消。改期需重新确认 |
 | 学生席位 | `SCHEDULED → ATTENDED / ABSENT / POSTPONED` | 缺席或延期可转为 `RETAKE`。确认安排与登记到场分别记录 |
@@ -60,6 +60,20 @@
 
 ## 材料与 AI
 
+### 文件归属与提交
+
+以下路径省略 `/api/v1`。页面通过 [ReportDocument](../frontend/src/components/ReportDocument.vue) 读取上传策略的 `stage_report`，选取原件后以 `multipart/form-data` 发送。用业务接口上传才能建立正确的归属。[文件服务](../backend/app/shared/report_files.py)检查格式、单文件大小和日配额，在关键操作前重新校验文件归属及摘要。上传成功与正式提交分开处理。
+
+| 业务 | 保存原件 | 确认与校验 |
+| --- | --- | --- |
+| [阶段报告](../backend/app/modules/stages/router_factory.py) | `GET /student/{stage}` 读取 `draft_key`。`POST` 同一路径，发送 `file` 和 `expected_draft`。`stage` 取 `opening-report`、`midterm` 或 `final-defense` | 用最新键作为查询参数 `expected_draft` 调用 `POST …/submit` 或 `POST …/withdraw`。`GET …/versions` 查看每次提交的原件。复审回传 `expected_version` |
+| [任务书](../backend/app/modules/taskbook/router.py) | `GET /teacher/task-books/{cycle_id}` 读取 `version_key`。`PUT` 同一路径，发送 `file` 和 `expected_version` | 下发和撤回修改分别用 `POST …/issue`、`POST …/revise`，查询参数为最新 `expected_version`。学生用 `POST /student/task-book/acknowledge` 在 JSON 中提交当前版本和可选签收意见 |
+| [周报](../backend/app/modules/guidance/router.py) | `GET /student/guidance-records` 返回 `draft_file`。`POST /student/guidance-records/file` 发送 `file`、`expected_cycle_id`、`expected_file_id`。无草稿时后者为 0 | `POST /student/guidance-records` 用 JSON 发送 `expected_cycle_id`、`file_id`、`week_no`、`guidance_date`、`mode`。提交成功后草稿转为这条周报的原件。保留导师手工登记指导、单独和批量批阅 |
+
+[权限检查](../backend/app/shared/fileperm.py)覆盖预览、原件流和下载。学生只能查看已经下发给自己的任务书。导师只能通过审核流程查看本人指导的学生已送审的文件，学生新上传的草稿仍由学生保管。受指派的非盲审评委可按流程查看已送审的阶段原件。仅有盲审席位不会取得这项权限。管理员保留管理权限。[归档下载](import-export.md#谁可以打包)单独检查身份和授权范围。
+
+[预览组件](../frontend/src/components/FilePreviewContent.vue)从 `GET /files/{id}/preview` 取得预览类型，按需从 `/inline` 获取原件。归档改走 `/archive-files/{archive_file_id}` 下的对应接口。Word 和 PPTX 由本站打包的浏览器组件读取，在禁用脚本的隔离框架中显示，阻止外链资源加载。[辅助正文](../backend/app/shared/report_preview.py)供文字对比和建议使用，排版始终来自原件。支持范围见[核对显示效果](import-export.md#核对显示效果)。
+
 ### 检索和角色助手
 
 1. [上传策略](../backend/app/shared/upload_policy.py)与[文件存储](../backend/app/shared/storage.py)统一校验文件。页面从 `GET /files/upload-policy` 获取限制。练习上传记录归属 `AI_PRACTICE`，与正式毕业材料分开。
@@ -70,7 +84,7 @@
 
 ### 学生练习材料何时就绪
 
-[来源判定](../backend/app/ai/rag/practice_sources.py)要求本人选题已通过、流程和课题匹配、材料仍有效。练习上传须属于本人当前流程。同步的阶段报告须已审核通过，内容与当前原文一致。正式材料中的论文只认最新一份符合条件的附件。索引成功还要有正数片段计数和真实存在的本人、同类型片段。
+[来源判定](../backend/app/ai/rag/practice_sources.py)要求本人选题已通过、流程和课题匹配、材料仍有效。练习上传须属于本人当前流程。同步的阶段报告须已审核通过，且与当前原件或历史表单正文一致。旧版 DOC 可预览和审核，练习索引仅接收有对应解析器的文件。正式材料中的论文只认最新一份符合条件的附件。索引成功还要有正数片段计数和真实存在的本人、同类型片段。
 
 | `practice_state` | 含义 | 学生操作 |
 | --- | --- | --- |
@@ -93,8 +107,8 @@
 
 | 业务 | 实际表和关键字段 |
 | --- | --- |
-| 选题与过程 | `graduation_cycle` 关联 `topic_selection`、`task_book`、`guidance_record` 和 `topic_change_request`。`stage_task` 存范围与时间，`stage_task_version` 存版本 |
-| 阶段提交 | `opening_report`、`midterm_report`、`final_defense` 各有版本表。`graduation_material_file` 关联 `graduation_material` 和 `sys_file` |
+| 选题与过程 | `graduation_cycle` 关联 `topic_selection`、`task_book`、`guidance_record` 和 `topic_change_request`。`task_book.file_id` 和 `guidance_record.file_id` 关联原件，`graduation_cycle.weekly_draft_file_id` 仅保存待提交周报。`stage_task` 存范围与时间，`stage_task_version` 存版本 |
+| 阶段提交 | `opening_report`、`midterm_report`、`final_defense` 及各自的版本表通过 `file_id` 关联原件。每次送审保留版本，当前记录的 `file_text` 用于辅助阅读。`graduation_material_file` 关联 `graduation_material` 和 `sys_file` |
 | 正式场次 | `defense_session.revision` 控制改期，`defense_schedule_change` 记录变更。`defense_assignment` 存 `cycle_id`、`seat_status`、`acknowledged_at`，`defense_examiner` 存教师和场内角色 |
 | 成绩 | `review_rubric` 定义评分表，`examiner_score` 保存逐版本评分，`thesis_evaluation` 保存导师和交叉评阅，`defense_result` 保存发布分、决定、评分表快照和复算明细 |
 | 归档与展馆 | `archive_package` 关联流程和结论，`archive_file` 固定文件及摘要，`archive_consent` 存授权和撤回时间，`archive_download_log` 记下载，`excellence_nomination` 存提名和审核 |

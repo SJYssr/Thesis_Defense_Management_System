@@ -12,7 +12,7 @@
 | PostgreSQL | 在同一套后端配置下比较 `.venv/bin/python -m alembic current` 与 `.venv/bin/python -m alembic heads`。先排除 `ALEMBIC_DATABASE_URL` 指向别库的情况 |
 | Redis Search | 在对应实例和数据库上执行 `PING`。已有索引时执行 `FT.INFO idx:graduation_chunks`，核对文档数量、维度与索引错误。刚创建的空环境可能尚未建索引 |
 | 文件 | 核对 API 与 Worker 实际访问同一个 `UPLOAD_DIR`。相对路径按 `backend/` 解析。通过有权限的账号下载一份材料，核对内容与文件名 |
-| 前端 | 发布 `npm run build` 生成的整个 `dist/`。深层路由刷新应回到 `index.html`，`/api/` 转发到实际后端并关闭 SSE 代理缓冲。检查 `practice-audio`、`practice-voice`、`practice-detector` 资源能加载 |
+| 前端 | 发布 `npm run build` 生成的整个 `dist/`。深层路由刷新应回到 `index.html`，`/api/` 转发到实际后端并关闭 SSE 代理缓冲。检查 `practice-audio`、`practice-voice`、`practice-detector` 资源能加载。打开一份 Word，确认 Office 预览所需的异步脚本和 Worker 来自本站，返回的是脚本而非首页 HTML |
 | 语音 | 从**业务后端所在环境**访问供应商模型清单。按[语音服务说明](../services/practice_voice/README.md)分别实测朗读与转写，再测浏览器设备 |
 
 ### 读懂健康检查
@@ -81,11 +81,27 @@ Beat 按上海时区调度，每 5 秒检查待处理报告，每 15 秒检查�
   node scripts/verify-workflow-navigation.mjs &&
   node scripts/verify-teacher-progress-reminder.mjs &&
   node scripts/verify-practice-recorder.mjs &&
-  node scripts/verify-practice-reminders.mjs
+  node scripts/verify-practice-reminders.mjs &&
+  node scripts/verify-admin-progress-csv.mjs
 )
 ```
 
 构建含 Vue 类型检查。契约脚本对照前端调用、后端路由和响应形状，动态拼接的路径仍需人工核对。[文件下载](../frontend/src/components/FileDownload.vue)会在普通文件与归档文件之间切换，[答辩音频](../frontend/src/components/PracticeMedia.vue)按会话编号和轮次拼接朗读与转写地址，见[接口速查](project-design.md#接口速查)。另可在 `frontend/` 设置 `CHROMIUM_BINARY` 指向本机 Chromium，然后执行 `node scripts/verify-live-defense-browser.mjs`。脚本使用合成设备、测试账号和本地 HTTP 替身，详见[脚本说明](../frontend/scripts/verify-live-defense-browser.mjs)。
+
+### 文件上传与浏览器预览
+
+从 `frontend/` 运行下列命令。将浏览器路径替换为本机已安装的 Chromium 或 Chrome。默认从 `../backend/.venv/bin/python` 读取后端依赖，也可用 `PYTHON_BINARY` 指定解释器。
+
+```bash
+CHROMIUM_BINARY=/path/to/chromium npm run verify:office
+```
+
+[浏览器脚本](../frontend/scripts/verify-office-browser.mjs)在内存生成 Word 和演示文稿，通过本地 Vite 验证分页、日期栏、表格、图片、外链隔离、缩放、窄屏、翻页和损坏文件后的恢复。macOS 若有 `textutil`，还会生成旧版 DOC 检查连续阅读。此脚本无需业务账号，文件归属、提交和退回另用真实 API 核对。
+
+1. 导师上传任务书。签收前撤回换件，核实学生在未下发时无法打开，重新下发后可以预览和签收。
+2. 学生上传周报，刷新后继续提交。检查导师批阅前后指导次数，批阅前不得计次。
+3. 学生上传开题报告。先检查导师无法打开草稿，再提交、退回，用同名文件重交。逐版下载并核对摘要。继续检查中期和终期的时间限制和前置条件。
+4. 分别用学生、导师、管理员和其他账号测试 `/preview`、`/inline`、`/download` 和归档 ZIP，检查直接访问旧地址时仍验证权限。排版核对见[显示效果](import-export.md#核对显示效果)。
 
 ## 隔离演示与冒烟
 
@@ -164,7 +180,16 @@ AI_TEST_MODE=mock .venv/bin/python rag_experiment.py --save "$report_dir/report.
 
 ## 2026-12-22 隔离验收记录
 
-本次使用本机临时 PostgreSQL 16.16、Redis 7.4.7 与 Search、独立上传目录、Python 3.12.14 和 Node.js 26.13.0。CI 的 Node.js 版本为 22。业务冒烟使用真实 HTTP 服务，模型使用 `AI_TEST_MODE=mock`。浏览器回归单独使用合成摄像头、麦克风及本机 HTTP 替身。
+### 原件上传与预览回归
+
+使用独立 PostgreSQL、Redis Search、上传目录和真实 HTTP 接口，AI 使用 `AI_TEST_MODE=mock`。后端 Ruff、840 项单测、4 项离线语音测试和 591 项冒烟检查通过。前端构建、298 处静态路由调用、33 条响应断言和 62 条会话断言通过。6 处动态调用另行核对文件下载、预览、原件流、朗读和转写。空库升级至 `0027_task_and_weekly`，并核对新增迁移的降级和重升。
+
+- 浏览器核对了导师下发、学生签收、周报草稿恢复与批阅计次、开题退回同名换件、历史原件、管理端复核、中期提交和终期截止拦截。
+- 本地使用 6 份 DOCX、2 份 PPTX 和 3 份 PDF 核对原件。6 份 DOCX 的正文去除空白后与预览逐字一致。开题、任务书和长表格三个样本与本机 WPS 分别为 7、3、6 页。字形与部分换行仍有差异，页数一致不等于不同设备逐像素一致。两份 PPTX 共 53 页，另用合成 DOC 验证旧格式。真实样本未纳入仓库。
+
+### 同日较早的综合验收
+
+下表保留原件上传改造前的验收数据。本次使用本机临时 PostgreSQL 16.16、Redis 7.4.7 与 Search、独立上传目录、Python 3.12.14 和 Node.js 26.13.0。CI 的 Node.js 版本为 22。业务冒烟使用真实 HTTP 服务，模型使用 `AI_TEST_MODE=mock`。浏览器回归单独使用合成摄像头、麦克风及本机 HTTP 替身。
 
 | 项目 | 本次结果 |
 | --- | --- |

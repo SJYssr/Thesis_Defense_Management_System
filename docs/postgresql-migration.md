@@ -25,7 +25,9 @@
 .venv/bin/python -m alembic current
 ```
 
-本次核对的迁移头为 [`0025_template_standards`](../backend/alembic/versions/0025_template_standards.py)。后续版本以目标提交的 `alembic heads` 输出为准。[API 启动检查](../backend/app/main.py)只确认 `alembic_version` 表有版本记录。即使服务能启动，也应核对 `current` 和 `heads` 是否一致。
+本次核对的迁移头为 [`0027_task_and_weekly`](../backend/alembic/versions/0027_task_and_weekly.py)。从 `0025_template_standards` 升级时，[`0026_report_files`](../backend/alembic/versions/0026_report_files.py) 先为开题、中期、终期及各自版本关联原件，随后迁移任务书、周报和周报草稿。新增文件引用均可为空，旧表单继续保留。升级前按锁定依赖安装 `olefile`，升级后核对历史记录、原件目录及预览权限。
+
+后续版本以目标提交的 `alembic heads` 输出为准。[API 启动检查](../backend/app/main.py)只确认 `alembic_version` 表有版本记录。即使服务能启动，也应核对 `current` 和 `heads` 是否一致。
 
 常规升级不运行 [`seed.py`](../backend/seed.py) 或 [`backfill_cycles.py`](../backend/backfill_cycles.py)。后者保留了旧流程映射，使用 MySQL 风格的索引语句并分步提交，不能在当前 PostgreSQL 库执行。已有正式成绩以 `defense_result` 为准，不用历史终期材料分补录。
 
