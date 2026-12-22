@@ -485,7 +485,11 @@ def admin_export_progress_xlsx(
     user: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """导出全校毕设进度台账 Excel(.xlsx), 含任务书/指导次数/查重率, 并写入审计日志."""
+    """管理员按学年导出进度台账，包含任务书状态、已确认指导次数和查重率。
+
+    学年缺省时使用生效学年。可按当前阶段、风险、学生姓名或学号筛选。
+    此接口不接收列表中的学院、专业和导师筛选项。
+    """
     from app.models.business import GuidanceRecord, TaskBook
     from app.shared.doc_export import build_progress_xlsx
 

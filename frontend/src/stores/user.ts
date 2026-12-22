@@ -15,7 +15,7 @@ interface UserInfo {
   title?: string
   department?: string
   grade?: string
-  /** P1-B: 登录/刷新/ /auth/me 都带该字段，true 表示仍在用初始密码 */
+  /** 登录响应和 GET /auth/profile 提供初始密码标记。续期后由前端重新读取资料。 */
   must_change_password?: boolean
   [key: string]: unknown
 }

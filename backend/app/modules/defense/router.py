@@ -1009,7 +1009,11 @@ def export_results_xlsx(
     user: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """导出正式答辩成绩总表 Excel(.xlsx), 并写入操作审计日志."""
+    """管理员按学年导出答辩成绩总表，可用 session_id 限定场次。
+
+    按席位列出各阶段记录，包含尚未汇总或未发布的结论。核对正式成绩时
+    请同时检查学年、阶段、最新结论和发布状态。
+    """
     from app.shared.cycle import academic_year_for
     from app.shared.doc_export import build_defense_results_xlsx
 
@@ -1075,7 +1079,11 @@ def export_result_docx(
     user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """导出单名学生的《正式答辩评分记录与评审签字表》Word(.docx), 盲审评委视角自动脱敏."""
+    """按正式结论编号导出答辩评审表。学生只能导出本人已发布的结论。
+
+    管理员、该生导师和本场评委可按权限导出，盲审评委视图使用匿名标识。
+    表中评委评分明细取已提交的版本。
+    """
     from app.shared import sysconfig
     from app.shared.doc_export import build_defense_score_sheet_docx
 

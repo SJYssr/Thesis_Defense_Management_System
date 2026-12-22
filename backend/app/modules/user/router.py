@@ -124,7 +124,11 @@ def download_import_template(
     _: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """生成带字段说明、示例行和院系专业参考表的 Excel(.xlsx) 导入模板."""
+    """管理员按角色下载师生导入模板，默认学生。
+
+    请替换或删除第二行示例，保留原列序，保存前选中「导入数据」工作表。
+    学院与专业按名称匹配，可查「院系专业参考」。学生班级需在导入后另行设置。
+    """
     wb = Workbook()
     ws = wb.active
     ws.title = "导入数据"
@@ -161,7 +165,12 @@ def batch_import_users(
     current: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Excel(.xlsx) 批量导入学生/教师: 支持先预检(dry_run=true)返回逐行错误报告, 再正式落库."""
+    """管理员上传师生 .xlsx 文件，单次不超过 5 MiB、表头后最多 1,000 行。
+
+    从活动工作表第二行按列位置读取。默认 `dry_run=true` 只预检。
+    传 `false` 会重新校验并创建合格行对应的账号，跳过异常行。已有账号不会被更新。
+    `preview` 最多返回 20 条，`errors` 最多返回 100 条。实际创建数见 `created_count`。
+    """
     raw_name = (file.filename or "").lower()
     if not raw_name.endswith(".xlsx"):
         raise BusinessException("请上传 .xlsx 格式的 Excel 模板文件")

@@ -85,7 +85,7 @@
 | 十 | 阶段状态 | 草稿、待审、需要修改、驳回和通过分开处理。材料通过后仍要核对正式结论。 |
 | 十一 | 阶段权限 | [流程条件](backend/app/shared/workflow.py)和[任务窗口](backend/app/shared/task_policy.py)在写入时重新检查。 |
 | 十二 | 数据库 | [模型](backend/app/models)定义字段和关系，迁移版本定义真实库升级顺序。 |
-| 十三 | 组织 | 学院、专业和班级逐级维护。批量导入师生时使用当前模板并核对组织归属。 |
+| 十三 | 组织 | 学院、专业和班级逐级维护。按[导入手册](docs/import-export.md#批量导入师生)核对模板示例、预检结果和学生班级。 |
 | 十四 | 题目 | `graduation_topic` 记录导师、来源、提议学生、名额和状态，附件通过 `topic_attachment` 关联。 |
 | 十五 | 选题 | `topic_selection` 关联流程。审批时复核容量，换题申请另存 `topic_change_request`。 |
 | 十六 | 开题 | `opening_report` 保存来源、类型、研究内容、技术路线和进度计划等，支持按校标导出。 |
