@@ -1,6 +1,6 @@
 # 生产环境部署与备份恢复验收
 
-本文记录旧 MySQL 环境的演练。当前 PostgreSQL 安装的备份与恢复命令见[数据库迁移说明](postgresql-migration.md#postgresql-备份恢复)。
+> **历史演练。** 本文保留当时的 MySQL 环境、命令和结果。当前 PostgreSQL 站点请按[备份恢复步骤](postgresql-migration.md#postgresql-备份恢复)另行验证数据库、序列和上传文件，再[核对检索索引](postgresql-migration.md#恢复检索索引)。
 
 日期：2026-10-10（Asia/Shanghai）
 

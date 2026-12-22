@@ -1,152 +1,128 @@
-# 智能毕业设计管理系统：项目设计与原型方案
+# 智能毕业设计管理系统设计与实现
 
-版本：2026-09-30。依据根目录 `roadmap.md` 的“执行版增量路线”，适用于现有 FastAPI + Vue 3 项目的下一阶段设计。本文是设计稿，不表示新增功能已上线。
+本文按当前页面、状态机、数据模型和 FastAPI 注册路由整理。操作步骤见[三角色流程](three-role-workflow.md)，开发和验收见[运行手册](verification.md)。学校的具体学年、评分表、模型绑定和实际部署版本需要在对应环境核对。
 
-## 1. 产品范围
+## 角色和入口
 
-系统服务管理员、指导教师、评委和学生。评委是教师的**业务身份**，由场次分配获得权限，不增加第四种全局登录角色。业务分为五条连续链路：选题与过程材料、阶段任务、正式答辩排期、人工评审与成绩、毕业成果归档。现有 RAG、AI 模拟答辩、AI 进度分析保留为辅助功能；AI 分数不得写入正式成绩。
+登录角色只有学生、教师、管理员。指导教师按指导关系访问学生记录，评委按场次指派获得评审权限。同一名教师可以承担不同职责。页面入口由 [Vue Router](../frontend/src/router/index.ts) 控制，服务端还会验证账号、角色、当前流程和对象归属。
 
-### 1.1 当前基线
-
-- 已有：三角色、选题、开题/中期/终期材料、毕业材料、教师审核、版本和进度、通知、AI 模拟答辩。
-- 待新增：学年流程实例、正式答辩场次、评委分配、独立评审、成绩汇总发布、成果归档与公开授权。
-- 现有 `final_defense.status` 与 `score` 只作为旧版终期**材料审核**数据；迁移时不推断它代表现场答辩结论。
-
-### 1.2 核心业务规则
-
-1. 一个学生可跨学年拥有多个流程实例，同一学年最多一个活动实例。
-2. 材料提交和审核、场次安排、现场评审是三个独立状态域。材料通过不能自动生成正式答辩成绩。
-3. 已发布场次改期必须留下前后时间、操作者和原因，并触发站内通知。
-4. 评委只能查看自己被指派场次中、评审所需的学生材料；指导教师维持现有指导关系权限。
-5. 正式成绩由服务端根据该学年配置和有效评委评分计算；评委人数不足、评分项不完整时不得发布。
-6. 毕业归档必须同时满足：正式结论通过、必交材料审核通过、最终文件版本确定。
-
-## 2. 信息架构与页面原型
-
-保留当前三角色导航与蓝白视觉基线。新增页面按下表先制作桌面与手机两种尺寸的低保真原型，再进入视觉稿。
-
-| 角色 | 新入口 | 页面主要区域 | 关键操作 |
-| --- | --- | --- | --- |
-| 学生 | 我的任务 | 截止日期、所需材料、提交状态、审核反馈 | 查看任务、进入对应材料页 |
-| 学生 | 我的答辩 | 场次时间/地点、评委名单、材料准备、改期记录 | 查看详情、确认已读、查看发布后的结论 |
-| 学生 | 毕业成果 | 归档清单、最终版本、公开范围 | 申请公开、撤回公开、下载本人资料 |
-| 教师 | 指导任务 | 按学年筛选的任务、学生完成情况 | 创建任务、提醒学生 |
-| 教师 | 评阅与答辩 | 指派给我的场次/学生、材料、评分表 | 提交评语与评分、查看自己的提交历史 |
-| 管理员 | 答辩排期 | 日历/列表、未排学生、教室与评委冲突提示 | 创建、调整、发布场次 |
-| 管理员 | 成绩复核 | 评委提交矩阵、汇总预览、异常提示 | 复核、发布、撤回发布并留痕 |
-| 管理员 | 成果归档 | 待归档/已归档、权限和下载日志 | 归档、检索、导出清单 |
-
-### 2.1 三个关键页面的低保真布局
-
-**答辩排期（管理员）**
-
-```text
-页头：学年 [选择]  阶段 [开题/中期/终期]   [+ 新建场次]
-统计：未排人数 | 未分配评委 | 时间冲突 | 已发布场次
-主区：左侧场次日历/列表 ┃ 右侧待排学生与可用评委
-场次详情抽屉：时间、地点、容量、学生、主席/评委、冲突说明、发布记录
-底部动作：保存草稿 | 校验冲突 | 发布/改期
-```
-
-**评审工作台（被指派教师）**
-
-```text
-页头：我的待评阅 / 待答辩 / 已提交
-左侧：学生与场次列表、截止时间、材料版本
-中间：论文/附件预览、指导意见、版本轨迹
-右侧：评分项、各项分值、评语、暂存与正式提交
-提交后：只读评分版本；如需修改，走“申请重开/管理员复核”
-```
-
-**我的答辩（学生）**
-
-```text
-进度条：材料审核 → 已排期 → 已答辩 → 评审中 → 结论已发布
-场次卡：日期、地点、注意事项、评委、改期记录
-材料卡：最终提交版本、状态、待补项
-结论卡：发布前显示“评审中”；发布后显示结论与可见反馈
-辅助入口：AI 模拟答辩（明确标注“练习，不计入正式成绩”）
-```
-
-### 2.2 交互状态
-
-- 空：无任务/未排期时，显示下一步责任方与预计操作，不显示空白表格。
-- 冲突：创建场次时列出教师、学生或场地的冲突对象和时间，不允许发布。
-- 逾期：任务列表与首页同时标记；允许补交与否由任务配置决定，保留提交时间。
-- 已发布成绩：学生只读；管理员撤回时必须填写原因，学生端重新显示“复核中”。
-- 手机端：排期列表改为日期分组卡片；评分表纵向排列，固定底部提交按钮。
-
-### 2.3 学生模拟答辩与材料检索
-
-1. **准备材料。** 学生在「AI 知识准备」上传报告和源码，或同步本人当前毕业流程已审核的阶段报告与正式材料。系统按登录学生、毕业流程和课题核验文档与片段归属。源码按文件与行段提取，正文按章节索引。
-2. **生成问题。** 点击开始后，系统优先复用本人材料仍然支持的口语题，也可以只生成一道首题。之后按回答逐题推进，默认最多八道正题。每轮保存对应的个人材料原文和评分要点。能核对的考点用完后，按实际题数结束。
-3. **进入现场。** 浏览器通过 HTTPS 或本机地址请求摄像头和麦克风权限，使用同一媒体流。现场显示镜头画面和状态图标。教师提问结束后开始收音，录音模块在提问期间预加载。学生流畅作答后停顿约 2.2 秒便会送去转写；遇到犹豫或句中长停顿可等待至 3 秒。浏览器优先使用已安装的增强普通话音色，也可请求已绑定的神经语音。语音服务繁忙或超时可回退到站点提供的离线普通话引擎。服务器上的 Vosk 负责转写。
-4. **评分与追问。** 现场依据刚刚的回答和个人材料决定追问或换题。答辩结束后，由后台任务依据每轮冻结的原文要点评分。服务端验证原文、学生回答引语和分值，按可核对的要点折算准确性（35 分），其余三项为逻辑（25 分）、表达（20 分）、深度（20 分）。模型可按实际回答提出一次有独立材料依据的追问，现场自动播报并继续收音。
-5. **暂停与恢复。** 离开页面、隐藏标签或设备断开会停止采集。学生可从练习记录恢复同一场次。短暂的识别故障可以重试当前录音，推进故障可用同一份转写重试。视频始终留在本机，录音用于转写，提交的文字、评分及来源保存在本人练习报告中。
-6. **练习报告。** 完成后会释放摄像头和麦克风。学生主动打开报告时可以查看后台评阅进度，生成后可逐轮查看题目、回答、材料引用和反馈。准备页另有可选的本机环境观察授权。持续无人脸、多人脸和切后台的次数仅用于复盘，评分只使用问答和材料。正式成绩仍由评委发布。
-
-项目材料引用方式参考 MockMate，按原答追问与语音交互参考 Interview Practice。环境提醒参考 Smart Exam Proctoring 的人数与切页信号，检测在浏览器内完成。[MockMate](https://github.com/JunhaoLiXD/mockmate) · [Interview Practice](https://github.com/dguywhoknows/interview-practice) · [Smart Exam Proctoring](https://github.com/CodeYoddha/smart-exam-proctoring) · [pico.js](https://github.com/nenadmarkus/picojs)
-
-## 3. 状态与流程设计
-
-| 业务对象 | 状态集合 | 允许的主要转移 |
+| 角色 | 页面入口 | 关键操作 |
 | --- | --- | --- |
-| 材料 | `NOT_SUBMITTED/DRAFT/SUBMITTED/APPROVED/REJECTED` | 保存、提交、审核、驳回后重交；复用现有引擎 |
-| 场次 | `DRAFT/READY/PUBLISHED/IN_PROGRESS/FINISHED/CANCELLED` | 草稿通过冲突校验到待发布，发布后可改期并留痕 |
-| 学生答辩席位 | `SCHEDULED/ATTENDED/ABSENT/POSTPONED/RETAKE` | 签到或缺席，延期/重答辩必须关联原因与新场次 |
-| 评委评分 | `DRAFT/SUBMITTED/REOPENED/SUPERSEDED` | 提交后锁定；复核重开产生新版本，旧版保留 |
-| 正式结论 | `PENDING/READY/UNDER_REVIEW/PUBLISHED/WITHDRAWN` | 评分齐备后复核、发布；撤回需原因 |
-| 归档包 | `PENDING/ARCHIVED/REVOKED` | 条件齐备后归档；撤回公开只改公开授权，不删除归档记录 |
+| 学生 | 「题目中心」「我的选题」「毕业设计任务书」「过程指导记录」 | 申请题目或自拟、申请换题、签收任务书、提交周报 |
+| 学生 | 「我的任务」「毕设进度」「我的答辩」「毕业成果」 | 检查门槛、提交版本、确认场次、查看正式结论、归档和授权 |
+| 学生 | 「AI 知识准备」「AI 模拟答辩」「AI 答辩报告」 | 上传或同步材料、开始或恢复练习、查看证据及建议 |
+| 教师 | 「我的题目」「选题审核」「任务书下发」「学生毕设进度」 | 处理自拟与选题，跟进学生，核对材料、周报和提醒收件人 |
+| 教师 | 「评阅与答辩」 | 受指派后查看材料、暂存或提交评分，处理指定复核 |
+| 管理员 | 「用户管理」「学年与阶段时间」「系统设置」 | 维护组织架构、导入师生、激活学年、设定业务门槛和 AI 绑定 |
+| 管理员 | 「答辩排期」「成绩复核」「成果归档」「优秀论文评选」 | 核对资格、发布场次、复核并发布正式成绩、确认归档和评优 |
+| 全部登录角色 | 「全校优秀毕设展馆」、公告、个人中心、AI 助手 | 按当前身份和作者授权获取内容 |
 
-**流程关系**：选题通过 → 阶段材料审核 → 安排正式答辩 → 评委评分 → 人工复核发布结论 → 毕业材料审核 → 成果归档。学校若要求开题与中期也有现场答辩，复用同一场次/评分模型，以 `stage` 区分，不创建三套表。
+## 流程与状态
 
-## 4. 数据设计
+### 学年和成绩归属
 
-所有新增表沿用现有 `sys_user`、`student_profile`、`teacher_profile`、`sys_file`、`review_record`、`notification`。关键外键全部指向稳定主键，时间存 UTC 或明确时区，界面按学校时区显示。
+`graduation_cycle` 以学年和学生确定毕业流程，业务记录用 `cycle_id` 关联。学校生效学年由 `academic_year_for()` 读取，未配置时按 9 月切换学年。`get_active_cycle()` 查学生当前活动流程，历史查询应明确流程编号。`latest_final_result()` 先取该流程最新的 `FINAL` 结论，再检查是否发布，撤回后不会恢复旧成绩。见[流程归属代码](../backend/app/shared/cycle.py)。
 
-| 表 | 关键字段 | 约束与用途 |
+选题、开题、中期、终期、毕业材料审核通过分别贡献 10、20、25、25、20 个百分点。[进度服务](../backend/app/shared/progress.py)单独计算是否毕业。毕业材料为 `APPROVED`、最新正式终期结论为 `PUBLISHED` 且决定为 `PASS`、归档包为 `ARCHIVED` 时，返回 `completed=true` 和 100%。其他情况最高 90%，通过 `blockers` 说明缺口。归档、正式成绩和 AI 练习分别存储。
+
+### 可执行的状态变化
+
+下表列出日常办理路径，完整的起点、目标、角色和副作用见[状态机](../backend/app/shared/state_machine.py)。预检、只读预览和通知本身都不会替用户批准业务。
+
+| 对象 | 主要路径 | 边界 |
 | --- | --- | --- |
-| `graduation_cycle` | `id, academic_year, student_id, topic_id, teacher_id, status` | `UNIQUE(academic_year, student_id)`；一届一流程 |
-| `stage_task` | `id, cycle_scope, stage, title, requirements_json, opens_at, due_at, late_policy` | 按学年/学院/专业/班级指定范围；版本化修改 |
-| `defense_session` | `id, academic_year, stage, starts_at, ends_at, location, capacity, status, revision` | `starts_at < ends_at`；发布前做冲突校验 |
-| `defense_assignment` | `id, session_id, cycle_id, seat_status, attendance_status` | 一场次一学生一个有效席位；重答辩可新建席位 |
-| `defense_examiner` | `id, session_id, teacher_id, examiner_role` | 一场次教师不重复；角色含 `CHAIR/EXAMINER/REVIEWER` |
-| `review_rubric` | `id, academic_year, college_id, stage, version, min_examiners, weights_json` | 启用后冻结版本；权重合计 100% |
-| `examiner_score` | `id, assignment_id, examiner_id, rubric_version, scores_json, comment, status, version` | 每评委每席位仅一个有效提交版本；保留旧版 |
-| `defense_result` | `id, assignment_id, score, decision, status, published_at, rubric_snapshot` | 汇总可复算；发布、撤回留操作日志 |
-| `archive_package` | `id, cycle_id, result_id, status, archived_at, visibility` | 一流程一个有效归档包；默认私有 |
-| `archive_file` | `id, package_id, file_id, file_role, version, sha256` | 固定最终文件快照；下载统一走授权接口 |
-| `archive_consent` | `id, package_id, student_user_id, visibility, consented_at, revoked_at` | 公开授权单独记录，可撤回 |
+| 选题 | `PENDING → APPROVED / REJECTED / CANCELLED` | 满额释放其他待审申请。自拟课题获批时同步建立已通过的选题 |
+| 换题、缓答辩 | `PENDING_TEACHER → PENDING_ADMIN → APPROVED` | 审批可驳回，学生可在待审阶段撤回 |
+| 任务书、周报 | `DRAFT → ISSUED → ACKNOWLEDGED`，`PENDING_FEEDBACK → CONFIRMED` | 未签收的任务书可撤回修改。指导次数按已确认记录计算 |
+| 报告和毕业材料 | `DRAFT → SUBMITTED → APPROVED` | 待审可撤回到草稿，驳回或要求修改分别记 `REJECTED`、`RESUBMIT_REQUIRED`，允许改后再交 |
+| 正式场次 | `DRAFT → PUBLISHED → IN_PROGRESS → FINISHED` | 草稿、已发布或进行中场次可按规则取消。改期需重新确认 |
+| 学生席位 | `SCHEDULED → ATTENDED / ABSENT / POSTPONED` | 缺席或延期可转为 `RETAKE`。确认安排与登记到场分别记录 |
+| 评委评分 | `DRAFT → SUBMITTED → REOPENED → SUPERSEDED` | 提交即锁定。复核时旧版留存，由对应评委提交新版本 |
+| 正式结论 | `PENDING → READY → PUBLISHED` | 撤回为 `WITHDRAWN`，重开评委评分可进入 `UNDER_REVIEW`，待复核时向学生隐藏旧分 |
+| 归档包 | `PENDING → ARCHIVED` | 退回或撤销后为 `REVOKED`，重报复用原包。撤回公开授权只更新授权记录 |
+| 推优 | `NOMINATED → APPROVED / REJECTED` | 退回后可重报，已评奖项需明确执行撤奖 |
+| AI 练习 | `CREATED → RUNNING → FINISHED` | 现场练习结束后报告另有 `pending / ready / failed` 状态 |
 
-**迁移顺序**：先加 `graduation_cycle` 并为现有学生创建当前学年实例；再为现有业务表补 `cycle_id`、回填与复核；之后切换读取和唯一约束；最后加入排期/评审/归档表。迁移期间保留旧字段读取兼容，确认数据一致后才移除旧唯一约束。历史 `final_defense.score` 作为旧材料评分保留，不写入 `defense_result`。
+### 正式答辩的四次核对
 
-## 5. API 草案
+1. **资格核对。** 毕业材料已通过且尚无未取消终期席位的学生进入教务待排队列。[资格清单](../backend/app/modules/defense/eligibility.py)另行核对选题、任务书、已确认指导次数和阶段材料。开题场次要求开题已交，中期场次要求开题已通过且中期已交，终期场次要求开题和中期均通过、终期已交并核对查重。这里的已交包括已通过。待排移交入口写入时还会核对学生是否仍在队列内。缺席、延期和需要重答辩的记录走二辩候选。
+2. **发布场次。** [场次预检](../backend/app/modules/defense/service.py)检查教师时间、学生时间、场地、容量和主席。缺评委或主席、存在冲突会阻止发布。没有学生、缺评分表或小组人数低于评分表要求时给出提示。发布时重新检查名单和冲突。盲审场次要求导师回避，面向盲审评委的视图使用匿名编号和替代文件名，文件正文仍需提交人自行检查。
+3. **评委提交。** [待办查询](../backend/app/shared/defense_queue.py)按已到场席位区分评委本人待交和教务待核对。所有应交评分提交且无待重交时进入教务待办。评委只能写自己的评分，管理员可指定重开并填写原因。
+4. **教务发布。** [成绩预览](../backend/app/modules/defense/score_workflow.py)返回 `publishable`、`context_key`、缺项和复核信息。正式发布要求场次进行中或已结束、学生到场、有效评委数达到评分表下限、分数可算且指定复核已重交。即使其他评委人数足够也不能跳过指定复核。服务端重新计算，预览变化时拒绝沿用旧确认。学生只在发布后看到正式分数。
 
-路径均以 `/api/v1` 开头，沿用现有统一响应格式。列表支持 `academic_year, stage, status, college_id, keyword, page, size`。
+### 评分怎么算
 
-| 方法与路径 | 调用方 | 作用 |
+[评分服务](../backend/app/modules/defense/service.py)优先读取已固定的评分表版本，新评分按学年和阶段选择学院专用表或通用表。每位评委只取最新有效提交。非本场评委、席位未到场或缺评分项的记录在预览中列为排除样本，缺项不补零。
+
+- 各项先求有效评分的平均值，保留两位小数，再按评分表权重汇总。启用去极值且至少三份有效评分时，**每个评分项**各去掉一个最高值和最低值。
+- 默认按答辩组汇总。启用三方总评时只对终期生效，默认权重为导师 30%、交叉评阅人 20%、答辩组 50%。总权重须为 100%，正权重的论文评阅缺分会阻止发布。
+- 从原始总分分别计算一位小数的精确分和整数发布分，使用 `ROUND_HALF_UP`。当前按整数发布分与评分表及格线比较。举例，原始总分 59.49 的一位小数显示值为 59.5，整数发布分为 59，及格线 60 时未通过。
+
+## 材料与 AI
+
+### 检索和角色助手
+
+1. [上传策略](../backend/app/shared/upload_policy.py)与[文件存储](../backend/app/shared/storage.py)统一校验文件。页面从 `GET /files/upload-policy` 获取限制。练习上传记录归属 `AI_PRACTICE`，与正式毕业材料分开。
+2. 解析器提取正文、章节或源码行段。[源码 ZIP 解析器](../backend/app/ai/document/source_archive.py)跳过依赖、构建产物及部分敏感文件，只在额度内提取代码片段。上传前应自行移除密钥和隐私数据。PostgreSQL 保存片段、嵌入和 [Redis 投影任务](../backend/app/ai/rag/vector_projection.py)。写入 Redis 失败可按已保存向量补建，替换向量模型则需重新嵌入。
+3. [混合检索器](../backend/app/ai/rag/retriever.py)合并 Redis Search 向量候选和 BM25 倒排候选，用倒数排名融合（RRF）排序。可用时再精排。精排不可用时沿用融合顺序。向量查询有 PostgreSQL 余弦降级路径，不能据一次成功问答判断 Redis 索引完整。
+4. [学生问答页](../frontend/src/views/student/AiChat.vue)可切换多步检索。教师、管理员助手和[侧栏助手](../frontend/src/components/AiCopilotDrawer.vue)使用 Super-Agent 流式入口。服务端按角色裁剪工具，根据问题选择流程、检索或备考方向。Agent-RAG 通过 JSON 动作调用只读工具，校验来源编号，受总步数、检索轮数、超时和上下文预算限制。写入审批结果、发送提醒等操作仍需本人确认。
+5. 五类能力的供应商和模型由 [运行时配置](../backend/app/ai/runtime_config.py)解析。供应商位于 `ai_provider`，绑定键在 `system_config`，会话、向量、精排、答辩语音、回答转写分别解析。调用失败时在对应页面查看原因，业务审批仍可手动办理。
+
+### 学生练习材料何时就绪
+
+[来源判定](../backend/app/ai/rag/practice_sources.py)要求本人选题已通过、流程和课题匹配、材料仍有效。练习上传须属于本人当前流程。同步的阶段报告须已审核通过，内容与当前原文一致。正式材料中的论文只认最新一份符合条件的附件。索引成功还要有正数片段计数和真实存在的本人、同类型片段。
+
+| `practice_state` | 含义 | 学生操作 |
 | --- | --- | --- |
-| `GET/POST /stage-tasks`、`GET /stage-tasks/mine` | 管理员/教师；学生查询 | 任务配置与我的待办 |
-| `GET/POST /defense-sessions`、`PATCH /defense-sessions/{id}` | 管理员 | 场次草稿与修改 |
-| `POST /defense-sessions/{id}/validate`、`POST /defense-sessions/{id}/publish` | 管理员 | 冲突检查与发布 |
-| `GET /defense-sessions/mine` | 学生/教师 | 仅返回本人或被指派场次 |
-| `GET/PUT /defense-assignments/{id}/review` | 被指派评委 | 查看授权材料、暂存评审 |
-| `POST /defense-assignments/{id}/scores/submit` | 被指派评委 | 提交并锁定评分版本 |
-| `GET /defense-results/{id}/preview`、`POST /defense-results/{id}/publish` | 管理员 | 复算汇总、发布结论 |
-| `POST /archive-packages`、`GET /archive-packages` | 管理员/授权用户 | 创建、检索归档 |
-| `POST /archive-packages/{id}/consent`、`DELETE /archive-packages/{id}/consent` | 学生本人 | 授权或撤回公开 |
-| `GET /archive-files/{id}/download` | 授权用户 | 权限过滤后下载并记日志 |
+| `READY` | `practice_eligible=true`，当前文档可以用于练习 | 可以主动开始新练习，无需等其余材料全部完成 |
+| `PENDING` | 等待、处理中、向量待补建或失败但已安排重试 | 保持页面可见，等待自动更新 |
+| `FAILED` | 失败且没有下一次重试时间 | 在知识准备页查看原因，重试索引或替换原件 |
+| 空值 | 当前文档未满足可追踪来源或真实片段条件 | 核对选题、材料归属、报告版本和索引记录 |
 
-提交类接口携带幂等键；并发修改场次用 `revision` 乐观锁。`validate` 只供预览，`publish` 在同一事务中**再次检查**冲突、容量和评委人数。分页查询和文件下载必须在服务端按对象权限过滤。
+[前端跟踪逻辑](../frontend/src/utils/usePracticeMaterials.ts)从 2 秒开始逐步放缓，最长间隔 30 秒。知识准备页跟踪列表内尚在索引的文档，模拟答辩大厅只跟踪本期可用来源中的等待项。隐藏页面、进入练习或会话失效时暂停，回到可见页面或重新聚焦时补查。状态变化不会自动请求设备权限或创建会话。
 
-## 6. 交付顺序和验收
+### 从摄像头到报告
 
-| 里程碑 | 交付物 | 必须通过的场景 |
-| --- | --- | --- |
-| P0 | 流程实例、状态口径、迁移脚本、旧页面文案调整 | 旧数据可读；材料通过不显示正式答辩通过 |
-| P1 | 任务中心、排期台、我的答辩、通知 | 教师/学生/场地时间冲突不能发布；改期可追溯 |
-| P2 | 评审工作台、评分配置、成绩复核与发布 | 人数不足不能发布；复算一致；越权评委访问失败 |
-| P3 | 归档检索、授权与撤回、下载日志 | 私有论文无法直链下载；撤回公开即时生效 |
-| P4 | 移动端适配、统计、备份恢复与回归测试 | 学生从选题到归档完整走通；关键权限与状态自动验证 |
+学生主动开始后，浏览器在 HTTPS 或本机安全上下文中请求摄像头和麦克风。现场会话使用 `request_id` 区分启动请求，默认上限 8 道主问题。服务优先复用仍有本人材料依据的口语题，也可只生成首题，后续按回答追问或换题。考点用完可提前结束。
 
-正式开发前须与学校确认评分标准、每场最少评委数、指导教师是否回避、材料补交政策、论文公开授权文案。这些是配置或制度输入，不能从参考仓库推断。
+每轮保存当时的材料原文和评分要点。摄像头画面留在本机，录音交给绑定的转写服务。可选的镜头人数和切页提醒只供复盘。页面隐藏或设备断开时停止采集，可从本人记录恢复。每轮答复按 `turn_no` 推进。练习结束后后台评阅并生成报告，正式成绩不受影响。
+
+[现场练习报告](../backend/app/ai/defense/service.py)按知识准确性 35 分、逻辑完整性 25 分、表达清晰度 20 分、技术深度 20 分分别计分。系统核对逐题依据，取主问题得分的平均值并取整，追问单列反馈。逐题评分成功而文字总评不可用时，可用已有评分生成摘要。报告任务整体失败则由学生明确重试。设备与故障复验见[语音服务说明](../services/practice_voice/README.md)。
+
+## 数据模型对照
+
+| 业务 | 实际表和关键字段 |
+| --- | --- |
+| 选题与过程 | `graduation_cycle` 关联 `topic_selection`、`task_book`、`guidance_record` 和 `topic_change_request`。`stage_task` 存范围与时间，`stage_task_version` 存版本 |
+| 阶段提交 | `opening_report`、`midterm_report`、`final_defense` 各有版本表。`graduation_material_file` 关联 `graduation_material` 和 `sys_file` |
+| 正式场次 | `defense_session.revision` 控制改期，`defense_schedule_change` 记录变更。`defense_assignment` 存 `cycle_id`、`seat_status`、`acknowledged_at`，`defense_examiner` 存教师和场内角色 |
+| 成绩 | `review_rubric` 定义评分表，`examiner_score` 保存逐版本评分，`thesis_evaluation` 保存导师和交叉评阅，`defense_result` 保存发布分、决定、评分表快照和复算明细 |
+| 归档与展馆 | `archive_package` 关联流程和结论，`archive_file` 固定文件及摘要，`archive_consent` 存授权和撤回时间，`archive_download_log` 记下载，`excellence_nomination` 存提名和审核 |
+| AI 与后台任务 | `ai_document`、`ai_document_chunk` 和 `vector_projection_job` 管材料索引。`ai_defense_session`、`ai_defense_turn`、`ai_defense_observation` 记录练习、回答和观察。正式答辩使用独立表 |
+
+新库和升级均以 [Alembic 迁移](../backend/alembic/versions)为准。旧版 `final_defense.score` 属于历史材料数据，不能推断正式通过。历史流程回填工具和跨数据库迁移的使用范围见[迁移手册](postgresql-migration.md)。
+
+## 接口速查
+
+以下路径省略 `/api/v1`。参数和请求体以运行中的 `/openapi.json` 为准。列表筛选字段因接口而异，常用分页参数为 `page`、`page_size`。文件下载、流式事件与健康检查不套用普通 JSON 响应格式。
+
+| 操作 | 主要方法和相对路径 |
+| --- | --- |
+| 账号与组织 | `GET /admin/org/tree`、`GET /admin/users/import-template`、`POST /admin/users/batch-import` |
+| 选题与任务 | `POST /student/topics/propose`、`POST /student/selections`、`GET /stage-tasks/mine`、`POST /student/task-book/acknowledge` |
+| 报告与材料 | `POST /student/opening-report/submit`、`GET /teacher/opening-reports/{report_id}/diff`、`POST /student/material/submit`、`GET /student/progress` |
+| 排期 | `GET /defense-sessions/eligibility-check`、`POST /defense-sessions/{session_id}/validate`、`POST /defense-sessions/{session_id}/publish`、`GET /defense-sessions/mine` |
+| 席位与评审 | `POST /defense-assignments/{assignment_id}/acknowledge`、`PUT /defense-assignments/{assignment_id}/review`、`POST /defense-assignments/{assignment_id}/scores/submit` |
+| 汇总与复核 | `GET /defense-assignments/{assignment_id}/result-preview`、`POST /defense-assignments/{assignment_id}/publish-result`、`POST /examiner-scores/{score_id}/reopen`、`POST /defense-results/{result_id}/withdraw` |
+| 归档 | `GET /student/archive/eligibility`、`POST /student/archive/packages`、`POST /archive-packages/{package_id}/approve`、`POST /archive-packages/{package_id}/return` |
+| 授权与推优 | `POST /archive-packages/{package_id}/consent`、`DELETE /archive-packages/{package_id}/consent`、`POST /excellence/nominate`、`GET /excellence/showcase` |
+| AI 配置 | `GET /admin/ai/overview`、`POST /admin/ai/providers/{provider_id}/refresh`、`PUT /admin/ai/bindings` |
+| 助手与检索 | `POST /ai/chat/stream`、`POST /ai/super-agent/stream`、`POST /ai/workflow-assist/stream`、`POST /ai/admin/rag/evaluate` |
+| 练习材料 | `POST /ai/defense/materials`、`POST /ai/documents/index-reports`、`GET /ai/documents`、`POST /ai/documents/{document_id}/index` |
+| 原件下载 | `GET /files/{file_id}/download`、`GET /archive-files/{archive_file_id}/download` |
+| 逐轮音频 | `GET /ai/defense/sessions/{session_id}/turns/{turn_no}/speech`、`POST /ai/defense/sessions/{session_id}/turns/{turn_no}/transcription` |
+| 现场与报告 | `POST /ai/defense/live/start`、`POST /ai/defense/sessions/{session_id}/live/advance`、`GET /ai/defense/sessions/{session_id}/report`、`POST /ai/defense/sessions/{session_id}/report/retry` |
+
+## 设计参考
+
+[三角色流程](three-role-workflow.md#github-项目对照)保留开源参考和实际取舍。模拟答辩设计还参考了 [MockMate](https://github.com/JunhaoLiXD/mockmate) 的材料引用、[Interview Practice](https://github.com/dguywhoknows/interview-practice) 的语音追问、[Smart Exam Proctoring](https://github.com/CodeYoddha/smart-exam-proctoring) 的环境提醒和 [pico.js](https://github.com/nenadmarkus/picojs) 的本地检测。希望复现时以本仓库的[自动验收](verification.md)与[三角色人工复验](three-role-workflow.md#如何复验)为准。

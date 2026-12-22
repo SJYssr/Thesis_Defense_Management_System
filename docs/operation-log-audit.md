@@ -1,5 +1,7 @@
 # 操作日志核查（2026-10-01，开发演示库）
 
+> **历史样本。** 文中的条数、时间缺失与结论只针对当日演示库。当前管理员可通过 `GET /api/v1/admin/operation-logs` 查询操作记录，归档下载还需核对 `archive_download_log`。见[归档与授权](three-role-workflow.md)。
+
 本次只读核查了开发演示库的 `operation_log`、`defense_schedule_change`、`defense_result`、`archive_package` 和 `archive_download_log`。`operation_log` 有 5 条：`PUBLISH_SESSION` 1 条、`SUBMIT_SCORE` 2 条、`PUBLISH_RESULT` 1 条、`WITHDRAW_RESULT` 1 条；场次改期记录 1 条、正式结论 2 条、归档包 1 条、下载日志 3 条。这些是各表的当前数量，不能据此断言不同表的每条记录一一对应。
 
 5 条历史操作日志的 `created_at` 全为空，无法可靠确定操作时间或完整先后顺序；不补造历史时间。列表会显示“未记录”，日期筛选无法命中这些记录。部分业务表自身保存了时间字段，但它们不是缺失的操作日志时间戳。现有演示数据不能作为完整的审计追踪证明。
