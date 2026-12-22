@@ -3,7 +3,7 @@
     <header class="page-head">
       <div>
         <h1>过程指导记录与周报批阅</h1>
-        <p>批阅指导学生提交的周报进展，或主动登记线上/线下过程指导记录</p>
+        <p>批阅指导学生提交的周报文件，或主动登记线上、线下指导记录</p>
       </div>
       <div class="head-actions">
         <el-input v-model="query.keyword" @input="keywordChanged" placeholder="搜索学生姓名 / 学号 / 内容" clearable style="width: 230px" @keyup.enter="onSearch" />
@@ -46,8 +46,14 @@
         <el-table-column label="方式" width="94" align="center">
           <template #default="{ row }"><span class="mode-chip">{{ row.mode_cn }}</span></template>
         </el-table-column>
-        <el-table-column label="学生进展说明" min-width="230">
-          <template #default="{ row }"><div class="wrap-text">{{ row.student_summary || '—' }}</div></template>
+        <el-table-column label="周报 / 指导记录" min-width="230">
+          <template #default="{ row }">
+            <div v-if="row.file" class="cell-stack">
+              <span class="wrap-text">{{ row.file.original_name }}</span>
+              <FileDownload :key="row.file.file_id" :file-id="row.file.file_id" :filename="row.file.original_name" />
+            </div>
+            <div v-else class="wrap-text">{{ row.student_summary || '—' }}</div>
+          </template>
         </el-table-column>
         <el-table-column label="导师指导意见" min-width="220">
           <template #default="{ row }">
@@ -78,11 +84,12 @@
     </div>
 
     <!-- 批阅确认弹窗 -->
-    <el-dialog v-model="confirmVisible" :title="`批阅 ${confirmTarget?.student_name || ''} · 第 ${confirmTarget?.week_no || ''} 周周报`" width="560px" append-to-body destroy-on-close>
-      <div class="quote-box">{{ confirmTarget?.student_summary }}</div>
+    <el-dialog v-model="confirmVisible" :title="`批阅 ${confirmTarget?.student_name || ''} · 第 ${confirmTarget?.week_no || ''} 周周报`" width="min(900px, 96vw)" top="4vh" append-to-body destroy-on-close>
+      <ReportDocument v-if="confirmTarget?.file" label="周报" :file="confirmTarget.file" />
+      <div v-else class="quote-box">{{ confirmTarget?.student_summary }}</div>
       <el-alert v-if="stale" type="warning" :closable="false" title="这份周报已在其他窗口批阅。已保留原评语，下方草稿未提交，可复制保存。" />
       <AiDraftSuggestion
-        v-else-if="confirmVisible && !saving && confirmTarget?.status === 'PENDING_FEEDBACK'"
+        v-else-if="confirmVisible && !saving && confirmTarget?.student_summary && confirmTarget?.status === 'PENDING_FEEDBACK'"
         :key="confirmTarget.id" v-model="confirmFeedback" scene="guidance_feedback"
         title="周报指导意见" @stale="alreadyReviewed" :limit="4000" :auto="true" :payload="{ record_id: confirmTarget.id }"
       />
@@ -148,6 +155,8 @@
 import { useReviewTarget } from '@/utils/useReviewTarget'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import FileDownload from '@/components/FileDownload.vue'
+import ReportDocument from '@/components/ReportDocument.vue'
 import { guidanceApi } from '@/api/business'
 import AiDraftSuggestion from '@/components/AiDraftSuggestion.vue'
 import { useReviewList } from '@/utils/reviewList'

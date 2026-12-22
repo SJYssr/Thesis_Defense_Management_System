@@ -1,4 +1,4 @@
-"""TaskBook 模块: 导师下发毕业设计任务书、学生签收与 Word(.docx) 导出."""
+"""TaskBook 模块: 导师下发毕业设计任务书、学生签收与历史表单导出."""
 from __future__ import annotations
 
 import io
@@ -9,7 +9,7 @@ from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Form, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -26,38 +26,24 @@ from app.core.response import ResponseUtil
 from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationTopic, TaskBook
 from app.models.enums import BusinessType
+from app.models.system import SysFile
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.modules.taskbook.version import task_book_version
 from app.shared import audit, sysconfig
 from app.shared import state_machine as sm
 from app.shared.cycle import get_active_cycle
 from app.shared.query import paginate
+from app.shared.report_files import describe, release_draft, store_report, verify_original
 from app.shared.workflow_notifications import notify_workflow
 
 router = APIRouter(tags=["TaskBook"])
 
 STATUS_CN = {
-    "NOT_CREATED": "待起草",
+    "NOT_CREATED": "待上传",
     "DRAFT": "草稿",
     "ISSUED": "已下发待签收",
     "ACKNOWLEDGED": "学生已签收",
 }
-
-
-class TaskBookScheduleItem(BaseModel):
-    seq: int = Field(ge=1, le=50)
-    date_range: str = Field(default="", max_length=100)
-    tasks: str = Field(default="", max_length=2000)
-
-
-class TaskBookSaveRequest(BaseModel):
-    expected_version: str | None = Field(default=None, min_length=64, max_length=64)
-    issue_now: bool = Field(default=False, strict=True)
-    main_tasks: str | None = Field(default=None, max_length=8000)
-    basic_requirements: str | None = Field(default=None, max_length=8000)
-    schedule_arrangement: str | None = Field(default=None, max_length=8000)
-    schedule_items: list[TaskBookScheduleItem] | None = Field(default=None, max_length=20)
-    reference_materials: str | None = Field(default=None, max_length=8000)
 
 
 class TaskBookAckRequest(BaseModel):
@@ -92,8 +78,6 @@ def _cycle_context(db: Session, cycle: GraduationCycle) -> dict:
 
 
 def _parse_schedule_items(tb: TaskBook | None) -> list[dict]:
-    from app.shared.terminology import DEFAULT_TASK_BOOK_SCHEDULE_ITEMS
-
     if tb is not None and tb.schedule_items_json:
         try:
             parsed = json.loads(tb.schedule_items_json)
@@ -109,26 +93,23 @@ def _parse_schedule_items(tb: TaskBook | None) -> list[dict]:
                 ]
         except (TypeError, ValueError):
             pass
-    if tb is None:
-        return [dict(it) for it in DEFAULT_TASK_BOOK_SCHEDULE_ITEMS]
     return []
 
 
 def _task_book_payload(db: Session, cycle: GraduationCycle, tb: TaskBook | None) -> dict:
-    from app.shared.terminology import DEFAULT_TASK_BOOK_SCHEDULE_ITEMS, schedule_items_to_text
-
     ctx = _cycle_context(db, cycle)
     status = tb.status if tb is not None else "NOT_CREATED"
     schedule_items = _parse_schedule_items(tb)
     return {
         **ctx,
         "id": tb.id if tb else None,
+        "file": describe(db.get(SysFile, tb.file_id)) if tb and tb.file_id else None,
         "version_key": task_book_version(cycle, tb, ctx),
         "status": status,
         "status_cn": STATUS_CN.get(status, status),
-        "main_tasks": tb.main_tasks if tb else (ctx["topic_description"] or ""),
-        "basic_requirements": tb.basic_requirements if tb else (ctx["topic_requirements"] or ""),
-        "schedule_arrangement": tb.schedule_arrangement if tb else schedule_items_to_text(DEFAULT_TASK_BOOK_SCHEDULE_ITEMS),
+        "main_tasks": tb.main_tasks if tb else None,
+        "basic_requirements": tb.basic_requirements if tb else None,
+        "schedule_arrangement": tb.schedule_arrangement if tb else None,
         "schedule_items": schedule_items,
         "reference_materials": tb.reference_materials if tb else "",
         "issued_at": tb.issued_at.isoformat() if tb and tb.issued_at else None,
@@ -156,10 +137,12 @@ def _require_cycle_access(db: Session, cycle_id: int, user: CurrentUser, *, allo
 def _locked_book(db: Session, cycle_id: int, user: CurrentUser, expected_version: str | None, *, signing: bool = False):
     # 先锁归属行；首次起草时没有任务书行，单独锁子表无法防止两个窗口同时新建。
     cycle = _require_cycle_access(db, cycle_id, user, allow_student=signing, lock=True)
-    if user.role == "STUDENT" and cycle.status != "ACTIVE":
+    if cycle.status != "ACTIVE" or cycle.teacher_id is None:
         raise ConflictException("毕业流程已切换，请重新核对任务书")
     tb = db.scalar(select(TaskBook).where(TaskBook.cycle_id == cycle.id)
                    .with_for_update().execution_options(populate_existing=True))
+    if tb and tb.file_id and not expected_version:
+        raise ConflictException("请刷新后核对最新任务书原件")
     if expected_version is not None and expected_version != task_book_version(cycle, tb, _cycle_context(db, cycle)):
         raise ConflictException("任务书或课题已更新，请重新核对内容后再操作")
     return cycle, tb
@@ -217,58 +200,37 @@ def get_teacher_task_book(
 
 
 @router.put("/teacher/task-books/{cycle_id}")
-def save_task_book(
+def upload_task_book(
     cycle_id: int,
-    body: TaskBookSaveRequest,
+    file: UploadFile,
+    expected_version: str = Form(min_length=64, max_length=64),
     user: CurrentUser = Depends(require_teacher_or_admin),
     db: Session = Depends(get_db),
 ):
-    from app.shared.terminology import schedule_items_to_text
-
-    cycle, tb = _locked_book(db, cycle_id, user, body.expected_version)
-    items_dicts = [it.model_dump() for it in body.schedule_items] if body.schedule_items is not None else None
-    derived_schedule = (
-        schedule_items_to_text(items_dicts)
-        if items_dicts is not None and not (body.schedule_arrangement or "").strip()
-        else body.schedule_arrangement
-    )
-    if tb is None:
-        tb = TaskBook(
-            cycle_id=cycle.id,
-            student_id=cycle.student_id,
-            teacher_id=cycle.teacher_id,
-            topic_id=cycle.topic_id,
-            status="DRAFT",
-            main_tasks=body.main_tasks,
-            basic_requirements=body.basic_requirements,
-            schedule_arrangement=derived_schedule,
-            schedule_items_json=json.dumps(items_dicts, ensure_ascii=False) if items_dicts is not None else None,
-            reference_materials=body.reference_materials,
-        )
-        db.add(tb)
+    """只写入原件草稿，预览核对后显式下发。"""
+    cycle, tb = _locked_book(db, cycle_id, user, expected_version)
+    if tb and tb.status != "DRAFT":
+        raise BusinessException("任务书已下发，未签收前可先撤回再换件")
+    with store_report(db, file, user.id, "STAGE_TASK_BOOK") as (record, _):
+        if tb is None:
+            tb = TaskBook(cycle_id=cycle.id, student_id=cycle.student_id, status="DRAFT")
+            db.add(tb)
+        previous_id = tb.file_id
+        tb.teacher_id, tb.topic_id = cycle.teacher_id, cycle.topic_id
+        tb.main_tasks = tb.basic_requirements = tb.schedule_arrangement = None
+        tb.schedule_items_json = tb.reference_materials = None
+        tb.file_id = record.id
         db.flush()
-    else:
-        if tb.status != "DRAFT":
-            raise BusinessException("当前状态不允许直接编辑，若已下发且学生未签收请先撤回修改")
-        if body.main_tasks is not None:
-            tb.main_tasks = body.main_tasks
-        if body.basic_requirements is not None:
-            tb.basic_requirements = body.basic_requirements
-        if items_dicts is not None:
-            tb.schedule_items_json = json.dumps(items_dicts, ensure_ascii=False)
-            tb.schedule_arrangement = derived_schedule or schedule_items_to_text(items_dicts)
-        elif body.schedule_arrangement is not None:
-            tb.schedule_arrangement = body.schedule_arrangement
-        if body.reference_materials is not None:
-            tb.reference_materials = body.reference_materials
-    sm.transition(db, sm.TASK_BOOK, tb, "save", user)
-    audit.record(db, user, "TASK_BOOK", "SAVE_TASK_BOOK", commit=False,
-                 detail={"task_book_id": tb.id, "cycle_id": cycle.id, "student_id": cycle.student_id})
-    if body.issue_now:
-        _issue(db, cycle, tb, user)
-    db.commit()
-    return ResponseUtil.success(_task_book_payload(db, cycle, tb),
-                                message="任务书已下发给学生" if body.issue_now else "任务书草稿已保存")
+        record.business_id = tb.id
+        sm.transition(db, sm.TASK_BOOK, tb, "save", user)
+        if previous_id:
+            release_draft(db, previous_id, "STAGE_TASK_BOOK", tb.id)
+        audit.record(db, user, "TASK_BOOK", "SAVE_TASK_BOOK", commit=False,
+                     detail={"task_book_id": tb.id, "cycle_id": cycle.id, "student_id": cycle.student_id,
+                             "file_id": record.id})
+        result = _task_book_payload(db, cycle, tb)
+        db.commit()
+    return ResponseUtil.success(result, message="任务书已上传，请核对后下发")
 
 
 @router.post("/teacher/task-books/{cycle_id}/issue")
@@ -284,11 +246,16 @@ def issue_task_book(
     return ResponseUtil.success(_task_book_payload(db, cycle, tb), message="任务书已下发给学生")
 
 
+def _verify_book(db: Session, cycle: GraduationCycle, tb: TaskBook) -> None:
+    if (tb.student_id, tb.teacher_id, tb.topic_id) != (cycle.student_id, cycle.teacher_id, cycle.topic_id):
+        raise ConflictException("任务书与当前课题或导师不一致，请核对后重新上传")
+    verify_original(db, tb.file_id, "STAGE_TASK_BOOK", tb.id)
+
+
 def _issue(db: Session, cycle: GraduationCycle, tb: TaskBook | None, user: CurrentUser) -> None:
-    if tb is None:
-        raise BusinessException("请先填写并保存任务书内容后再下发")
-    if not (tb.main_tasks or "").strip() or not (tb.basic_requirements or "").strip():
-        raise BusinessException("「主要任务与内容」和「基本要求与技术指标」为必填项，请补充后再下发")
+    if not tb or not tb.file_id:
+        raise BusinessException("请先上传任务书文件并核对内容后再下发")
+    _verify_book(db, cycle, tb)
     sm.transition(db, sm.TASK_BOOK, tb, "issue", user)
     topic_title = db.scalar(select(GraduationTopic.title).where(GraduationTopic.id == cycle.topic_id))
     notify_workflow(db, student_id=cycle.student_id, category="STAGE_REMINDER",
@@ -358,6 +325,8 @@ def student_acknowledge_task_book(
     cycle, tb = _locked_book(db, cycle.id, user, body.expected_version, signing=True)
     if tb is None:
         raise ResourceNotFoundException("导师尚未下发任务书")
+    if tb.file_id:
+        _verify_book(db, cycle, tb)
     tb.student_ack_note = (body.note or "").strip() or None
     sm.transition(db, sm.TASK_BOOK, tb, "acknowledge", user, comment=tb.student_ack_note)
     notify_workflow(db, teacher_id=cycle.teacher_id, category="REVIEW_RESULT",
@@ -487,6 +456,8 @@ def export_task_book_docx(
     tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id)).scalar_one_or_none()
     if tb is None or (user.role == "STUDENT" and tb.status == "DRAFT"):
         raise ResourceNotFoundException("任务书尚未下发，暂不支持导出")
+    if tb.file_id:
+        raise BusinessException("已上传任务书文件，请直接下载原件")
     content = build_task_book_docx(db, cycle, tb)
     ctx = _cycle_context(db, cycle)
     raw_name = f"毕业设计任务书_{ctx['student_no'] or cycle.student_id}_{ctx['student_name'] or ''}.docx"

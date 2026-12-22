@@ -108,7 +108,7 @@ STATUS_CN: dict[str, str] = {
     "INDEXING": "索引中",
     "PENDING_FEEDBACK": "待导师批阅",
     "CONFIRMED": "导师已确认",
-    "NOT_CREATED": "待起草",
+    "NOT_CREATED": "待上传",
     "ISSUED": "已下发待签收",
     "ACKNOWLEDGED": "学生已签收",
     "ONLINE": "线上指导",

@@ -75,6 +75,7 @@ class TaskBook(Base, TimestampMixin):
     student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
     teacher_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("teacher_profile.id"), index=True)
     topic_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_topic.id"), index=True)
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="任务书原件")
     main_tasks: Mapped[str | None] = mapped_column(Text, comment="主要任务与内容")
     basic_requirements: Mapped[str | None] = mapped_column(Text, comment="基本要求与技术指标")
     schedule_arrangement: Mapped[str | None] = mapped_column(Text, comment="进度安排")
@@ -99,6 +100,7 @@ class GuidanceRecord(Base, TimestampMixin):
     week_no: Mapped[int] = mapped_column(Integer, default=1, comment="第几周/序号")
     guidance_date: Mapped[date] = mapped_column(Date, comment="指导或周报日期")
     mode: Mapped[str] = mapped_column(String(16), default="ONLINE", comment="ONLINE/OFFLINE/WRITTEN")
+    file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="周报原件")
     student_summary: Mapped[str | None] = mapped_column(Text, comment="学生本周进展与问题")
     teacher_feedback: Mapped[str | None] = mapped_column(Text, comment="导师指导意见")
     status: Mapped[str] = mapped_column(String(24), default="PENDING_FEEDBACK", index=True, comment="PENDING_FEEDBACK/CONFIRMED")
@@ -318,6 +320,8 @@ class GraduationCycle(Base, TimestampMixin):
     student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
     topic_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("graduation_topic.id"))
     teacher_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("teacher_profile.id"))
+    weekly_draft_file_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("sys_file.id"), index=True, comment="学生尚未提交的周报原件")
     status: Mapped[str] = mapped_column(String(24), default="ACTIVE", index=True, comment="ACTIVE/COMPLETED/WITHDRAWN")
 
     __table_args__ = (UniqueConstraint("academic_year", "student_id", name="uq_cycle_year_student"),)

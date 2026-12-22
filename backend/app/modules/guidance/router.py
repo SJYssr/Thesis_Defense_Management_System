@@ -6,7 +6,7 @@ from datetime import date
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Form, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
@@ -23,6 +23,7 @@ from app.core.response import ResponseUtil
 from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationTopic, GuidanceRecord
 from app.models.enums import BusinessType
+from app.models.system import SysFile
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.shared import audit, sysconfig
 from app.shared import state_machine as sm
@@ -30,7 +31,10 @@ from app.shared.batch_review import review_batch
 from app.shared.cycle import get_active_cycle
 from app.shared.events import push_notification
 from app.shared.query import paginate
+from app.shared.report_files import describe, release_draft, store_report, verify_original
+from app.shared.report_preview import report_text
 from app.shared.review_list import review_page
+from app.shared.storage import storage
 from app.shared.workflow_notifications import notify_workflow
 
 router = APIRouter(tags=["Guidance"])
@@ -46,7 +50,8 @@ class StudentGuidanceCreate(BaseModel):
     week_no: int = Field(default=1, ge=1, le=52)
     guidance_date: date
     mode: str = Field(default="WRITTEN", pattern="^(ONLINE|OFFLINE|WRITTEN)$")
-    student_summary: str = Field(min_length=5, max_length=4000)
+    expected_cycle_id: int = Field(gt=0)
+    file_id: int = Field(gt=0)
 
 
 class TeacherGuidanceCreate(BaseModel):
@@ -79,6 +84,8 @@ def _record_items(db: Session, records: list[GuidanceRecord]) -> list[dict]:
         .where(GuidanceRecord.id.in_([r.id for r in records]))
     ).mappings()
     info = {row["id"]: dict(row) for row in rows}
+    file_ids = [r.file_id for r in records if r.file_id]
+    files = {f.id: describe(f) for f in db.scalars(select(SysFile).where(SysFile.id.in_(file_ids)))} if file_ids else {}
     return [{
         **info[rec.id],
         "cycle_id": rec.cycle_id,
@@ -88,6 +95,7 @@ def _record_items(db: Session, records: list[GuidanceRecord]) -> list[dict]:
         "guidance_date": rec.guidance_date.isoformat() if rec.guidance_date else None,
         "mode": rec.mode,
         "mode_cn": MODE_CN.get(rec.mode, rec.mode),
+        "file": files.get(rec.file_id),
         "student_summary": rec.student_summary,
         "teacher_feedback": rec.teacher_feedback,
         "status": rec.status,
@@ -125,11 +133,46 @@ def student_list_guidance(user: CurrentUser = Depends(require_student), db: Sess
     return ResponseUtil.success({
         "has_topic": True,
         "cycle_id": cycle.id,
+        "draft_file": describe(db.get(SysFile, cycle.weekly_draft_file_id)) if cycle.weekly_draft_file_id else None,
         "min_required": min_required,
         "confirmed_count": confirmed,
         "pending_count": pending,
         "items": _record_items(db, rows),
     })
+
+
+def _locked_cycle(db: Session, user: CurrentUser, expected_cycle_id: int, expected_file_id: int) -> GraduationCycle:
+    active = get_active_cycle(db, user.profile_id)
+    if not active:
+        raise BusinessException("尚未完成选题，无法提交过程指导周报")
+    cycle = db.get(GraduationCycle, active.id, with_for_update=True, populate_existing=True)
+    if (not cycle or cycle.id != expected_cycle_id or cycle.status != "ACTIVE" or cycle.student_id != user.profile_id
+            or not cycle.topic_id or not cycle.teacher_id
+            or db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == cycle.student_id)) != user.id):
+        raise ConflictException("毕业流程已切换，请重新核对周报")
+    if (cycle.weekly_draft_file_id or 0) != expected_file_id:
+        raise ConflictException("周报已提交或原件已更换，请刷新后核对")
+    return cycle
+
+
+@router.post("/student/guidance-records/file")
+def upload_weekly_report(
+    file: UploadFile,
+    expected_cycle_id: int = Form(gt=0),
+    expected_file_id: int = Form(ge=0),
+    user: CurrentUser = Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """每个流程保留一份未提交原件。预览和换件不会生成批阅任务或增加指导次数。"""
+    cycle = _locked_cycle(db, user, expected_cycle_id, expected_file_id)
+    with store_report(db, file, user.id, "STAGE_WEEKLY_DRAFT") as (record, _):
+        record.business_id = cycle.id
+        if cycle.weekly_draft_file_id:
+            release_draft(db, cycle.weekly_draft_file_id, "STAGE_WEEKLY_DRAFT", cycle.id)
+        cycle.weekly_draft_file_id = record.id
+        result = describe(record)
+        db.commit()
+    return ResponseUtil.success(result, message="已上传周报，请核对后提交")
 
 
 @router.post("/student/guidance-records")
@@ -138,9 +181,9 @@ def student_create_guidance(
     user: CurrentUser = Depends(require_student),
     db: Session = Depends(get_db),
 ):
-    cycle = get_active_cycle(db, user.profile_id)
-    if cycle is None or cycle.topic_id is None or cycle.teacher_id is None:
-        raise BusinessException("尚未完成选题，无法提交过程指导周报")
+    cycle = _locked_cycle(db, user, body.expected_cycle_id, body.file_id)
+    file = verify_original(db, body.file_id, "STAGE_WEEKLY_DRAFT", cycle.id, uploader_id=user.id)
+    summary = report_text(storage.abs_path(file.storage_path).read_bytes(), file.extension)
     rec = GuidanceRecord(
         cycle_id=cycle.id,
         student_id=cycle.student_id,
@@ -148,11 +191,14 @@ def student_create_guidance(
         week_no=body.week_no,
         guidance_date=body.guidance_date,
         mode=body.mode,
-        student_summary=body.student_summary.strip(),
+        file_id=file.id,
+        student_summary=summary[:4000] or None,
         status="PENDING_FEEDBACK",
     )
     db.add(rec)
     db.flush()
+    file.business_type, file.business_id = "STAGE_WEEKLY", rec.id
+    cycle.weekly_draft_file_id = None
     teacher_user_id = db.scalar(select(TeacherProfile.user_id).where(TeacherProfile.id == cycle.teacher_id))
     if teacher_user_id:
         push_notification(
@@ -162,7 +208,7 @@ def student_create_guidance(
             business_type=BusinessType.GUIDANCE_RECORD.value, business_id=rec.id,
         )
     audit.record(db, user, "GUIDANCE", "SUBMIT_GUIDANCE", commit=False,
-                 detail={"guidance_id": rec.id, "week_no": body.week_no})
+                 detail={"guidance_id": rec.id, "week_no": body.week_no, "file_id": file.id})
     db.commit()
     return ResponseUtil.success(_record_item(db, rec), message="过程周报已提交，请等待导师批阅")
 
@@ -188,6 +234,7 @@ def teacher_list_guidance(
         conds.append(GuidanceRecord.id == record_id)
     stmt = (
         select(GuidanceRecord)
+        .outerjoin(SysFile, SysFile.id == GuidanceRecord.file_id)
         .outerjoin(StudentProfile, StudentProfile.id == GuidanceRecord.student_id)
         .outerjoin(SysUser, SysUser.id == StudentProfile.user_id)
         .order_by(GuidanceRecord.status.desc(), GuidanceRecord.guidance_date.desc(), GuidanceRecord.id.desc())
@@ -195,7 +242,7 @@ def teacher_list_guidance(
     return ResponseUtil.success(review_page(
         db, stmt, GuidanceRecord, _record_items, filters=conds,
         page=page, page_size=page_size, status=status, keyword=keyword,
-        keyword_fields=(SysUser.real_name, StudentProfile.student_no, GuidanceRecord.student_summary),
+        keyword_fields=(SysUser.real_name, StudentProfile.student_no, GuidanceRecord.student_summary, SysFile.original_name),
         timestamp=GuidanceRecord.created_at, date_from=None, date_to=None,
         include_summary=include_summary, pending_first=pending_first, pending="PENDING_FEEDBACK",
     ))
@@ -278,6 +325,8 @@ def _confirm(db: Session, record_id: int, feedback: str, user: CurrentUser) -> G
         raise PermissionDeniedException("只能批阅本人指导学生的周报")
     if rec.status != "PENDING_FEEDBACK":
         raise ConflictException("周报已批阅，已保留原指导意见")
+    if rec.file_id:
+        verify_original(db, rec.file_id, "STAGE_WEEKLY", rec.id)
     sm.transition(db, sm.GUIDANCE, rec, "confirm", user, comment=feedback)
     rec.teacher_feedback = feedback
     notify_workflow(db, student_id=rec.student_id, category="REVIEW_RESULT",

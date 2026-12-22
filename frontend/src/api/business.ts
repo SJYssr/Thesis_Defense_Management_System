@@ -1,3 +1,4 @@
+import type { AxiosRequestConfig } from 'axios'
 import request from './request'
 import type { ApiEnvelope, OverdueScanResult } from '@/types/api'
 
@@ -54,12 +55,30 @@ export const topicChangeApi = {
   adminReject: (id: number, comment: string) => request.post(`/admin/topic-changes/${id}/reject`, { comment }),
 }
 
+type UploadProgress = (percent: number) => void
+
+function reportBody(file: File, fields: Record<string, number | string>) {
+  const body = new FormData()
+  for (const [key, value] of Object.entries(fields)) body.append(key, String(value))
+  body.append('file', file)
+  return body
+}
+
+function reportOptions(progress: UploadProgress): AxiosRequestConfig {
+  return {
+    timeout: 120000,
+    onUploadProgress: ({ loaded, total }) => { if (total) progress(Math.round(loaded / total * 100)) },
+  }
+}
+
 // ---------- 任务书 ----------
 export const taskBookApi = {
   teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/task-books', { params, signal }),
   teacherDetail: (cycleId: number) => request.get(`/teacher/task-books/${cycleId}`),
-  save: (cycleId: number, data: Record<string, unknown>) => request.put(`/teacher/task-books/${cycleId}`, data),
-  issue: (cycleId: number) => request.post(`/teacher/task-books/${cycleId}/issue`),
+  upload: (cycleId: number, file: File, expected_version: string, progress: UploadProgress) =>
+    request.put(`/teacher/task-books/${cycleId}`, reportBody(file, { expected_version }), reportOptions(progress)),
+  issue: (cycleId: number, expected_version: string) =>
+    request.post(`/teacher/task-books/${cycleId}/issue`, null, { params: { expected_version } }),
   revise: (cycleId: number, expected_version: string) =>
     request.post(`/teacher/task-books/${cycleId}/revise`, null, { params: { expected_version } }),
   studentMine: () => request.get('/student/task-book'),
@@ -71,6 +90,8 @@ export const taskBookApi = {
 // ---------- 过程指导记录 / 周报 ----------
 export const guidanceApi = {
   studentMine: () => request.get('/student/guidance-records'),
+  upload: (file: File, expected_cycle_id: number, expected_file_id: number, progress: UploadProgress) =>
+    request.post('/student/guidance-records/file', reportBody(file, { expected_cycle_id, expected_file_id }), reportOptions(progress)),
   studentCreate: (data: Record<string, unknown>) => request.post('/student/guidance-records', data),
   teacherList: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/teacher/guidance-records', { params, signal }),
   teacherStudents: () => request.get('/teacher/guidance-records/students'),
@@ -120,15 +141,8 @@ export type StageDecision = 'approve' | 'reject' | 'request_revision'
 
 export const stageApi = {
   view: (stage: string) => request.get(STAGE_API[stage].studentBase),
-  upload: (stage: string, file: File, expected: string, progress: (percent: number) => void) => {
-    const body = new FormData()
-    body.append('expected_draft', expected)
-    body.append('file', file)
-    return request.post(STAGE_API[stage].studentBase, body, {
-      timeout: 120000,
-      onUploadProgress: ({ loaded, total }) => { if (total) progress(Math.round(loaded / total * 100)) },
-    })
-  },
+  upload: (stage: string, file: File, expected_draft: string, progress: UploadProgress) =>
+    request.post(STAGE_API[stage].studentBase, reportBody(file, { expected_draft }), reportOptions(progress)),
   submit: (stage: string, expected: string) =>
     request.post(`${STAGE_API[stage].studentBase}/submit`, undefined, { params: { expected_draft: expected } }),
   withdraw: (stage: string, expected: string) =>

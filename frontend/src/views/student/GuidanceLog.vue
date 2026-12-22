@@ -2,12 +2,12 @@
   <div class="gl-page" v-loading="loading">
     <header class="page-head">
       <div>
-        <h1>过程指导记录与周报打卡</h1>
-        <p>按周记录毕设研发与论文撰写进展，及时获取指导教师反馈与确认</p>
+        <h1>过程指导记录与周报</h1>
+        <p>上传本周的周报文件，预览并提交后可在这里查看导师反馈。</p>
       </div>
       <div class="head-actions">
         <el-button v-if="data.has_topic" plain :loading="exporting" @click="exportDocx">导出记录表（Word）</el-button>
-        <el-button v-if="data.has_topic" type="primary" @click="openCreate">提交周报 / 进展打卡</el-button>
+        <el-button v-if="data.has_topic" type="primary" @click="openCreate">{{ data.draft_file ? '继续提交周报' : '上传周报' }}</el-button>
       </div>
     </header>
 
@@ -16,7 +16,7 @@
         <span class="sb-label">已获导师确认</span>
         <strong class="sb-num green">{{ data.confirmed_count }}</strong>
         <span v-if="data.min_required > 0" class="sb-sub">终期最低要求 {{ data.min_required }} 次</span>
-        <span v-else class="sb-sub">教务未设硬性下限（建议持续打卡）</span>
+        <span v-else class="sb-sub">教务未设置最低指导次数</span>
       </div>
       <div class="stat-box">
         <span class="sb-label">待导师批阅</span>
@@ -51,8 +51,14 @@
             <span class="mode-chip">{{ row.mode_cn }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="本周进展与遇到的问题" min-width="260">
-          <template #default="{ row }"><div class="wrap-text">{{ row.student_summary || '—' }}</div></template>
+        <el-table-column label="周报 / 指导记录" min-width="260">
+          <template #default="{ row }">
+            <div v-if="row.file" class="cell-stack">
+              <span class="wrap-text">{{ row.file.original_name }}</span>
+              <FileDownload :key="row.file.file_id" :file-id="row.file.file_id" :filename="row.file.original_name" />
+            </div>
+            <div v-else class="wrap-text">{{ row.student_summary || '—' }}</div>
+          </template>
         </el-table-column>
         <el-table-column label="导师指导意见" min-width="240">
           <template #default="{ row }">
@@ -68,8 +74,9 @@
       </el-table>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="提交过程进展 / 周报" width="560px" append-to-body destroy-on-close>
-      <el-form label-position="top">
+    <el-dialog v-model="dialogVisible" title="提交周报" width="min(900px, 96vw)" top="4vh" append-to-body destroy-on-close
+      :show-close="!submitting" :close-on-click-modal="false" :close-on-press-escape="!submitting">
+      <el-form label-position="top" :disabled="submitting || stale">
         <div class="grid2">
           <el-form-item label="第几周" required>
             <el-input-number v-model="form.week_no" :min="1" :max="52" style="width: 100%" />
@@ -85,21 +92,17 @@
             <el-radio value="OFFLINE">线下当面</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="本周进展、已完成内容与待解决难题（至少 5 字）" required>
-          <el-input v-model="form.student_summary" type="textarea" :rows="5" maxlength="4000" show-word-limit placeholder="请简明汇报本周完成的工作、代码/实验结果以及需要导师解答的问题" />
-        </el-form-item>
-        <AiDraftSuggestion
-          v-if="dialogVisible && !submitting" v-model="form.student_summary"
-          scene="guidance_polish" title="周报整理" :limit="4000"
-          :payload="form.student_summary.trim().length >= 4 && form.week_no
-            ? { week_no: form.week_no, student_summary: form.student_summary.trim() } : null"
-          :auto="form.student_summary.replace(/\s/g, '').length >= 16"
-          hint="写满 16 字后，停笔时自动梳理进展、问题和计划。"
-        />
       </el-form>
+      <el-alert v-if="stale" title="周报或学年已变更，请重新核对当前文件。" :closable="false" type="warning">
+        <el-button size="small" :loading="loading" @click="refreshDraft">重新载入</el-button>
+      </el-alert>
+      <ReportDocument label="周报" :file="data.draft_file" :editable="!stale" :busy="submitting"
+        :progress="progress" @upload="upload" />
+      <p v-if="data.draft_file" class="muted">文件草稿已保存，提交后导师才能批阅。</p>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">提交周报</el-button>
+        <el-button :disabled="submitting" @click="dialogVisible = false">关闭</el-button>
+        <el-button type="primary" :disabled="!data.draft_file || submitting || stale"
+          :loading="submitting && progress === null" @click="submit">提交周报</el-button>
       </template>
     </el-dialog>
   </div>
@@ -109,12 +112,16 @@
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import FileDownload from '@/components/FileDownload.vue'
+import ReportDocument from '@/components/ReportDocument.vue'
 import { guidanceApi } from '@/api/business'
-import AiDraftSuggestion from '@/components/AiDraftSuggestion.vue'
+import type { ReportFile } from '@/types/api'
 import { downloadBlob } from '@/utils/download'
 
 const loading = ref(false)
 const submitting = ref(false)
+const stale = ref(false)
+const progress = ref<number | null>(null)
 const exporting = ref(false)
 const dialogVisible = ref(false)
 
@@ -128,47 +135,76 @@ async function exportDocx() {
 }
 const data = reactive({
   has_topic: false,
+  cycle_id: 0,
+  draft_file: null as ReportFile | null,
   min_required: 0,
   confirmed_count: 0,
   pending_count: 0,
   items: [] as any[],
 })
 
-const todayStr = () => new Date().toISOString().slice(0, 10)
+const todayStr = () => {
+  const today = new Date()
+  return new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+}
 const form = reactive({
   week_no: 1,
   guidance_date: todayStr(),
   mode: 'WRITTEN',
-  student_summary: '',
 })
 
 async function load() {
   loading.value = true
   try {
     const res = await guidanceApi.studentMine()
-    Object.assign(data, res.data || {})
+    Object.assign(data, { draft_file: null, cycle_id: 0 }, res.data || {})
+    stale.value = false
   } finally {
     loading.value = false
   }
 }
 
+async function refreshDraft() {
+  const cycleId = data.cycle_id
+  await load()
+  if (data.cycle_id !== cycleId) dialogVisible.value = false
+}
+
+async function upload(file: File) {
+  if (submitting.value || stale.value || !data.cycle_id) return
+  submitting.value = true
+  progress.value = 0
+  try {
+    const res = await guidanceApi.upload(file, data.cycle_id, data.draft_file?.file_id || 0, p => { progress.value = p })
+    data.draft_file = res.data
+  } catch (error: any) {
+    if (error?.response?.status === 409) stale.value = true
+  } finally {
+    submitting.value = false
+    progress.value = null
+  }
+}
+
 function openCreate() {
   const maxWeek = data.items.reduce((m, r) => Math.max(m, Number(r.week_no) || 0), 0)
-  Object.assign(form, { week_no: Math.min(52, maxWeek + 1), guidance_date: todayStr(), mode: 'WRITTEN', student_summary: '' })
+  Object.assign(form, { week_no: Math.min(52, maxWeek + 1), guidance_date: todayStr(), mode: 'WRITTEN' })
   dialogVisible.value = true
 }
 
 async function submit() {
   if (!form.guidance_date) { ElMessage.warning('请选择日期'); return }
-  if (form.student_summary.trim().length < 5) { ElMessage.warning('请填写至少 5 字的进展说明'); return }
+  if (!form.week_no) { ElMessage.warning('请填写周次'); return }
+  if (submitting.value || stale.value || !data.draft_file) return
   submitting.value = true
   try {
-    await guidanceApi.studentCreate({ ...form })
+    await guidanceApi.studentCreate({ ...form, expected_cycle_id: data.cycle_id, file_id: data.draft_file.file_id })
+    data.draft_file = null
     ElMessage.success('过程周报已提交，已通知导师批阅')
     dialogVisible.value = false
     await load()
-  } catch { /* 已提示 */ }
-  finally { submitting.value = false }
+  } catch (error: any) {
+    if (error?.response?.status === 409) stale.value = true
+  } finally { submitting.value = false }
 }
 
 onMounted(load)

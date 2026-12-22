@@ -877,21 +877,29 @@ book_queue = workflow_call("GET", "/dashboard/teacher-activity", t1)
 check("必签选题通过后教师首页直达任务书", book_cycle and
       any(item["path"] == book_link for item in book_queue["tasks"]["pending"]))
 book_start = workflow_call("GET", book_path, t1)
-book_body = {
-    "main_tasks": "研究设计流程交接与版本管理", "basic_requirements": "提交功能验证与失败边界记录",
-    "schedule_items": book_start["schedule_items"], "issue_now": True, "expected_version": book_start["version_key"],
-}
-bad_book = client.put(BASE + book_path, headers=auth(t1), json={**book_body, "basic_requirements": "  "})
-check("下发校验失败不会留下半份任务书", bad_book.status_code == 400
+book_form = {"expected_version": book_start["version_key"]}
+bad_book = client.put(BASE + book_path, headers=auth(t1), data=book_form, files={"file": ("任务书.docx", b"not docx")})
+check("上传失败不会留下半份任务书", bad_book.status_code == 400
       and workflow_call("GET", book_path, t1)["status"] == "NOT_CREATED")
-issued = workflow_call("PUT", book_path, t1, json=book_body)
+book_draft = workflow_call("PUT", book_path, t1, data=book_form,
+                           files={"file": ("任务书.txt", "研究设计流程交接与版本管理".encode())})
+book_preview = f"/files/{book_draft['file']['file_id']}/preview"
+check("任务书可预览，草稿对学生保密", book_draft["status"] == "DRAFT"
+      and workflow_call("GET", book_preview, t1)["previewable"]
+      and client.get(BASE + book_preview, headers=auth(s7)).status_code == 403)
+issued = workflow_call("POST", book_path + "/issue", t1, params={"expected_version": book_draft["version_key"]})
 waiting = workflow_call("GET", "/dashboard/teacher-activity", t1)
 check("下发后教师首页转为待学生签收", not any(item["path"] == book_link for item in waiting["tasks"]["pending"])
       and waiting["pending_breakdown"]["books_waiting_student"] >= 1)
 seen_book = workflow_call("GET", "/student/task-book", s7)
+check("学生仅在下发后可预览任务书原件", seen_book["file"] == book_draft["file"]
+      and workflow_call("GET", book_preview, s7)["content"] == "研究设计流程交接与版本管理")
 draft_again = workflow_call("POST", book_path + "/revise", t1, params={"expected_version": issued["version_key"]})
-new_book = workflow_call("PUT", book_path, t1, json={**book_body, "expected_version": draft_again["version_key"],
-                                                   "main_tasks": "补充人工复核与退回重交的用例"})
+check("撤回任务书后学生旧链接失效", client.get(BASE + book_preview, headers=auth(s7)).status_code == 403)
+book_bytes = "补充人工复核与退回重交的用例".encode()
+replacement = workflow_call("PUT", book_path, t1, data={"expected_version": draft_again["version_key"]},
+                            files={"file": ("任务书.txt", book_bytes)})
+new_book = workflow_call("POST", book_path + "/issue", t1, params={"expected_version": replacement["version_key"]})
 stale_book = client.post(BASE + "/student/task-book/acknowledge", headers=auth(s7),
                          json={"expected_version": seen_book["version_key"]})
 check("学生不能在旧窗口签收替换后的任务书", stale_book.status_code == 409)
@@ -920,9 +928,25 @@ other_download = client.get(f"{BASE}/files/{draft['file_id']}/download", headers
 check("其他学生无法下载练习草稿", other_download.status_code == 403)
 
 # 模拟教师勾选两份待批周报后，另一窗口先完成第一份批阅。
-guide_ids = [workflow_call("POST", "/student/guidance-records", s7, json={
-    "week_no": week, "guidance_date": datetime.now().date().isoformat(), "student_summary": f"第{week}周完成案例选取与复验",
-})["id"] for week in (1, 2)]
+guide_ids, weekly_files = [], []
+for week in (1, 2):
+    raw = f"第{week}周完成案例选取与复验".encode()
+    weekly_files.append(raw)
+    uploaded = workflow_call("POST", "/student/guidance-records/file", s7,
+                             data={"expected_cycle_id": book_cycle, "expected_file_id": 0},
+                             files={"file": ("周报.txt", raw)})
+    weekly_preview = f"/files/{uploaded['file_id']}/preview"
+    log = workflow_call("GET", "/student/guidance-records", s7)
+    check("草稿可恢复，未提交周报不计入指导记录", log["draft_file"] == uploaded and len(log["items"]) == week - 1
+          and workflow_call("GET", weekly_preview, s7)["content"] == raw.decode()
+          and client.get(BASE + weekly_preview, headers=auth(t1)).status_code == 403)
+    submit = {"week_no": week, "guidance_date": datetime.now().date().isoformat(),
+              "expected_cycle_id": book_cycle, "file_id": uploaded["file_id"]}
+    weekly = workflow_call("POST", "/student/guidance-records", s7, json=submit)
+    check("提交后导师可读同一周报，不得重复提交", weekly["file"] == uploaded
+          and workflow_call("GET", weekly_preview, t1)["content"] == raw.decode()
+          and client.post(BASE + "/student/guidance-records", headers=auth(s7), json=submit).status_code == 409)
+    guide_ids.append(weekly["id"])
 first_feedback = "第一周已核对案例，请补充样本量"
 second_feedback = "第二周已核对样本量"
 weekly_url = f"/teacher/guidance-records/{guide_ids[0]}/confirm"
@@ -1259,6 +1283,7 @@ check("学院重新看到两份待确认的文件", updated["status"] == "PENDIN
 workflow_call("POST", archive_path + "/approve", admin, json={"comment": "确认归档", "expected_review": updated["review_version"]})
 with ZipFile(BytesIO(client.get(BASE + archive_path + "/export-zip", headers=auth(s7)).content)) as bundle:
     packed = [bundle.read(name) for name in bundle.namelist() if name.startswith("02_过程材料/")]
+    check("个人归档包保留签收的任务书和已提交周报原件", all(data in packed for data in [book_bytes, *weekly_files]))
     check("个人归档包保留三个阶段最后通过的原件", all(data in packed for data in report_files.values()))
 student_archive_notes = workflow_call("GET", "/notifications", s7)["items"]
 check("退回和确认均通知学生", {"归档申请已退回", "毕业成果已归档"}.issubset(

@@ -54,7 +54,7 @@ def teacher_action(db: Session, student_id: int, sender_id: int, lifecycle: dict
         else:
             title = "请先下发任务书"
             detail = "学生正在等待任务书，下发并签收后才能上传开题报告。"
-        route, cta = f"/teacher/task-books?review={cycle.id}", "查看任务书" if reminder else "填写任务书"
+        route, cta = f"/teacher/task-books?review={cycle.id}", "查看任务书" if reminder else "上传任务书"
     elif step["locked"] and student["route"] == "/student/guidance":
         pending = db.scalar(select(GuidanceRecord).where(
             GuidanceRecord.cycle_id == cycle.id, GuidanceRecord.student_id == student_id,

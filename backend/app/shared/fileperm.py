@@ -34,6 +34,26 @@ def ensure_file_access(db: Session, user, file: SysFile) -> None:
     """对象级文件权限: 上传人/管理员/文件属主学生/指导教师/被指派评委/全文明授权."""
     if user.role == "ADMIN":
         return
+    if file.business_type == "STAGE_TASK_BOOK":
+        from app.models.business import TaskBook
+
+        book = db.get(TaskBook, file.business_id) if file.business_id else None
+        if book and book.file_id == file.id:
+            if user.role == "TEACHER" and user.profile_id == book.teacher_id:
+                return
+            if user.role == "STUDENT" and user.profile_id == book.student_id and book.status in ("ISSUED", "ACKNOWLEDGED"):
+                return
+        raise PermissionDeniedException("任务书未下发或无权查看")
+    if file.business_type == "STAGE_WEEKLY":
+        from app.models.business import GuidanceRecord
+
+        weekly = db.get(GuidanceRecord, file.business_id) if file.business_id else None
+        if weekly and weekly.file_id == file.id:
+            if user.role == "STUDENT" and user.profile_id == weekly.student_id:
+                return
+            if user.role == "TEACHER" and user.profile_id == weekly.teacher_id:
+                return
+        raise PermissionDeniedException("无权查看该周报")
     if file.uploader_id == user.id:
         return
 

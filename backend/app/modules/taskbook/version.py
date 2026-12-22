@@ -10,6 +10,6 @@ def task_book_version(cycle: GraduationCycle, tb: TaskBook | None, ctx: dict) ->
     data = [cycle.id, cycle.topic_id, cycle.student_id, cycle.teacher_id, cycle.academic_year,
             ctx["topic_title"], ctx["topic_description"], ctx["topic_requirements"]]
     if tb:
-        data.extend([tb.id, tb.status, tb.main_tasks, tb.basic_requirements, tb.schedule_arrangement,
+        data.extend([tb.id, tb.status, tb.file_id, tb.main_tasks, tb.basic_requirements, tb.schedule_arrangement,
                      tb.schedule_items_json, tb.reference_materials, tb.issued_at, tb.acknowledged_at])
     return hashlib.sha256(json.dumps(data, default=str, ensure_ascii=False).encode()).hexdigest()

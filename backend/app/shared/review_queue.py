@@ -142,7 +142,7 @@ def review_queue(db: Session, user: CurrentUser) -> tuple[dict, list[dict], str]
             queue.append((first.since.isoformat() if first.since else "", {
                 "title": f"任务书待下发 · {first.total} 项", "detail": "学生签收后才能填写开题报告，请先核对并下发任务书。",
                 "route": workflow_path("TEACHER", "TASK_BOOK_CYCLE", first.cycle_id),
-                "cta": "填写任务书", "level": "high",
+                "cta": "上传任务书", "level": "high",
             }))
 
     # 评委授权来自场次分配，有可能与指导关系完全不同。只把类别和数量交给模型。

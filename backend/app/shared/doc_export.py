@@ -287,7 +287,11 @@ def build_guidance_log_docx(ctx: dict, records: list[dict]) -> bytes:
             _set_cell(table.cell(r_idx, 0), f"第{rec.get('week_no', '')}周", align=WD_ALIGN_PARAGRAPH.CENTER)
             _set_cell(table.cell(r_idx, 1), str(rec.get("guidance_date") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
             _set_cell(table.cell(r_idx, 2), str(rec.get("mode_cn") or rec.get("mode") or "—"), align=WD_ALIGN_PARAGRAPH.CENTER)
-            _set_cell(table.cell(r_idx, 3), str(rec.get("student_summary") or "—"))
+            original = (rec.get("file") or {}).get("original_name")
+            summary = rec.get("student_summary") or ""
+            if original:
+                summary = f"周报原件：{original}" + (f"\n{summary}" if summary else "")
+            _set_cell(table.cell(r_idx, 3), summary or "—")
             _set_cell(table.cell(r_idx, 4), str(rec.get("teacher_feedback") or "（待批阅）"))
             status_text = str(rec.get("status_cn") or rec.get("status") or "—")
             if rec.get("confirmed_at"):

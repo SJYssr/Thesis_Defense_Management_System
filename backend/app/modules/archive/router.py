@@ -758,7 +758,7 @@ def export_archive_package_zip(
     """按归档状态和下载权限打包 ZIP。待归档仅限本人和管理员。
 
     已归档时本人、导师和管理员可下载，其他登录用户需要作者的全文授权。
-    具备详情权限时还会打包可用的过程材料。缺失的原文件会被跳过，
+    本人、导师和管理员还会打包可用的过程材料。缺失的原文件会被跳过，
     请对照归档文件列表和 SHA256SUMS.txt 核实完整性。
     """
     from app.models.business import FinalDefense, GuidanceRecord, MidtermReport, OpeningReport, TaskBook
@@ -784,13 +784,23 @@ def export_archive_package_zip(
             note = "  [校验一致]" if actual.lower() == expected_sha.lower() else f"  [快照不匹配 expected={expected_sha}]"
         checksums.append(f"{actual}  {arcname}{note}")
 
+    def _add_report(zf: zipfile.ZipFile, prefix: str, original: SysFile | None) -> None:
+        if not original or original.deleted_at:
+            return
+        path = storage.abs_path(original.storage_path)
+        if path.is_file():
+            name = _safe_zip_name(original.original_name, f"file_{original.id}")
+            _add_bytes(zf, f"02_过程材料/{prefix}_{name}", path.read_bytes(), expected_sha=original.sha256)
+
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         _add_bytes(zf, "01_归档摘要与元数据.json", json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
 
-        # 过程材料(仅对有权查看详情的角色打包: 管理员/本人/导师/评委)
-        if view.detail and cycle is not None:
+        # 公开论文不公开过程记录。仅有评委席位也不能借公开 ZIP 查看私有任务书或周报。
+        if (view.is_owner or view.is_admin or view.is_supervisor) and cycle is not None:
             tb = db.execute(select(TaskBook).where(TaskBook.cycle_id == cycle.id)).scalar_one_or_none()
-            if tb is not None:
+            if tb and tb.status in ("ISSUED", "ACKNOWLEDGED") and tb.file_id:
+                _add_report(zf, "毕业设计任务书", db.get(SysFile, tb.file_id))
+            elif tb and tb.status in ("ISSUED", "ACKNOWLEDGED"):
                 try:
                     _add_bytes(zf, "02_过程材料/毕业设计任务书.docx", build_task_book_docx(db, cycle, tb))
                 except Exception:  # noqa: BLE001
@@ -804,13 +814,7 @@ def export_archive_package_zip(
                 rep = db.execute(select(model).where(model.cycle_id == cycle.id)).scalar_one_or_none()
                 if rep is not None and rep.file_id:
                     if rep.status == "APPROVED" and rep.student_id == cycle.student_id:
-                        original = db.get(SysFile, rep.file_id)
-                        if original and not original.deleted_at:
-                            path = storage.abs_path(original.storage_path)
-                            if path.is_file():
-                                name = _safe_zip_name(original.original_name, f"file_{original.id}")
-                                _add_bytes(zf, f"02_过程材料/{label}_v{rep.current_version}_{name}",
-                                           path.read_bytes(), expected_sha=original.sha256)
+                        _add_report(zf, f"{label}_v{rep.current_version}", db.get(SysFile, rep.file_id))
                     continue
                 if rep is not None:
                     lines = [f"# {label} (v{rep.current_version} / 状态: {rep.status})", ""]
@@ -824,10 +828,17 @@ def export_archive_package_zip(
                 select(GuidanceRecord).where(GuidanceRecord.cycle_id == cycle.id).order_by(GuidanceRecord.guidance_date.asc(), GuidanceRecord.id.asc())
             ).scalars().all()
             if guidances:
+                ids = [g.file_id for g in guidances if g.file_id]
+                originals = {f.id: f for f in db.scalars(select(SysFile).where(SysFile.id.in_(ids)))} if ids else {}
                 g_lines = [f"共 {len(guidances)} 条过程指导记录", ""]
                 for g in guidances:
                     g_lines.append(f"[第{g.week_no}周 | {g.guidance_date} | {g.mode} | {g.status}]")
-                    g_lines.append(f"学生进展：{g.student_summary or '无'}")
+                    if g.file_id and g.file_id in originals:
+                        original = originals[g.file_id]
+                        _add_report(zf, f"周报/第{g.week_no}周_{g.id}", original)
+                        g_lines.append(f"周报原件：{original.original_name}")
+                    else:
+                        g_lines.append(f"学生进展：{g.student_summary or '无'}")
                     g_lines.append(f"导师意见：{g.teacher_feedback or '待批阅'}")
                     g_lines.append("-" * 40)
                 _add_bytes(zf, "02_过程材料/过程指导记录汇总.txt", "\n".join(g_lines).encode("utf-8"))

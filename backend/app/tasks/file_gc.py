@@ -45,26 +45,28 @@ def referencing_models():
         FinalDefense,
         FinalDefenseVersion,
         GraduationMaterialFile,
+        GuidanceRecord,
         MidtermReport,
         MidtermReportVersion,
         OpeningReport,
         OpeningReportVersion,
+        TaskBook,
     )
     from app.models.defense import ArchiveFile
     from app.models.system import TopicAttachment
 
-    return (AIDocument, GraduationMaterialFile, ArchiveFile, TopicAttachment,
+    return (AIDocument, GraduationMaterialFile, ArchiveFile, TopicAttachment, TaskBook, GuidanceRecord,
             OpeningReport, OpeningReportVersion, MidtermReport, MidtermReportVersion, FinalDefense, FinalDefenseVersion)
 
 
 def referenced_exists():
     """被任一业务表引用: 一条 SQL 内的 NOT EXISTS 相关子查询, 不逐条查(N+1)."""
+    from app.models.business import GraduationCycle, GraduationMaterial
     from app.models.system import SysFile
 
-    return or_(*[
-        select(1).where(model.file_id == SysFile.id).exists()
-        for model in referencing_models()
-    ])
+    columns = [model.file_id for model in referencing_models()]
+    columns.extend([GraduationCycle.weekly_draft_file_id, GraduationMaterial.plagiarism_report_file_id])
+    return or_(*(select(1).where(column == SysFile.id).exists() for column in columns))
 
 
 def _base_condition():

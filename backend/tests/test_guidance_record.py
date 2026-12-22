@@ -1,14 +1,19 @@
 """P0.3 测试: 过程指导记录/周报打卡、终期最低次数软门槛及 Super-Agent 工具纯中文输出."""
+import io
 import json
 import unittest
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from fastapi import UploadFile
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.ai.agent.localization import render_observation_cn, tool_label_cn
 from app.ai.agent.tools import AgentContext, toolbox_for_role
-from app.core.exceptions import PermissionDeniedException, StageValidationException
+from app.core.exceptions import ConflictException, FileException, PermissionDeniedException, StageValidationException
 from app.core.permissions import CurrentUser
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
@@ -19,7 +24,7 @@ from app.models.business import (
     MidtermReport,
     TopicSelection,
 )
-from app.models.system import Notification, OperationLog, ReviewRecord, SystemConfig
+from app.models.system import Notification, OperationLog, ReviewRecord, SysFile, SystemConfig
 from app.models.user import StudentProfile, SysUser, TeacherProfile
 from app.modules.guidance.router import (
     StudentGuidanceCreate,
@@ -31,8 +36,11 @@ from app.modules.guidance.router import (
     teacher_confirm_guidance,
     teacher_create_guidance,
     teacher_list_guidance,
+    upload_weekly_report,
 )
 from app.shared import sysconfig
+from app.shared.fileperm import ensure_file_access
+from app.shared.storage import storage
 from app.shared.workflow import GraduationWorkflowService
 
 
@@ -42,6 +50,8 @@ def _body(resp) -> dict:
 
 class GuidanceRecordTest(unittest.TestCase):
     def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(storage, "base_dir", Path(directory).resolve()))
         self.engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(self.engine)
         self.db = Session(self.engine)
@@ -51,7 +61,7 @@ class GuidanceRecordTest(unittest.TestCase):
         def _assign_ids(session, *_):
             for obj in session.new:
                 if getattr(obj, "id", None) is None and isinstance(
-                    obj, (GuidanceRecord, Notification, OperationLog, ReviewRecord)
+                    obj, (GuidanceRecord, Notification, OperationLog, ReviewRecord, SysFile)
                 ):
                     obj.id = seq[0]
                     seq[0] += 1
@@ -82,6 +92,43 @@ class GuidanceRecordTest(unittest.TestCase):
         self.db.close()
         self.engine.dispose()
 
+    def _upload(self, previous=0, cycle=40):
+        file = UploadFile(filename="周报.txt", file=io.BytesIO("完成文献综述与架构设计初稿".encode()))
+        return _body(upload_weekly_report(file, cycle, previous, self.student, self.db))["data"]
+
+    def test_weekly_file_visibility_and_stale_windows(self):
+        from app.modules.archive.router import _unreferenced_condition
+
+        with self.assertRaises(ConflictException):
+            self._upload(cycle=41)
+        first = self._upload()
+        draft = _body(student_list_guidance(self.student, self.db))["data"]
+        self.assertEqual(draft["draft_file"], first)
+        self.assertEqual((draft["confirmed_count"], draft["pending_count"], draft["items"]), (0, 0, []))
+        with self.assertRaises(PermissionDeniedException):
+            ensure_file_access(self.db, self.teacher, self.db.get(SysFile, first["file_id"]))
+        self.assertFalse(self.db.query(SysFile).filter(_unreferenced_condition()).count())
+        with self.assertRaises(ConflictException):
+            self._upload()
+        current = self._upload(first["file_id"])
+        body = StudentGuidanceCreate(guidance_date=date(2026, 3, 10), expected_cycle_id=40, file_id=first["file_id"])
+        with self.assertRaises(ConflictException):
+            student_create_guidance(body, self.student, self.db)
+        body.file_id = current["file_id"]
+        record = _body(student_create_guidance(body, self.student, self.db))["data"]
+        self.assertEqual(record["file"], current)
+        with self.assertRaises(ConflictException):
+            student_create_guidance(body, self.student, self.db)
+        self.assertIsNone(_body(student_list_guidance(self.student, self.db))["data"]["draft_file"])
+        file = self.db.get(SysFile, body.file_id)
+        ensure_file_access(self.db, self.teacher, file)
+        with self.assertRaises(PermissionDeniedException):
+            ensure_file_access(self.db, self.other_teacher, file)
+        storage.abs_path(file.storage_path).unlink()
+        with self.assertRaises(FileException):
+            teacher_confirm_guidance(record["id"], TeacherGuidanceConfirm(teacher_feedback="已检查"), self.teacher, self.db)
+        self.assertEqual(self.db.get(GuidanceRecord, record["id"]).status, "PENDING_FEEDBACK")
+
     def test_guidance_flow_soft_gate_and_agent_tool(self):
         # 1. 默认 min_guidance_records=0 不阻断终期
         GraduationWorkflowService.require_can_submit_final(self.db, 20)
@@ -100,7 +147,7 @@ class GuidanceRecordTest(unittest.TestCase):
         # 3. 学生提交第 1 周周报
         r1 = _body(student_create_guidance(
             StudentGuidanceCreate(week_no=1, guidance_date=date(2026, 3, 10), mode="WRITTEN",
-                                  student_summary="完成文献综述与架构设计初稿"),
+                                  expected_cycle_id=40, file_id=self._upload()["file_id"]),
             user=self.student, db=self.db,
         ))
         self.assertEqual(r1["data"]["status"], "PENDING_FEEDBACK")
