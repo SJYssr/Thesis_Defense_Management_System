@@ -3,7 +3,7 @@
 一个供应商 = 一份 Base URL + 一份 API Key, 它同时可以提供 chat 模型和 embedding 模型
 (Dify / Open WebUI / LiteLLM 的共同口径)。管理端因此只需要三步:
   1) 添加供应商(可从预设一键填 Base URL);
-  2) 点"获取模型"从 /v1/models(ollama 走 /api/tags)拉清单;
+  2) 点「刷新模型」拉取清单（OpenAI 兼容接口使用 /models，Ollama 使用 /api/tags）；
   3) 分别为会话、向量、精排、语音合成与转写选择供应商和模型。
 Base URL 与 Key 各只填一次, 不再按能力重复; 也没有任何 AI 环境变量参与解析。
 """

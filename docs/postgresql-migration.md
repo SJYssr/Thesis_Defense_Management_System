@@ -25,7 +25,9 @@
 .venv/bin/python -m alembic current
 ```
 
-本次核对的迁移头为 [`0025_template_standards`](../backend/alembic/versions/0025_template_standards.py)。后续版本以目标提交的 `alembic heads` 输出为准。常规升级不运行 `seed.py` 或 `backfill_cycles.py`。后者是早期流程回填工具，包含旧式索引 DDL，不能用于当前 PostgreSQL 的常规迁移。已有正式成绩以 `defense_result` 为准，不用历史终期材料分补录。
+本次核对的迁移头为 [`0025_template_standards`](../backend/alembic/versions/0025_template_standards.py)。后续版本以目标提交的 `alembic heads` 输出为准。[API 启动检查](../backend/app/main.py)只确认 `alembic_version` 表有版本记录。即使服务能启动，也应核对 `current` 和 `heads` 是否一致。
+
+常规升级不运行 [`seed.py`](../backend/seed.py) 或 [`backfill_cycles.py`](../backend/backfill_cycles.py)。后者保留了旧流程映射，使用 MySQL 风格的索引语句并分步提交，不能在当前 PostgreSQL 库执行。已有正式成绩以 `defense_result` 为准，不用历史终期材料分补录。
 
 迁移成功后按[服务与队列](verification.md#服务与队列)核对 API、消费者、调度和前端。仅全新且没有管理员的数据库需要执行 `.venv/bin/python bootstrap_admin.py`。
 

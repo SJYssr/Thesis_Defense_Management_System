@@ -157,8 +157,8 @@ for r in (
     app.include_router(r, prefix=API_PREFIX)
 
 
-# /health 的 status 口径: ok 只给"真实可用"; 完全没配(也没有本地 ollama)时明确说
-# not_configured, 让运维一眼看出是没填 Key 而不是配错了; 其余(配了但连不上)为 degraded。
+# /health 的顶层 status 在数据库可用时只汇总会话与向量的只读配置状态。
+# Redis 可用性单列。模型连通性和向量库模式由登录后的 /health/ai 探测。
 HEALTH_STATUS_OK = "ok"
 HEALTH_STATUS_NOT_CONFIGURED = "not_configured"
 HEALTH_STATUS_DEGRADED = "degraded"
@@ -175,10 +175,11 @@ def _health_status(llm_status: str, embedding_status: str) -> str:
 
 @app.get(f"{API_PREFIX}/health")
 def health():
-    """容器与网关快速探活: 仅做 PostgreSQL 连通、Redis 探活与只读 AI 配置概览.
+    """检查 PostgreSQL、Redis 连接及会话和向量配置，不调用模型推理。
 
-    绝不在 /health 内发起云端 LLM/Embedding 推理调用, 避免 5s 容器健康检查超时、
-    无意义扣费或被外部匿名流量刷爆额度; 实时模型连通探测请走 /health/ai 或管理端概览。
+    数据库不可用时返回 HTTP 503 和 `status=down`。数据库可用时返回 HTTP 200。
+    两项能力均已配置且启用时为 `ok`，均未配置时为 `not_configured`，
+    其他组合为 `degraded`。请单独检查 `redis` 字段和各项 `ai` 状态。
     """
     from sqlalchemy import text
 
@@ -209,7 +210,11 @@ def health():
 
 @app.get(f"{API_PREFIX}/health/ai")
 def health_ai(user: CurrentUser = Depends(get_current_user)):
-    """AI 链路明细: 需登录, 复用 60s 探测缓存; 非管理员裁剪内部地址与目录."""
+    """登录后探测会话、向量、精排、向量库及 Ollama，结果可缓存 60 秒。
+
+    非管理员看不到精排模型目录、Ollama 地址及其模型列表。答辩语音与回答转写
+    需另查学生端的 `/api/v1/ai/defense/speech-capabilities` 并实际试用。
+    """
     from app.ai.health import probe_all, redact_probe_for_user
 
     snapshot = probe_all(use_cache=True)
