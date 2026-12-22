@@ -1007,9 +1007,16 @@ for student_path, teacher_path, filename, raw in [
           and preview["previewable"] and preview["mode"] == filename.rsplit(".", 1)[1])
     check(f"{student_path} 导师无法访问未提交的草稿原件",
           client.get(BASE + preview_path, headers=auth(t1)).status_code == 403)
-    if preview["mode"] == "pdf":
-        inline = client.get(BASE + preview["inline_url"], headers=auth(s7))
-        check("PDF 在线预览保留原文件", inline.content == raw and inline.headers["content-type"] == "application/pdf")
+    inline = client.get(BASE + preview["inline_url"], headers=auth(s7))
+    mime = {
+        "pdf": "application/pdf",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    }[preview["mode"]]
+    check(f"{student_path} 预览直接使用上传原件", inline.content == raw and inline.headers["content-type"] == mime
+          and "no-store" in inline.headers["cache-control"] and "content" not in preview)
+    check(f"{student_path} 导师无法绕过预览读取未提交的原件",
+          client.get(BASE + preview["inline_url"], headers=auth(t1)).status_code == 403)
     outdated = client.post(f"{BASE}/student/{student_path}", headers=auth(s7), data=form, files=files)
     check(f"{student_path} 旧标签页不能覆盖首份草稿", outdated.status_code == 409 and outdated.json()["code"] == 40900)
     outdated = client.post(f"{BASE}/student/{student_path}/submit", headers=auth(s7),
@@ -1032,7 +1039,8 @@ for student_path, teacher_path, filename, raw in [
         check("已交终期任务只归入等待审核", any(row["stage"] == "FINAL" and row["work_state"] == "IN_REVIEW"
               and not row["overdue"] and not row["done"] for row in pending_tasks))
     for reader in (t1, admin):
-        check(f"{student_path} 教师及教务预览内容与学生一致", workflow_call("GET", preview_path, reader) == preview)
+        check(f"{student_path} 教师及教务预览内容与学生一致", workflow_call("GET", preview_path, reader) == preview
+              and client.get(BASE + preview["inline_url"], headers=auth(reader)).content == raw)
     check(f"{student_path} 其他学生不能预览或下载",
           all(client.get(f"{BASE}/files/{attachment_id}/{action}", headers=auth(s6)).status_code == 403
               for action in ("preview", "download", "inline")))
@@ -1082,7 +1090,7 @@ for student_path, teacher_path, filename, raw in [
                                 files={"file": (filename, raw)})
         check("同名替换生成独立原件并保留上次意见", changed["file"]["file_id"] != attachment_id
               and changed["revision"]["version"] == 1 and "补充技术路线" in changed["revision"]["comment"])
-        check("新草稿不覆盖原来送审的 Word 表格", "先梳理审批流程" in workflow_call("GET", preview_path, t1)["content"])
+        check("新草稿不覆盖原来送审的 Word 表格", client.get(BASE + preview["inline_url"], headers=auth(t1)).content == inline.content)
         attachment_id = changed["file"]["file_id"]
         check("暂存修改后首页仍保留导师要求", "补充技术路线" in
               workflow_call("GET", "/dashboard/home", s7)["next_action"]["description"])

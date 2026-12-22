@@ -1,22 +1,29 @@
-"""阶段报告上传前核对可读性。Office 预览只返回文本、表格和内嵌位图。"""
+"""上传时校验可读性并提取辅助正文。Word 和演示文稿预览直接使用鉴权原件。"""
 from __future__ import annotations
 
-import base64
 from io import BytesIO
-from zipfile import ZipFile
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 from app.core.exceptions import FileException
 
 TEXT_LIMIT = 512 * 1024
 _MAX_OFFICE_BYTES = 128 * 1024 * 1024
-_MAX_IMAGES_BYTES = 6 * 1024 * 1024
 
 
-def _office_blocks(data: bytes, ext: str, *, images: bool):
-    with ZipFile(BytesIO(data)) as archive:
-        parts = archive.infolist()
-        if len(parts) > 5000 or sum(p.file_size for p in parts) > _MAX_OFFICE_BYTES:
-            raise FileException("文档解压后过大，请压缩图片或另存为 PDF 后重试")
+def validate_office_package(source: BytesIO | Path) -> None:
+    """其他材料及历史归档不一定经过报告上传校验，交给浏览器前也限制解压规模。"""
+    try:
+        with ZipFile(source) as archive:
+            parts = archive.infolist()
+            if len(parts) > 5000 or sum(p.file_size for p in parts) > _MAX_OFFICE_BYTES:
+                raise FileException("文档解压后过大，请压缩文档中的图片后重试")
+    except (BadZipFile, OSError, ValueError) as exc:
+        raise FileException("无法读取文档，请检查文件格式和加密状态后重试") from exc
+
+
+def _office_blocks(data: bytes, ext: str):
+    validate_office_package(BytesIO(data))
     if ext == "docx":
         from docx import Document
         from docx.table import Table
@@ -28,14 +35,8 @@ def _office_blocks(data: bytes, ext: str, *, images: bool):
                     yield {"cells": [cell.text.strip() for cell in row.cells]}
             elif block.text.strip():
                 yield {"text": block.text, "heading": (block.style.name or "").startswith(("Heading", "Title", "标题"))}
-            if images:
-                for drawing in block._element.xpath(".//a:blip/@r:embed"):
-                    part = doc.part.related_parts.get(drawing)
-                    if part and part.content_type in ("image/png", "image/jpeg", "image/gif", "image/webp"):
-                        yield {"image": part.blob, "mime": part.content_type}
     elif ext == "pptx":
         from pptx import Presentation
-        from pptx.enum.shapes import MSO_SHAPE_TYPE
 
         for number, slide in enumerate(Presentation(BytesIO(data)).slides, 1):
             yield {"text": f"第 {number} 页", "heading": True}
@@ -45,10 +46,6 @@ def _office_blocks(data: bytes, ext: str, *, images: bool):
                 if shape.has_table:
                     for row in shape.table.rows:
                         yield {"cells": [cell.text for cell in row.cells]}
-                if images and shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
-                    pic = shape.image
-                    if pic.content_type in ("image/png", "image/jpeg", "image/gif", "image/webp"):
-                        yield {"image": pic.blob, "mime": pic.content_type}
     elif ext == "xlsx":
         from openpyxl import load_workbook
 
@@ -69,30 +66,21 @@ def _office_blocks(data: bytes, ext: str, *, images: bool):
         finally:
             book.close()
     else:
-        raise FileException("当前文件不支持预览，请另存为 PDF 后上传")
+        raise FileException("当前文件格式不受支持")
 
 
-def office_preview(data: bytes, ext: str, *, images: bool = True) -> dict:
+def extract_office_content(data: bytes, ext: str) -> dict:
     lines, blocks = [], []
     remaining = TEXT_LIMIT
-    image_space = _MAX_IMAGES_BYTES
     truncated = False
     try:
-        for item in _office_blocks(data, ext, images=images):
+        for item in _office_blocks(data, ext):
             if item.get("truncated"):
                 truncated = True
                 continue
             if len(blocks) >= 3000:
                 truncated = True
                 break
-            if "image" in item:
-                raw = item["image"]
-                if len(raw) > image_space:
-                    truncated = True
-                    continue
-                image_space -= len(raw)
-                blocks.append({"image": "data:" + item["mime"] + ";base64," + base64.b64encode(raw).decode("ascii")})
-                continue
             text = item["text"] if "text" in item else " | ".join(item["cells"])
             lines.append(text[:remaining])
             if len(text) > remaining:
@@ -107,7 +95,7 @@ def office_preview(data: bytes, ext: str, *, images: bool = True) -> dict:
     except FileException:
         raise
     except Exception as exc:
-        raise FileException("无法读取文档，请检查文件格式、加密状态或另存为 PDF 后重试") from exc
+        raise FileException("无法读取文档，请检查文件格式和加密状态后重试") from exc
     return {"content": "\n\n".join(lines), "blocks": blocks, "truncated": truncated}
 
 
@@ -139,4 +127,4 @@ def report_text(data: bytes, ext: str) -> str:
             return text[:TEXT_LIMIT]
         except ValueError as exc:
             raise FileException("请上传非空的 UTF-8 文本文件") from exc
-    return office_preview(data, ext, images=False)["content"].replace("\x00", "").strip()
+    return extract_office_content(data, ext)["content"].replace("\x00", "").strip()

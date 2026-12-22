@@ -3,6 +3,7 @@ import io
 import json
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -26,7 +27,7 @@ from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSessio
 from app.models.system import SysFile
 from app.modules.ai.router import StagePrecheckRequest, precheck_stage_report
 from app.modules.archive.router import _unreferenced_condition
-from app.modules.file.router import build_file_preview
+from app.modules.file.router import build_file_preview, build_inline_response
 from app.modules.opening.router import OPENING_CONFIG
 from app.modules.stages.engine import StageEngine
 from app.modules.stages.files import upload_report
@@ -194,9 +195,19 @@ class StageFilesTest(unittest.TestCase):
         doc.save(buffer)
         draft = self.upload(buffer.getvalue(), "报告.docx")
         file = self.db.get(SysFile, draft["file"]["file_id"])
-        blocks = build_file_preview(file)["blocks"]
-        self.assertEqual((blocks[0]["text"], blocks[1]["cells"], blocks[2]["text"]),
-                         ("开题报告", ["研究计划"], "导师签字"))
+        self.assertEqual(self.stage.get_report(self.db, 1).file_text, "开题报告\n\n研究计划\n\n导师签字")
+        self.assertNotIn("blocks", build_file_preview(file))
+        inline = build_inline_response(file)
+        self.assertEqual(Path(inline.path).read_bytes(), buffer.getvalue())
+        self.assertIn("wordprocessingml", inline.media_type)
+        self.assertIn("no-store", inline.headers["cache-control"])
+
+        with patch("app.shared.report_preview._MAX_OFFICE_BYTES", 16):
+            self.assertFalse(build_file_preview(file)["previewable"])
+        Path(inline.path).write_bytes(b"broken zip")
+        self.assertFalse(build_file_preview(file)["previewable"])
+
+    def test_sheet_preview_preserves_order_and_zero(self):
         buf = io.BytesIO()
         book = Workbook()
         book.active.append(["内容", "进度"])

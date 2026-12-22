@@ -1,0 +1,26 @@
+/* 优先使用文档声明的字体，缺字时选用本机同类中文字体。 */
+@font-face {
+  font-family: "宋体";
+  src: local("SimSun"), local("Songti SC"), local("STSong"), local("Noto Serif CJK SC");
+}
+@font-face {
+  font-family: "黑体";
+  src: local("SimHei"), local("Heiti SC"), local("PingFang SC"), local("Noto Sans CJK SC");
+}
+@font-face {
+  font-family: "方正小标宋简体";
+  src: local("FZXiaoBiaoSong-B05S"), local("Songti SC Bold"), local("Noto Serif CJK SC Bold");
+}
+#viewport { margin: 0 auto; overflow: hidden; }
+#pages { width: max-content; transform-origin: top left; }
+#pages .docx-wrapper { padding: 12px; gap: 14px; background: transparent; }
+#pages section.docx { margin: 0; box-shadow: 0 1px 6px rgb(29 43 37 / 15%); }
+section.docx article { text-autospace: normal; line-break: normal; overflow-wrap: anywhere; }
+/* 浏览器的表格边框按整像素对齐。给宋体等宽字留出不足半个汉字的折行余量。 */
+section.docx td p[style*="line-height:"] span[style*="font-family: 宋体"]:not([style*="letter-spacing:"]) { letter-spacing: -.005em; }
+/* Word 固定行距的行框由段落决定，不能被制表符或上标再次撑高。 */
+section.docx p[style*="line-height:"][style*="pt;"] :is(a,span):not(.docx-text-scale):not(:has(svg,img,canvas,math,br)) { line-height: 0 !important; }
+section.docx p :is(sup,sub) { line-height: 0; vertical-align: baseline; position: relative; }
+section.docx p sup { top: -.45em; }
+section.docx p sub { bottom: -.22em; }
+section.docx .docx-tab-stop { min-height: 0 !important; height: 0 !important; vertical-align: baseline !important; }

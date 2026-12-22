@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -5,7 +6,20 @@ import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 
 export default defineConfig({
+  build: { license: { fileName: 'licenses.txt' } },
   plugins: [
+    {
+      name: 'office-worker-notices',
+      // 预打包的 Worker 不经过模块分析，需随站点一并发布依赖声明。
+      generateBundle() {
+        const notices = [
+          'docx/dist/THIRD_PARTY_NOTICES.txt',
+          'pptx/dist/worker.THIRD_PARTY_LICENSES.txt',
+          'pptx/dist/model.THIRD_PARTY_LICENSES.txt',
+        ].map(name => readFileSync(new URL('./node_modules/@file-viewer/' + name, import.meta.url), 'utf8'))
+        this.emitFile({ type: 'asset', fileName: 'office-notices.txt', source: notices.join('\n\n') })
+      },
+    },
     vue(),
     // Element Plus 按需引入(D76): 只打包模板里真正用到的组件与指令样式。
     // 全量 `app.use(ElementPlus)` + 全量 icons 曾让主 chunk 达到 882 kB, 其中业务代码仅约 21 kB。

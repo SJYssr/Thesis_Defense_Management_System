@@ -16,13 +16,13 @@ from fastapi import APIRouter, Depends, Form, Query, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ResourceNotFoundException
+from app.core.exceptions import FileException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin
 from app.core.response import ResponseUtil
 from app.db.session import get_db
 from app.models.system import OperationLog, SysFile
 from app.shared.fileperm import ensure_file_access
-from app.shared.report_preview import TEXT_LIMIT, office_preview
+from app.shared.report_preview import TEXT_LIMIT, extract_office_content, validate_office_package
 from app.shared.storage import read_upload, storage
 from app.shared.upload_policy import (
     UPLOAD_QUOTA_EXCEEDED,  # noqa: F401  兼容既有 from ... import 引用
@@ -130,6 +130,12 @@ def download_file(file_id: int, user: CurrentUser = Depends(get_current_user), d
 
 
 _IMAGE_EXTS = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+_INLINE_MEDIA = {
+    **_IMAGE_EXTS,
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
 _TEXT_EXTS = {
     "md", "markdown", "txt", "csv", "json", "yaml", "yml", "xml", "sql",
     "py", "ts", "tsx", "js", "jsx", "vue", "java", "c", "cpp", "h", "go", "rs", "html", "css", "sh",
@@ -138,7 +144,7 @@ _TEXT_EXTS = {
 
 def build_file_preview(record: SysFile, *, display_name: str | None = None,
                        inline_path: str | None = None) -> dict:
-    """构造统一在线预览描述: PDF/图片返回 inline 路径, Markdown/代码/DOCX 返回结构化文本."""
+    """Word、演示文稿、PDF 和图片均由浏览器读取原件，归档沿用自己的权限范围。"""
     path = storage.abs_path(record.storage_path)
     if not path.exists():
         raise ResourceNotFoundException("文件已丢失")
@@ -146,19 +152,23 @@ def build_file_preview(record: SysFile, *, display_name: str | None = None,
     name = display_name or record.original_name
     base = {"file_id": record.id, "original_name": name, "extension": ext, "size": record.size}
 
-    if ext == "pdf":
-        return {**base, "mode": "pdf", "previewable": True, "inline_url": inline_path or f"/files/{record.id}/inline"}
-    if ext in _IMAGE_EXTS:
-        return {**base, "mode": "image", "previewable": True, "inline_url": inline_path or f"/files/{record.id}/inline"}
+    if ext in ("docx", "pptx"):
+        try:
+            validate_office_package(path)
+        except FileException:
+            return {**base, "mode": "unsupported", "previewable": False, "message": "文档损坏、已加密或解压后过大，请下载原件查看"}
+    if ext in _INLINE_MEDIA:
+        mode = "image" if ext in _IMAGE_EXTS else ext
+        return {**base, "mode": mode, "previewable": True, "inline_url": inline_path or f"/files/{record.id}/inline"}
     if ext in _TEXT_EXTS:
         raw = path.read_bytes()
         truncated = len(raw) > TEXT_LIMIT
         text = raw[:TEXT_LIMIT].decode("utf-8", errors="replace")
         mode = "markdown" if ext in ("md", "markdown") else "text"
         return {**base, "mode": mode, "previewable": True, "content": text, "truncated": truncated}
-    if ext in ("docx", "pptx", "xlsx"):
+    if ext == "xlsx":
         try:
-            parts = office_preview(path.read_bytes(), ext)
+            parts = extract_office_content(path.read_bytes(), ext)
         except Exception as exc:
             log.warning("文档预览解析失败 file_id=%s: %s", record.id, type(exc).__name__)
             return {**base, "mode": "unsupported", "previewable": False, "message": "解析失败，请下载原文件查看"}
@@ -170,9 +180,12 @@ def build_inline_response(record: SysFile) -> FileResponse:
     path = storage.abs_path(record.storage_path)
     if not path.exists():
         raise ResourceNotFoundException("文件已丢失")
-    ext = (record.extension or "").lower()
-    media_type = "application/pdf" if ext == "pdf" else _IMAGE_EXTS.get(ext, "application/octet-stream")
-    return FileResponse(path, media_type=media_type, headers={"Content-Disposition": "inline"})
+    ext = (record.extension or record.original_name.rpartition(".")[2]).lower()
+    return FileResponse(path, media_type=_INLINE_MEDIA.get(ext, "application/octet-stream"), headers={
+        "Content-Disposition": "inline",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.get("/files/{file_id}/preview")

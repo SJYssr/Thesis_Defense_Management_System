@@ -144,7 +144,10 @@ class VersionDiffAndPreviewTest(unittest.TestCase):
 
                 p_docx = build_file_preview(f_docx)
                 self.assertEqual(p_docx["mode"], "docx")
-                self.assertIn("毕业论文第一章", p_docx["content"])
+                self.assertNotIn("content", p_docx)
+                self.assertEqual(p_docx["inline_url"], "/files/3/inline")
+                archive = build_file_preview(f_docx, inline_path="/archive-files/3/inline")
+                self.assertEqual(archive["inline_url"], "/archive-files/3/inline")
 
                 p_zip = build_file_preview(f_zip)
                 self.assertEqual(p_zip["mode"], "unsupported")
