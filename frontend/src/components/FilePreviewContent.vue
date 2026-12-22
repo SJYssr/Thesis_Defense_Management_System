@@ -58,10 +58,10 @@ watch(() => [props.fileId, props.archive, reload.value] as const, async ([id, ar
     const prefix = archive ? '/archive-files/' : '/files/'
     const { data } = await request.get<unknown, { data: Preview }>(prefix + id + '/preview', { signal })
     if (!active()) return
-    if (data.previewable && ['pdf', 'image', 'docx', 'pptx'].includes(data.mode)) {
+    if (data.previewable && ['pdf', 'image', 'doc', 'docx', 'pptx'].includes(data.mode)) {
       const blob = await request.get<unknown, Blob>(prefix + id + '/inline', { responseType: 'blob', signal })
       if (!active()) return
-      if (data.mode === 'docx' || data.mode === 'pptx') original.value = blob
+      if (data.mode === 'doc' || data.mode === 'docx' || data.mode === 'pptx') original.value = blob
       else blobUrl.value = URL.createObjectURL(blob)
     }
     preview.value = data
@@ -80,7 +80,7 @@ watch(() => [props.fileId, props.archive, reload.value] as const, async ([id, ar
     </p>
     <template v-else-if="preview">
       <p v-if="preview.truncated" class="preview-message">预览仅显示部分内容，完整内容请下载原文件查看。</p>
-      <OfficePreview v-if="original && (preview.mode === 'docx' || preview.mode === 'pptx')"
+      <OfficePreview v-if="original && (preview.mode === 'doc' || preview.mode === 'docx' || preview.mode === 'pptx')"
         :key="fileId" :file="original" :format="preview.mode" :filename="filename" @retry="reload++" />
       <iframe v-else-if="preview.mode === 'pdf' && blobUrl" :src="blobUrl" class="pdf-frame" :title="'PDF 预览 · ' + filename" />
       <div v-else-if="preview.mode === 'image' && blobUrl" class="img-wrap">

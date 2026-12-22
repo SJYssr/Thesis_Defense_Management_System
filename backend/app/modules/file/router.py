@@ -22,7 +22,7 @@ from app.core.response import ResponseUtil
 from app.db.session import get_db
 from app.models.system import OperationLog, SysFile
 from app.shared.fileperm import ensure_file_access
-from app.shared.report_preview import TEXT_LIMIT, extract_office_content, validate_office_package
+from app.shared.report_preview import TEXT_LIMIT, extract_office_content, validate_legacy_word, validate_office_package
 from app.shared.storage import read_upload, storage
 from app.shared.upload_policy import (
     UPLOAD_QUOTA_EXCEEDED,  # noqa: F401  兼容既有 from ... import 引用
@@ -133,6 +133,7 @@ _IMAGE_EXTS = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "g
 _INLINE_MEDIA = {
     **_IMAGE_EXTS,
     "pdf": "application/pdf",
+    "doc": "application/msword",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
@@ -152,9 +153,12 @@ def build_file_preview(record: SysFile, *, display_name: str | None = None,
     name = display_name or record.original_name
     base = {"file_id": record.id, "original_name": name, "extension": ext, "size": record.size}
 
-    if ext in ("docx", "pptx"):
+    if ext in ("doc", "docx", "pptx"):
         try:
-            validate_office_package(path)
+            if ext == "doc":
+                validate_legacy_word(path)
+            else:
+                validate_office_package(path)
         except FileException:
             return {**base, "mode": "unsupported", "previewable": False, "message": "文档损坏、已加密或解压后过大，请下载原件查看"}
     if ext in _INLINE_MEDIA:

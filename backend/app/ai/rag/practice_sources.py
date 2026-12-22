@@ -2,6 +2,7 @@
 from sqlalchemy import and_, literal, or_, select, union_all
 from sqlalchemy.orm import Session, aliased, defer
 
+from app.ai.document.loader import PARSERS
 from app.models.ai import AIDocument, AIDocumentChunk
 from app.models.business import (
     FinalDefense,
@@ -84,6 +85,7 @@ def approved_report_files(db: Session, cycle) -> list:
         .join(StudentProfile, StudentProfile.id == model.student_id)
         .where(model.student_id == cycle.student_id, model.cycle_id == cycle.id, model.topic_id == cycle.topic_id,
                model.status == "APPROVED", SysFile.uploader_id == StudentProfile.user_id,
+               SysFile.extension.in_([suffix[1:] for suffix in PARSERS]),
                SysFile.business_id == model.id, SysFile.business_type == "STAGE_" + kind.removesuffix("_REPORT"),
                SysFile.deleted_at.is_(None))
         for kind, (model, _) in REPORTS.items()

@@ -11,6 +11,23 @@ TEXT_LIMIT = 512 * 1024
 _MAX_OFFICE_BYTES = 128 * 1024 * 1024
 
 
+def validate_legacy_word(source: BytesIO | Path) -> None:
+    """验证 Word 二进制文档和对应表流，不执行宏，也不把任意 OLE 文件当作 Word。"""
+    import olefile
+
+    try:
+        with olefile.OleFileIO(source) as doc:
+            with doc.openstream("WordDocument") as stream:
+                header = stream.read(32)
+            if len(header) < 32 or header[:2] != b"\xec\xa5":
+                raise ValueError
+            flags = int.from_bytes(header[10:12], "little")
+            if flags & 0x8100 or not doc.exists("1Table" if flags & 0x0200 else "0Table"):
+                raise ValueError
+    except Exception as exc:
+        raise FileException("无法读取 Word 原件，请检查文件格式并解除密码保护") from exc
+
+
 def validate_office_package(source: BytesIO | Path) -> None:
     """其他材料及历史归档不一定经过报告上传校验，交给浏览器前也限制解压规模。"""
     try:
@@ -101,6 +118,9 @@ def extract_office_content(data: bytes, ext: str) -> dict:
 
 def report_text(data: bytes, ext: str) -> str:
     """正文只作辅助。扫描版 PDF 可以送审，不能用文件名拼造正文。"""
+    if ext == "doc":
+        validate_legacy_word(BytesIO(data))
+        return ""  # 保留原件，避免把二进制片段或文件名当作可供模型引用的正文。
     if ext == "pdf":
         import fitz
 

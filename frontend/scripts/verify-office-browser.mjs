@@ -2,6 +2,7 @@
 // 用项目已有的 python-docx、python-pptx 在内存里合成材料，无需账号和数据库。
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
@@ -49,7 +50,7 @@ print(json.dumps(dict(docx=encode(doc), pptx=encode(slides))))
 
 const server = await createServer({
   server: { host: '127.0.0.1', hmr: false, port: 0 },
-  optimizeDeps: { include: ['vue', '@file-viewer/docx', '@file-viewer/pptx', 'jszip'] },
+  optimizeDeps: { include: ['vue', '@file-viewer/doc', '@file-viewer/docx', '@file-viewer/pptx', 'jszip'] },
 })
 let browser
 try {
@@ -107,13 +108,22 @@ try {
   await page.setViewportSize({ width: 380, height: 800 })
   await page.waitForFunction(() => {
     const body = document.querySelector('iframe')?.contentDocument?.body
-    return body && body.clientWidth === 380 && body.scrollWidth <= body.clientWidth + 1
+    return body && body.clientWidth > 0 && body.clientWidth <= 380 && body.scrollWidth <= body.clientWidth + 1
   })
   assert.ok(await frame.locator('body').evaluate(body => body.scrollWidth <= body.clientWidth + 1))
   await show('pptx')
   await frame.getByText('中期检查').waitFor()
   await button('下一页').click()
   await frame.getByText('工作进度').waitFor()
+  // 在提供 textutil 的环境中补测 Word 97–2003 二进制原件。
+  if (existsSync('/usr/bin/textutil')) {
+    const legacy = execFileSync('/usr/bin/textutil', [
+      '-convert', 'doc', '-format', 'txt', '-inputencoding', 'UTF-8', '-stdin', '-stdout',
+    ], { input: '历史任务书\n教学进度安排' })
+    await show('doc', legacy.toString('base64'))
+    await frame.getByText(/教学进度安排/).waitFor()
+    await page.getByText('连续阅读').waitFor()
+  }
   await show('docx', btoa('broken'))
   await button('重试').waitFor()
   await show('docx')

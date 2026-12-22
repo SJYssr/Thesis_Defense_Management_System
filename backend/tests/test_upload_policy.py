@@ -141,7 +141,7 @@ class PolicyEndpointTest(unittest.TestCase):
         self.assertEqual(set(data["by_kind"]), {"DOCUMENT", "ARCHIVE", "IMAGE", "MEDIA"})
         self.assertEqual(data["practice_max_upload_size_mb"], {"REPORT": 7, "SOURCE_CODE": 7})
         self.assertEqual(data["practice"]["SOURCE_CODE"], [".zip"])
-        self.assertEqual(data["stage_report"], data["practice"]["REPORT"])
+        self.assertEqual(set(data["stage_report"]), {*data["practice"]["REPORT"], ".doc"})
         self.assertIn(".pdf", data["practice"]["REPORT"])
         self.assertNotIn(".doc", data["practice"]["REPORT"])
         self.assertIn(".mp4", data["allowed_extensions"])

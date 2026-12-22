@@ -207,6 +207,35 @@ class StageFilesTest(unittest.TestCase):
         Path(inline.path).write_bytes(b"broken zip")
         self.assertFalse(build_file_preview(file)["previewable"])
 
+    def test_legacy_word_validated_and_not_registered_as_ai_text(self):
+        with self.assertRaises(FileException):
+            self.upload(b"broken", "old.doc")
+        header = bytearray(32)
+        header[:2] = b"\xec\xa5"
+        with patch("olefile.OleFileIO") as ole:
+            doc = ole.return_value.__enter__.return_value
+            read = doc.openstream.return_value.__enter__.return_value.read
+            doc.exists.return_value = True
+            header[11] = 3
+            read.return_value = bytes(header)
+            with self.assertRaises(FileException):
+                self.upload(b"encrypted", "old.doc")
+            header[11] = 2
+            read.return_value = bytes(header)
+            doc.exists.return_value = False
+            with self.assertRaises(FileException):
+                self.upload(b"missing table", "old.doc")
+            doc.exists.return_value = True
+            draft = self.upload(b"sample", "old.DOC")
+            doc.exists.assert_called_with("1Table")
+            file = self.db.get(SysFile, draft["file"]["file_id"])
+            self.assertEqual(build_file_preview(file)["mode"], "doc")
+        self.assertEqual(build_inline_response(file).media_type, "application/msword")
+        self.assertFalse(draft["has_file_text"])
+        pending = self.submit(draft)
+        self.stage.review(self.db, pending["id"], 21, "TEACHER", teacher_profile_id=1, decision="approve", expected_version=1)
+        self.assertEqual(approved_report_files(self.db, self.db.get(GraduationCycle, pending["cycle_id"])), [])
+
     def test_sheet_preview_preserves_order_and_zero(self):
         buf = io.BytesIO()
         book = Workbook()

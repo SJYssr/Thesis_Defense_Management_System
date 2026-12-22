@@ -3,7 +3,7 @@ import { onBeforeUnmount, ref } from 'vue'
 import { ArrowLeft, ArrowRight, FullScreen, Minus, Plus } from '@element-plus/icons-vue'
 import { shell, type Viewer } from './office/viewer'
 
-const props = defineProps<{ file: Blob; format: 'docx' | 'pptx'; filename: string }>()
+const props = defineProps<{ file: Blob; format: 'doc' | 'docx' | 'pptx'; filename: string }>()
 defineEmits<{ retry: [] }>()
 const container = ref<HTMLElement>()
 const page = ref(1)
@@ -20,7 +20,12 @@ async function open(event: Event) {
   const root = doc?.getElementById('pages')
   if (!root || signal.aborted) return
   try {
-    const { openViewer } = props.format === 'docx' ? await import('./office/word') : await import('./office/slides')
+    const loaders = {
+      doc: () => import('./office/legacyWord'),
+      docx: () => import('./office/word'),
+      pptx: () => import('./office/slides'),
+    }
+    const { openViewer } = await loaders[props.format]()
     if (signal.aborted) return
     viewer = await openViewer(root, props.file, signal, current => { page.value = current })
     if (!signal.aborted) total.value = viewer.count
@@ -49,12 +54,13 @@ onBeforeUnmount(() => controller.abort())
 <template>
   <div ref="container" class="office-viewer" :aria-busy="!total && !failed">
     <p v-if="failed" class="preview-status" role="alert">
-      暂时无法显示{{ format === 'docx' ? ' Word 文档' : '演示文稿' }}，可下载原件查看。
+      暂时无法显示{{ format !== 'pptx' ? ' Word 文档' : '演示文稿' }}，可下载原件查看。
       <el-button link type="primary" @click="$emit('retry')">重试</el-button>
     </p>
     <template v-else>
       <div v-if="total" class="office-tools" role="group" aria-label="预览工具">
-        <div>
+        <span v-if="format === 'doc'">连续阅读</span>
+        <div v-else>
           <el-button :icon="ArrowLeft" text size="small" :disabled="page <= 1" aria-label="上一页"
             @click="viewer?.goTo(page - 1)" />
           <span aria-live="polite">{{ page }} / {{ total }}</span>
@@ -70,7 +76,7 @@ onBeforeUnmount(() => controller.abort())
         </div>
         <el-button v-if="canExpand" :icon="FullScreen" text size="small" aria-label="切换全屏" @click="expand" />
       </div>
-      <p v-else role="status" class="preview-status">正在打开{{ format === 'docx' ? ' Word 文档' : '演示文稿' }}…</p>
+      <p v-else role="status" class="preview-status">正在打开{{ format !== 'pptx' ? ' Word 文档' : '演示文稿' }}…</p>
       <iframe class="office-frame" :class="{ pending: !total }" sandbox="allow-same-origin"
         referrerpolicy="no-referrer" :srcdoc="shell" :title="'原件预览 · ' + filename" @load="open" />
     </template>
