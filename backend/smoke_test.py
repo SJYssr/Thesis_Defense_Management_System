@@ -59,6 +59,8 @@ check("错误密码被拒", r.json()["code"] == 40100)
 
 template_url = f"{BASE}/opening-report/template"
 check("匿名用户不能下载开题模板", client.get(template_url).status_code == 401)
+weekly_url = f"{BASE}/guidance-records/template"
+check("匿名用户不能下载周报模板", client.get(weekly_url).status_code == 401)
 school_name = client.get(f"{BASE}/config/public").json()["data"]["school_name"].strip()
 for role, token in (("学生未选题", s6), ("教师", t1), ("管理员", admin)):
     template = client.get(template_url, headers=auth(token))
@@ -71,6 +73,18 @@ for role, token in (("学生未选题", s6), ("教师", t1), ("管理员", admin
               outline.paragraphs[0].text == f"{school_name}毕业论文（设计）开题报告"
               and len(outline.paragraphs) == 8 and not outline.tables
               and all(p.style.name == "Heading 1" for p in outline.paragraphs[1:]))
+
+    weekly = client.get(weekly_url, headers=auth(token))
+    check(f"{role}可下载周报模板", weekly.status_code == 200
+          and weekly.headers.get("content-disposition", "").startswith("attachment")
+          and "no-store" in weekly.headers.get("cache-control", ""))
+    if weekly.status_code == 200:
+        log = Document(BytesIO(weekly.content))
+        check(f"{role}的周报模板包含当前校名和两份空白指导日志",
+              log.paragraphs[0].text == f"{school_name}毕业设计指导日志"
+              and len(log.tables) == 2
+              and all(len(t.rows) == 4 and len(t.columns) == 2 for t in log.tables)
+              and all(not row.cells[1].text.strip() for t in log.tables for row in t.rows))
 
 print("== 2. 题目与选题 ==")
 r = client.get(f"{BASE}/topics", headers=auth(s6), params={"page_size": 10})

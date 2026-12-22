@@ -6,8 +6,9 @@ D11: 错误响应不再一律 200, 由业务 code 映射到真实 HTTP 状态码
 import re
 from datetime import datetime
 from typing import Any, Generic, TypeVar
+from urllib.parse import quote
 
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 T = TypeVar("T")
@@ -85,6 +86,18 @@ class ResponseUtil:
     @staticmethod
     def page(items: list[Any], total: int, page: int, page_size: int) -> JSONResponse:
         return ResponseUtil.success({"items": items, "page": page, "page_size": page_size, "total": total})
+
+
+def docx_attachment(content: bytes, filename: str) -> Response:
+    """按当前配置生成的 Word 文件不应被浏览器或共享缓存复用。"""
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 def page_dict(items: list[Any], total: int, page: int, page_size: int) -> dict:

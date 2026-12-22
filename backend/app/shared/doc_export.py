@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 from collections.abc import Iterable
 from datetime import datetime
+from pathlib import Path
 
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
@@ -144,6 +145,16 @@ def build_opening_template_docx(school_name: str) -> bytes:
     add_heading(_opening_title(school_name), title=True)
     for heading in OPENING_TEMPLATE_HEADINGS:
         add_heading(heading)
+    output = io.BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
+def build_weekly_template_docx(school_name: str) -> bytes:
+    """使用脱敏的双表指导日志，保留原有样式、填写行高和表格布局。"""
+    doc = Document(Path(__file__).with_name("weekly_template.docx"))
+    title = doc.paragraphs[0].runs[0]
+    title.text = (school_name or "").strip() + title.text
     output = io.BytesIO()
     doc.save(output)
     return output.getvalue()

@@ -6,6 +6,7 @@
         <p>上传本周的周报文件，预览并提交后可在这里查看导师反馈。</p>
       </div>
       <div class="head-actions">
+        <ReportTemplateButton kind="weekly" />
         <el-button v-if="data.has_topic" plain :loading="exporting" @click="exportDocx">导出记录表（Word）</el-button>
         <el-button v-if="data.has_topic" type="primary" @click="openCreate">{{ data.draft_file ? '继续提交周报' : '上传周报' }}</el-button>
       </div>
@@ -113,6 +114,7 @@ import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import FileDownload from '@/components/FileDownload.vue'
+import ReportTemplateButton from '@/components/ReportTemplateButton.vue'
 import ReportDocument from '@/components/ReportDocument.vue'
 import { guidanceApi } from '@/api/business'
 import type { ReportFile } from '@/types/api'
@@ -216,8 +218,10 @@ useWorkflowRefresh(load,
 <style scoped>
 .gl-page { min-width: 0; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.head-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .page-head h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; color: #18181b; }
 .page-head p { margin: 0; font-size: 13px; color: #71717a; }
+.head-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .stat-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
 .stat-box { background: #fff; border: 1px solid #e6e6e1; border-radius: 10px; padding: 14px 18px; display: flex; flex-direction: column; gap: 4px; }
 .sb-label { font-size: 12.5px; color: #71717a; }

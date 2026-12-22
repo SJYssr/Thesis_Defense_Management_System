@@ -15,6 +15,7 @@
         <el-button v-if="selectedPendingIds.length" type="success" plain :loading="batchBusy" @click="batchConfirm">
           批量确认（{{ selectedPendingIds.length }}）
         </el-button>
+        <ReportTemplateButton kind="weekly" />
         <el-button type="primary" plain @click="openCreate">主动登记指导</el-button>
       </div>
     </header>
@@ -156,6 +157,7 @@ import { useReviewTarget } from '@/utils/useReviewTarget'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FileDownload from '@/components/FileDownload.vue'
+import ReportTemplateButton from '@/components/ReportTemplateButton.vue'
 import ReportDocument from '@/components/ReportDocument.vue'
 import { guidanceApi } from '@/api/business'
 import AiDraftSuggestion from '@/components/AiDraftSuggestion.vue'
@@ -282,6 +284,7 @@ useReviewTarget(() => confirmVisible.value || createVisible.value || saving.valu
 <style scoped>
 .gr-page { min-width: 0; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.head-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .page-head h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; color: #18181b; }
 .page-head p { margin: 0; font-size: 13px; color: #71717a; }
 .head-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }

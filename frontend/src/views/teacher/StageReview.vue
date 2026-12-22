@@ -65,7 +65,7 @@
               <el-button class="pass-btn" @click="onBatch(true)"><el-icon><Select /></el-icon>&nbsp;批量通过</el-button>
               <el-button class="reject-btn" @click="onBatch(false)"><el-icon><CloseBold /></el-icon>&nbsp;批量驳回</el-button>
             </div>
-            <OpeningTemplateButton v-if="stage === 'opening'" />
+            <ReportTemplateButton v-if="stage === 'opening'" kind="opening" />
           </div>
 
           <el-table v-loading="loading" :data="items" class="stage-table" element-loading-text="加载中…" empty-text="暂无符合条件的提交记录" @selection-change="onSelectionChange">
@@ -245,7 +245,7 @@ import { useReviewList } from '@/utils/reviewList'
 import { stageApi, type StageDecision } from '@/api/business'
 import { legacyStageFields } from '@/utils/stageFields'
 import ReportDocument from '@/components/ReportDocument.vue'
-import OpeningTemplateButton from '@/components/OpeningTemplateButton.vue'
+import ReportTemplateButton from '@/components/ReportTemplateButton.vue'
 import FileDownload from '@/components/FileDownload.vue'
 import ReviewHistory from '@/components/ReviewHistory.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'

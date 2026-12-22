@@ -1,10 +1,9 @@
 """开题报告模块: 由统一阶段状态机引擎驱动."""
-from urllib.parse import quote
-
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy.orm import Session
 
 from app.core.permissions import get_current_user
+from app.core.response import docx_attachment
 from app.db.session import get_db
 from app.models.business import OpeningReport, OpeningReportVersion
 from app.models.enums import BusinessType, ProcessStage
@@ -39,11 +38,4 @@ template_router = APIRouter(tags=["开题报告"])
                      dependencies=[Depends(get_current_user)], summary="下载空白开题报告模板")
 def download_opening_template(db: Session = Depends(get_db)) -> Response:
     school = sysconfig.get_all(db, use_cache=False).get("school_name", "")
-    return Response(
-        content=build_opening_template_docx(school),
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote('开题报告模板.docx')}",
-            "Cache-Control": "private, no-store",
-        },
-    )
+    return docx_attachment(build_opening_template_docx(school), "开题报告模板.docx")

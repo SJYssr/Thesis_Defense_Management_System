@@ -6,7 +6,7 @@ from datetime import date
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, Form, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
@@ -15,11 +15,12 @@ from sqlalchemy.orm import Session, aliased
 from app.core.exceptions import BusinessException, ConflictException, PermissionDeniedException, ResourceNotFoundException
 from app.core.permissions import (
     CurrentUser,
+    get_current_user,
     require_admin,
     require_student,
     require_teacher_or_admin,
 )
-from app.core.response import ResponseUtil
+from app.core.response import ResponseUtil, docx_attachment
 from app.db.session import get_db
 from app.models.business import GraduationCycle, GraduationTopic, GuidanceRecord
 from app.models.enums import BusinessType
@@ -29,6 +30,7 @@ from app.shared import audit, sysconfig
 from app.shared import state_machine as sm
 from app.shared.batch_review import review_batch
 from app.shared.cycle import get_active_cycle
+from app.shared.doc_export import build_guidance_log_docx, build_weekly_template_docx
 from app.shared.events import push_notification
 from app.shared.query import paginate
 from app.shared.report_files import describe, release_draft, store_report, verify_original
@@ -107,6 +109,13 @@ def _record_items(db: Session, records: list[GuidanceRecord]) -> list[dict]:
 
 def _record_item(db: Session, rec: GuidanceRecord) -> dict:
     return _record_items(db, [rec])[0]
+
+
+@router.get("/guidance-records/template", response_class=Response,
+            dependencies=[Depends(get_current_user)], summary="下载空白周报模板")
+def download_weekly_template(db: Session = Depends(get_db)) -> Response:
+    school = sysconfig.get_all(db, use_cache=False).get("school_name", "")
+    return docx_attachment(build_weekly_template_docx(school), "周报模板.docx")
 
 
 # ---------- 学生 ----------
@@ -375,7 +384,6 @@ def teacher_confirm_guidance(
 
 def _export_guidance_docx(db: Session, cycle: GraduationCycle) -> StreamingResponse:
     from app.models.user import College, Major
-    from app.shared.doc_export import build_guidance_log_docx
 
     sp = db.get(StudentProfile, cycle.student_id)
     stu_u = db.get(SysUser, sp.user_id) if sp else None

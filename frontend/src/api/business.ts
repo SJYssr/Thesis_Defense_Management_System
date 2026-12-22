@@ -89,6 +89,7 @@ export const taskBookApi = {
 
 // ---------- 过程指导记录 / 周报 ----------
 export const guidanceApi = {
+  weeklyTemplate: () => request.get('/guidance-records/template', { responseType: 'blob' }),
   studentMine: () => request.get('/student/guidance-records'),
   upload: (file: File, expected_cycle_id: number, expected_file_id: number, progress: UploadProgress) =>
     request.post('/student/guidance-records/file', reportBody(file, { expected_cycle_id, expected_file_id }), reportOptions(progress)),

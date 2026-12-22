@@ -9,7 +9,7 @@ import AiSuggestion from '@/components/AiSuggestion.vue'
 import RevisionFollowups from '@/components/RevisionFollowups.vue'
 import ReportDocument from '@/components/ReportDocument.vue'
 import MaterialStatus from '@/components/MaterialStatus.vue'
-import OpeningTemplateButton from '@/components/OpeningTemplateButton.vue'
+import ReportTemplateButton from '@/components/ReportTemplateButton.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import SubmissionWindowNotice from '@/components/SubmissionWindowNotice.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
@@ -173,7 +173,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
     </div>
     <div v-if="deadlineText || stage === 'opening'" class="stage-actions">
       <span v-if="deadlineText" class="stage-deadline">{{ deadlineText }}</span>
-      <OpeningTemplateButton v-if="stage === 'opening'" />
+      <ReportTemplateButton v-if="stage === 'opening'" kind="opening" />
     </div>
   </header>
   <div class="student-split">

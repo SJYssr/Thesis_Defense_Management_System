@@ -68,7 +68,7 @@
 | --- | --- | --- |
 | [阶段报告](../backend/app/modules/stages/router_factory.py) | `GET /student/{stage}` 读取 `draft_key`。`POST` 同一路径，发送 `file` 和 `expected_draft`。`stage` 取 `opening-report`、`midterm` 或 `final-defense` | 用最新键作为查询参数 `expected_draft` 调用 `POST …/submit` 或 `POST …/withdraw`。`GET …/versions` 查看每次提交的原件。复审回传 `expected_version` |
 | [任务书](../backend/app/modules/taskbook/router.py) | `GET /teacher/task-books/{cycle_id}` 读取 `version_key`。`PUT` 同一路径，发送 `file` 和 `expected_version` | 下发和撤回修改分别用 `POST …/issue`、`POST …/revise`，查询参数为最新 `expected_version`。学生用 `POST /student/task-book/acknowledge` 在 JSON 中提交当前版本和可选签收意见 |
-| [周报](../backend/app/modules/guidance/router.py) | `GET /student/guidance-records` 返回 `draft_file`。`POST /student/guidance-records/file` 发送 `file`、`expected_cycle_id`、`expected_file_id`。无草稿时后者为 0 | `POST /student/guidance-records` 用 JSON 发送 `expected_cycle_id`、`file_id`、`week_no`、`guidance_date`、`mode`。提交成功后草稿转为这条周报的原件。保留导师手工登记指导、单独和批量批阅 |
+| [周报](../backend/app/modules/guidance/router.py) | [`GET /guidance-records/template`](import-export.md#下载周报模板) 按当前校名生成两组空白指导记录。`GET /student/guidance-records` 返回 `draft_file`。`POST /student/guidance-records/file` 发送 `file`、`expected_cycle_id`、`expected_file_id`。无草稿时后者为 0 | `POST /student/guidance-records` 用 JSON 发送 `expected_cycle_id`、`file_id`、`week_no`、`guidance_date`、`mode`。提交成功后草稿转为这条周报的原件。保留导师手工登记指导、单独和批量批阅 |
 
 [权限检查](../backend/app/shared/fileperm.py)覆盖预览、原件流和下载。学生只能查看已经下发给自己的任务书。导师只能通过审核流程查看本人指导的学生已送审的文件，学生新上传的草稿仍由学生保管。受指派的非盲审评委可按流程查看已送审的阶段原件。仅有盲审席位不会取得这项权限。管理员保留管理权限。[归档下载](import-export.md#谁可以打包)单独检查身份和授权范围。
 
