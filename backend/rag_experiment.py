@@ -5,9 +5,9 @@
     .venv/bin/python rag_experiment.py                     # 默认演示论文评测集, K=5
     .venv/bin/python rag_experiment.py --top-k 3
     .venv/bin/python rag_experiment.py --dataset eval_datasets/demo_thesis.json
-    .venv/bin/python rag_experiment.py --with-answers      # 追加答案层实验(需真实 LLM Key)
+    .venv/bin/python rag_experiment.py --with-answers      # 追加答案层实验(在管理端绑定真实会话模型)
 
-答案层实验(九十二章 表: 普通LLM vs RAG):
+答案层实验(九十二章):
   对每个标准问题分别以「无检索直接回答」与「检索增强回答」生成答案,
   再由 LLM 依据标准出处判定 正确性/忠实性(幻觉), 汇总正确率与幻觉率。
   离线 Mock 模式下答案与判定均为模板输出, 不具统计意义, 脚本会明确提示跳过。
@@ -41,7 +41,8 @@ def answer_arm(db, dataset: dict, top_k: int) -> dict | None:
     """答案层实验: LLM 直答 vs RAG 增强回答, LLM-as-judge 判定正确率/幻觉率."""
     llm = LLMFactory.get()
     if llm.name == "mock":
-        print("\n[答案层实验] 当前为离线 Mock LLM, 判定无统计意义, 跳过。(配置 LLM_API_KEY 后重跑)")
+        print("\n[答案层实验] 当前使用离线替身，已跳过。请在「系统设置 → AI 服务」绑定真实模型，"
+              "关闭 AI_TEST_MODE 并按向量模型重新索引后再运行。")
         return None
 
     student_no = dataset.get("student_no", "")

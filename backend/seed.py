@@ -249,7 +249,8 @@ def seed(force: bool = False):
         # ---------- 公告 ----------
         db.add(Announcement(title="2026届毕业设计工作安排", content="请各位同学按时完成选题、开题、中期与终期各阶段任务, 逾期将影响毕业审核。",
                             priority="IMPORTANT", publisher_id=admin.id, publish_time=now))
-        db.add(Announcement(title="AI模拟答辩功能上线", content="上传毕业论文后即可使用AI模拟答辩、答辩报告与PPT大纲生成功能。",
+        db.add(Announcement(title="AI模拟答辩功能上线", content="选题通过后，在「AI 知识准备」上传或同步本期材料。"
+                            "至少一份材料就绪后，可在「AI 模拟答辩」开始练习。练习报告不计入正式成绩。",
                             priority="NORMAL", publisher_id=admin.id, publish_time=now))
 
         # ---------- 题目 ----------

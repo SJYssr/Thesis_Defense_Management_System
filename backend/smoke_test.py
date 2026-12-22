@@ -470,7 +470,7 @@ check("答辩运营统计(P4)", r.json()["code"] == 0 and "archive_rate" in stat
 r = client.get(f"{BASE}/dashboard/defense-stats", headers=auth(s1))
 check("学生无权看运营统计", r.json()["code"] == 40300)
 
-print("== 15. 系统配置 / PPTX 导出 / 逾期扫描(八十五/四十八/八十六章) ==")
+print("== 15. 系统配置 / 逾期扫描(八十五/八十六章) ==")
 r = client.get(f"{BASE}/config/public")
 check("公开配置默认值", r.json()["data"]["system_name"] == "毕业设计管理系统", r.text[:120])
 r = client.put(f"{BASE}/admin/system-configs", headers=auth(admin),
