@@ -1,4 +1,7 @@
-import { disposeRenderedDocument, renderAsync } from '@file-viewer/docx'
+import {
+  awaitRenderedLayout, disposeRenderedDocument, parseAsync, renderDocument, syncNumberingMarkerStyles,
+  type Options,
+} from '@file-viewer/docx'
 import workerUrl from '@file-viewer/docx/worker?url'
 import css from './word.css?inline'
 import { restoreConnectors } from './connectors'
@@ -10,26 +13,31 @@ export const openViewer: OpenViewer = async (root, file, signal, onPage) => {
   const doc = root.ownerDocument
   addStyle(doc, css)
   signal.addEventListener('abort', () => disposeRenderedDocument(root), { once: true })
-  let finishTables: (() => void) | undefined
-  await renderAsync(file, root, undefined, {
+  const options: Partial<Options> = {
     workerUrl,
     useWorker: true,
     useBase64URL: true,
-    awaitLayout: true,
     strictWordCompatibility: true,
     ignoreLastRenderedPageBreak: false,
     renderAltChunks: false,
     externalResourcePolicy: 'block',
     externalLinkPolicy: 'block',
-    progress(event) {
-      if (!signal.aborted && event.phase === 'layout') {
-        finishTables = prepareTables(root)
-        prepareWordLayout(root)
-      }
-    },
-  })
+  }
+  const document = await parseAsync(file, options)
   signal.throwIfAborted()
-  finishTables?.()
+  const nodes: Node[] = await renderDocument(document, options)
+  signal.throwIfAborted()
+  root.replaceChildren(...nodes)
+  // WebKit 的无脚本沙箱不派发图片 load/error。先等待解码，避免分页一直等不到事件。
+  await Promise.all(Array.from(root.querySelectorAll('img'), img => img.decode().catch(() => undefined)))
+  signal.throwIfAborted()
+  syncNumberingMarkerStyles(root)
+  const finishTables = prepareTables(root)
+  prepareWordLayout(root)
+  await awaitRenderedLayout(root, options)
+  signal.throwIfAborted()
+  syncNumberingMarkerStyles(root)
+  finishTables()
   await restoreConnectors(root, file, signal)
   signal.throwIfAborted()
   const pages = Array.from(root.querySelectorAll<HTMLElement>('section.docx'))

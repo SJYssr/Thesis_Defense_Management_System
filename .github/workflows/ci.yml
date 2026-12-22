@@ -116,3 +116,8 @@ jobs:
           grep -E '^python-(docx|pptx)==' ../backend/requirements.txt | python -m pip install -r /dev/stdin
           export PYTHON_BINARY="$(command -v python)"
           CHROMIUM_BINARY="$(command -v google-chrome)" npm run verify:office
+
+      - name: 用 WebKit 验证无脚本沙箱内的 Word 滚动和插图
+        run: |
+          node node_modules/playwright-core/cli.js install --with-deps webkit
+          PYTHON_BINARY="$(command -v python)" npm run verify:office -- --webkit
