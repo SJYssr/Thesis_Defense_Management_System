@@ -11,7 +11,7 @@ PostgreSQL 保存材料归属、原文、向量和待处理作业。模拟答辩
 - 抽取 100 名学生，每人生成三题题库。每份题库均须引用本人的报告及源码。另取 100 名学生同时从现场答辩入口开始，各完成三道主问题及至少一次追问。逐轮验证题目展示的引文、后台评分要点所引的片段编号、核定要点在本人原文中的位置和最终成绩。使用新会话标识并等待异步报告就绪。
 - HTTP 请求带独立学生令牌。账号与选题由夹具创建。文件上传、解析、PostgreSQL 事务、Redis 检索、Celery 工作者、评分持久化及报告读取均运行实际服务。生成模型使用项目自带的离线模板，嵌入使用 1,024 维哈希替身。语音、外部模型吞吐、生成质量和长篇 PDF 解析耗时需分别测量。
 
-## 最终结果
+## 2026 年 12 月 1 日的结果
 
 | 操作 | 并发学生数 | 样本数 | P50 秒 | P95 秒 | P99 秒 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -37,7 +37,7 @@ PostgreSQL 保存材料归属、原文、向量和待处理作业。模拟答辩
 | COHORT00101 | 183 / 186 | 3883 | 3926 | 3883, 3926, 3930 |
 | COHORT00102 | 199 / 232 | 4333 | 5161 | 4333, 5161, 5164 |
 
-## 故障恢复
+## 当日故障恢复
 
 | 情况 | 实测结果 |
 | --- | --- |
@@ -47,16 +47,22 @@ PostgreSQL 保存材料归属、原文、向量和待处理作业。模拟答辩
 
 ## 环境与复测
 
-Apple M4、24 GB 内存，Docker Desktop 分配 10 个逻辑 CPU、约 7.75 GiB 内存。PostgreSQL 16.16，Redis 7.4.0 搭载 Search 2.10.5，HNSW 使用 FLOAT32 与余弦距离。Linux 服务包括两个 API 进程，索引、评分、维护三组 Celery 工作者分别使用 4、4、1 个并行进程，另有一个 Beat。84,000 个向量的 HNSW 索引约 360 MiB，整套测试 Redis 的已用内存约 803 MiB。真实学生的页数、分块量、嵌入维度和同时在线人数会影响结果。
+下列资源用量对应当日环境。Apple M4、24 GB 内存，Docker Desktop 分配 10 个逻辑 CPU、约 7.75 GiB 内存。PostgreSQL 16.16，Redis 7.4.0 搭载 Search 2.10.5，HNSW 使用 FLOAT32 与余弦距离。Linux 服务包括两个 API 进程，索引、评分、维护三组 Celery 工作者分别使用 4、4、1 个并行进程，另有一个 Beat。84,000 个向量的 HNSW 索引约 360 MiB，整套测试 Redis 的已用内存约 803 MiB。真实学生的页数、分块量、嵌入维度和同时在线人数会影响结果。
 
-复测在独立测试库、Redis 和上传目录执行。为 API 和工作者配置同一套 PostgreSQL、Redis 与上传路径，启用 `APP_ENV=test`、`AI_TEST_MODE=mock` 和 `CELERY_ENABLED=true`。从 `backend/` 运行以下命令。下例假设本机 API 监听 28080 端口，也可用 `--url` 指定测试地址。
+### 在一次性环境复测
+
+[复测脚本](../backend/benchmark_cohort.py)会创建账号和业务数据。它要求 `APP_ENV=test` 且 API、PostgreSQL 和 Redis 的主机名都为 `localhost`、`127.0.0.1` 或 `::1`。请单独准备空数据库、空 Redis Search 和上传目录。避免借用现有站点或通过端口转发连接业务实例。
+
+1. 在 `backend/` 配置测试密钥、数据库、Redis 和上传目录，清除 `ALEMBIC_DATABASE_URL`，执行 `.venv/bin/python -m alembic upgrade head`。**不要执行种子脚本或创建管理员**，`prepare` 要求 `sys_user` 表为空。
+2. 给测试 API、Worker、Beat 和压测终端设置一致的 `APP_ENV=test`、`AI_TEST_MODE=mock`、`CELERY_ENABLED=true`。按[工作进程示例](verification.md#后台工作进程)启动三个队列和一个 Beat，把 API 端口改成 28080。使用其他本机端口时，每一步都用 `--url` 指定完整 API 地址，例如 `--url http://127.0.0.1:18080/api/v1/`。
+3. 从 `backend/` 按顺序执行，默认 2,000 名学生。小规模排查可在四步都传入相同的 `--students` 并相应缩小 `--sessions` 和 `--offset`。确认索引就绪、每个学生都触发 Redis 检索、取回的每段文字和题目依据都属于本人。
 
 ```sh
-.venv/bin/python -m alembic upgrade head
+set -e
 .venv/bin/python benchmark_cohort.py prepare --concurrency 24 --report-sections 36 --timeout 2400
 .venv/bin/python benchmark_cohort.py search --concurrency 50
 .venv/bin/python benchmark_cohort.py bank --sessions 100 --concurrency 20
 .venv/bin/python benchmark_cohort.py defense --sessions 100 --concurrency 100 --offset 100
 ```
 
-整库补建复测使用上述数据库的独立副本和空 Redis。让索引工作者、Beat 和测试程序全部指向副本与新 Redis，清空 `AI_TEST_MODE` 并保持零模型供应商，从 `backend/` 执行 `.venv/bin/python benchmark_cohort.py rebuild --timeout 1800`。各阶段均可用 `--output <文件名>` 保存百分位和计数。旧 MySQL 业务数据的切换步骤见[迁移说明](postgresql-migration.md)。
+整库补建复测使用上述数据库的独立副本和空 Redis。让索引工作者、Beat 和测试程序全部指向副本与新 Redis，清空 `AI_TEST_MODE` 并保持零模型供应商，从 `backend/` 执行 `.venv/bin/python benchmark_cohort.py rebuild --timeout 1800`。脚本会逐条比对向量、文档和学生编号。使用小样本时，补建命令同样要传入对应的 `--students`。各阶段均可用 `--output <文件名>` 保存结果。已有站点的索引维护见[恢复检索索引](postgresql-migration.md#恢复检索索引)。

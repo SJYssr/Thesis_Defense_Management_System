@@ -1,4 +1,4 @@
-# 生产部署编排(roadmap 八十八): nginx(前端) + backend + celery-worker + postgres + redis
+# 生产编排示例包含前端、API、PostgreSQL、Redis Search、三个 Worker 和一个 Beat。
 # 用法: docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build --wait
 # 迁移完成后交互创建首位管理员: docker compose --env-file .env.prod -f docker-compose.prod.yml exec backend python bootstrap_admin.py
 
@@ -52,8 +52,7 @@ services:
       REDIS_PORT: "6379"
       UPLOAD_DIR: /data/uploads
       # AI 供应商(地址/密钥/模型)只在管理端「系统设置 → AI 服务」维护, 落 ai_provider 表;
-      # 后端已不读任何 LLM_*/EMBEDDING_*/OLLAMA_* 环境变量, 在这里写只会误导运维。
-      # 首次部署后到管理端添加供应商并绑定 chat/embedding/rerank 三个能力位即可。
+      # 分别绑定会话、向量、精排、答辩语音和回答转写。语音服务需单独提供。
       CELERY_ENABLED: "true"
       TZ: Asia/Shanghai
       # 建表只走 Alembic: 不再用 AUTO_CREATE_TABLES, 迁移在下面 command 里先跑
