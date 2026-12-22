@@ -140,6 +140,7 @@ export const STAGE_API: Record<string, StageApiConfig> = {
 export type StageDecision = 'approve' | 'reject' | 'request_revision'
 
 export const stageApi = {
+  openingTemplate: () => request.get('/opening-report/template', { responseType: 'blob' }),
   view: (stage: string) => request.get(STAGE_API[stage].studentBase),
   upload: (stage: string, file: File, expected_draft: string, progress: UploadProgress) =>
     request.post(STAGE_API[stage].studentBase, reportBody(file, { expected_draft }), reportOptions(progress)),

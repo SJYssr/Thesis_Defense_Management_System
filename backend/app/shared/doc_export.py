@@ -13,7 +13,8 @@ from datetime import datetime
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Pt
+from docx.oxml.ns import qn
+from docx.shared import Pt, RGBColor, Twips
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -95,6 +96,59 @@ STAGE_FIELD_LABELS: dict[str, list[tuple[str, str]]] = {
 }
 
 
+# 空白模板只列一级标题。历史表单另有“参考文献”等字段，导出时仍应完整保留。
+OPENING_TEMPLATE_HEADINGS = (
+    "一、研究意义",
+    "二、研究（设计）的目的",
+    "三、文献综述（或设计资料的准备情况）",
+    "四、研究思路",
+    "五、研究方法",
+    "六、研究内容与预期结果",
+    "七、时间安排",
+)
+
+
+def _opening_title(school_name: str | None) -> str:
+    return f"{(school_name or '').strip()}毕业论文（设计）开题报告"
+
+
+def build_opening_template_docx(school_name: str) -> bytes:
+    """生成可在本地填写的开题提纲，无需查询选题、学生或已上传的文件。"""
+    doc = Document()
+    section = doc.sections[0]
+    section.page_width, section.page_height = Twips(11906), Twips(16838)
+    section.left_margin = section.right_margin = Twips(1242)
+    section.top_margin, section.bottom_margin = Twips(1440), Twips(898)
+
+    normal = doc.styles["Normal"]
+    normal.font.name = "Times New Roman"
+    normal.font.size = Pt(12)
+    normal.element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "宋体")
+    normal.paragraph_format.space_after = Pt(0)
+    normal.paragraph_format.line_spacing = Twips(357)
+
+    def add_heading(text: str, *, title: bool = False) -> None:
+        p = doc.add_paragraph(style="Normal" if title else "Heading 1")
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER if title else WD_ALIGN_PARAGRAPH.JUSTIFY
+        fmt = p.paragraph_format
+        fmt.first_line_indent = Twips(0 if title else 482)
+        fmt.space_before, fmt.space_after = Pt(0 if title else 3), Pt(0)
+        fmt.line_spacing = Twips(624 if title else 357)
+        run = p.add_run(text)
+        run.font.name = "Times New Roman"
+        run._element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "黑体")
+        run.font.color.rgb = RGBColor(0, 0, 0)
+        run.font.size = Pt(18 if title else 14)
+        run.bold = not title
+
+    add_heading(_opening_title(school_name), title=True)
+    for heading in OPENING_TEMPLATE_HEADINGS:
+        add_heading(heading)
+    output = io.BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
 def _check_options_text(options: tuple[str, ...], selected: str | None) -> str:
     chosen = (selected or "").strip()
     return "\n".join(f"{'☑' if opt == chosen else '☐'} {opt}" for opt in options)
@@ -112,8 +166,7 @@ def _build_official_opening_docx(
     from app.shared.terminology import OPENING_TOPIC_CATEGORIES, OPENING_TOPIC_SOURCES
 
     doc = Document()
-    school = (ctx.get("school_name") or "").strip()
-    title_text = f"{school}毕业论文（设计）开题报告" if school else "毕业论文（设计）开题报告"
+    title_text = _opening_title(ctx.get("school_name"))
     h = doc.add_heading(title_text, level=0)
     h.alignment = WD_ALIGN_PARAGRAPH.CENTER
 

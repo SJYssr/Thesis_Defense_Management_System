@@ -116,6 +116,7 @@ from app.modules.midterm.router import teacher_router as midterm_teacher  # noqa
 from app.modules.opening.router import admin_router as opening_admin  # noqa: E402
 from app.modules.opening.router import student_router as opening_student  # noqa: E402
 from app.modules.opening.router import teacher_router as opening_teacher  # noqa: E402
+from app.modules.opening.router import template_router as opening_template  # noqa: E402
 from app.modules.progress.router import admin_router as progress_admin  # noqa: E402
 from app.modules.progress.router import router as progress_router  # noqa: E402
 from app.modules.progress.router import teacher_router as progress_teacher  # noqa: E402
@@ -139,7 +140,7 @@ for r in (
     auth_router, user_router, org_router, admin_org_router,
     topic_router, topic_student_router, topic_teacher_router, topic_admin_router, topic_change_router,
     sel_router, sel_teacher_router, sel_admin_router,
-    opening_student, opening_teacher, opening_admin,
+    opening_student, opening_teacher, opening_admin, opening_template,
     midterm_student, midterm_teacher, midterm_admin,
     final_student, final_teacher, final_admin,
     material_router, material_teacher, material_admin,

@@ -65,6 +65,7 @@
               <el-button class="pass-btn" @click="onBatch(true)"><el-icon><Select /></el-icon>&nbsp;批量通过</el-button>
               <el-button class="reject-btn" @click="onBatch(false)"><el-icon><CloseBold /></el-icon>&nbsp;批量驳回</el-button>
             </div>
+            <OpeningTemplateButton v-if="stage === 'opening'" />
           </div>
 
           <el-table v-loading="loading" :data="items" class="stage-table" element-loading-text="加载中…" empty-text="暂无符合条件的提交记录" @selection-change="onSelectionChange">
@@ -244,6 +245,7 @@ import { useReviewList } from '@/utils/reviewList'
 import { stageApi, type StageDecision } from '@/api/business'
 import { legacyStageFields } from '@/utils/stageFields'
 import ReportDocument from '@/components/ReportDocument.vue'
+import OpeningTemplateButton from '@/components/OpeningTemplateButton.vue'
 import FileDownload from '@/components/FileDownload.vue'
 import ReviewHistory from '@/components/ReviewHistory.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
@@ -537,7 +539,7 @@ useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
   padding: 12px 14px 8px;
   box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
 }
-.table-toolbar { display: flex; align-items: center; margin-bottom: 10px; }
+.table-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
 .toolbar-left { display: flex; gap: 8px; }
 .pass-btn { border-color: #b7e6c8; color: #22a353; }
 .pass-btn:hover { border-color: #22a353; }

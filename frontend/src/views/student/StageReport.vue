@@ -9,6 +9,7 @@ import AiSuggestion from '@/components/AiSuggestion.vue'
 import RevisionFollowups from '@/components/RevisionFollowups.vue'
 import ReportDocument from '@/components/ReportDocument.vue'
 import MaterialStatus from '@/components/MaterialStatus.vue'
+import OpeningTemplateButton from '@/components/OpeningTemplateButton.vue'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import SubmissionWindowNotice from '@/components/SubmissionWindowNotice.vue'
 import VersionDiffViewer from '@/components/VersionDiffViewer.vue'
@@ -170,7 +171,10 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
       <h1>{{ label }}</h1>
       <p>上传文件后自动保存草稿，核对原件后提交导师审核。</p>
     </div>
-    <span v-if="deadlineText" class="stage-deadline">{{ deadlineText }}</span>
+    <div v-if="deadlineText || stage === 'opening'" class="stage-actions">
+      <span v-if="deadlineText" class="stage-deadline">{{ deadlineText }}</span>
+      <OpeningTemplateButton v-if="stage === 'opening'" />
+    </div>
   </header>
   <div class="student-split">
     <section class="page-card student-form">
@@ -278,6 +282,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
   gap: 12px;
   flex-wrap: wrap;
 }
+.stage-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .stage-deadline {
   font-size: 12.5px;
   color: #52525b;

@@ -126,7 +126,7 @@
 | --- | --- |
 | 账号与组织 | `GET /admin/org/tree`、`GET /admin/users/import-template`、`POST /admin/users/batch-import` |
 | 选题与任务 | `POST /student/topics/propose`、`POST /student/selections`、`GET /stage-tasks/mine`、`POST /student/task-book/acknowledge` |
-| 报告与材料 | `POST /student/opening-report/submit`、`GET /teacher/opening-reports/{report_id}/diff`、`POST /student/material/submit`、`GET /student/progress` |
+| 报告与材料 | [`GET /opening-report/template`](import-export.md#下载开题报告模板)、`POST /student/opening-report/submit`、`GET /teacher/opening-reports/{report_id}/diff`、`POST /student/material/submit`、`GET /student/progress` |
 | 排期 | `GET /defense-sessions/eligibility-check`、`POST /defense-sessions/{session_id}/validate`、`POST /defense-sessions/{session_id}/publish`、`GET /defense-sessions/mine` |
 | 席位与评审 | `POST /defense-assignments/{assignment_id}/acknowledge`、`PUT /defense-assignments/{assignment_id}/review`、`POST /defense-assignments/{assignment_id}/scores/submit` |
 | 汇总与复核 | `GET /defense-assignments/{assignment_id}/result-preview`、`POST /defense-assignments/{assignment_id}/publish-result`、`POST /examiner-scores/{score_id}/reopen`、`POST /defense-results/{result_id}/withdraw` |

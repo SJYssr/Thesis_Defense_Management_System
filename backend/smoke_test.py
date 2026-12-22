@@ -57,6 +57,21 @@ check("RBAC: 学生访问用户管理被拒", r.json()["code"] == 40300, r.text)
 r = client.post(f"{BASE}/auth/login", json={"username": "admin", "password": "wrong"})
 check("错误密码被拒", r.json()["code"] == 40100)
 
+template_url = f"{BASE}/opening-report/template"
+check("匿名用户不能下载开题模板", client.get(template_url).status_code == 401)
+school_name = client.get(f"{BASE}/config/public").json()["data"]["school_name"].strip()
+for role, token in (("学生未选题", s6), ("教师", t1), ("管理员", admin)):
+    template = client.get(template_url, headers=auth(token))
+    check(f"{role}可下载开题模板", template.status_code == 200
+          and template.headers.get("content-disposition", "").startswith("attachment")
+          and "no-store" in template.headers.get("cache-control", ""))
+    if template.status_code == 200:
+        outline = Document(BytesIO(template.content))
+        check(f"{role}的模板仅含学校抬头和七个一级标题",
+              outline.paragraphs[0].text == f"{school_name}毕业论文（设计）开题报告"
+              and len(outline.paragraphs) == 8 and not outline.tables
+              and all(p.style.name == "Heading 1" for p in outline.paragraphs[1:]))
+
 print("== 2. 题目与选题 ==")
 r = client.get(f"{BASE}/topics", headers=auth(s6), params={"page_size": 10})
 topics = r.json()["data"]["items"]
