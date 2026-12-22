@@ -15,6 +15,18 @@
 | 前端 | 发布 `npm run build` 生成的整个 `dist/`。深层路由刷新应回到 `index.html`，`/api/` 转发到实际后端并关闭 SSE 代理缓冲。检查 `practice-audio`、`practice-voice`、`practice-detector` 资源能加载 |
 | 语音 | 从**业务后端所在环境**访问供应商模型清单。按[语音服务说明](../services/practice_voice/README.md)分别实测朗读与转写，再测浏览器设备 |
 
+### 读懂健康检查
+
+[`GET /api/v1/health`](../backend/app/main.py) 返回裸 JSON。先看 `db` 和 `redis`，再看 `ai.llm.status` 和 `ai.embedding.status`。数据库连接失败时返回 HTTP 503 和 `status=down`。数据库正常时，即使 Redis 不可用也可能收到 HTTP 200。
+
+| 顶层 `status` | 数据库正常时的含义 |
+| --- | --- |
+| `ok` | 会话与向量均启用且已配置。这里没有验证推理或 Redis Search |
+| `not_configured` | 两项都报告尚未配置 |
+| `degraded` | 其他组合，包括只配置一项、关闭 AI 或启用离线测试替身 |
+
+例如用 `AI_TEST_MODE=mock` 验收时，两个子项都显示 `disabled`，顶层为 `degraded`。检查真实服务时，登录后请求 [`GET /api/v1/health/ai`](../backend/app/ai/health.py)，查看会话、向量、精排、向量库和 Ollama 探测结果。该接口可复用 60 秒内的结果，主动探测可能调用已绑定的供应商。学生端语音能力另查 `GET /api/v1/ai/defense/speech-capabilities`，并按[语音检查步骤](../services/practice_voice/README.md#检查模型)验证实际音频。
+
 ### 后台工作进程
 
 API、Worker 和 Beat 应使用相同的数据库、上传目录、应用密钥和 Redis 设置。在进程环境中显式设置 `CELERY_ENABLED=true`，该开关由 [Celery 模块](../backend/app/tasks/celery_app.py) 直接从进程环境读取。`REDIS_DB` 为业务库号，消息代理和任务结果分别使用其后两个库号。三者均需可用。
@@ -115,13 +127,15 @@ curl --fail --silent --show-error "$SMOKE_BASE_URL/health" &&
 
 ### 演示账号
 
-下表来自 [seed.py](../backend/seed.py)，描述刚完成初始化时的状态。人工演示另开一套新种子，避免和非幂等冒烟互相影响。演示论文保留了早期设计描述，供评测题集引用。判断现有技术栈和可用入口请查[实现说明](project-design.md)。
+下表来自 [seed.py](../backend/seed.py)，描述刚完成初始化时的状态。演示学年固定为 `2025-2026`，选题窗口等时间相对初始化时刻设置。脚本默认发现登录名 `admin` 就跳过，无法靠这个判断验收库是否干净。人工演示另开一套新种子，避免和非幂等冒烟互相影响。
+
+演示论文保留了早期设计描述，供[评测题集](../backend/eval_datasets/demo_thesis.json)引用。判断现有技术栈和可用入口请查[实现说明](project-design.md)。业务种子提交后才尝试索引，索引失败时仍会看到账号清单。请登录「AI 知识准备」核对材料，必要时为单份文档选择「重建索引」，批量同步则用「同步并索引本期材料」。
 
 | 账号 | 演示密码 | 可观察的流程 |
 | --- | --- | --- |
 | `admin` | `admin123` | 学年、排期、成绩复核和归档 |
 | `teacher01`、`teacher02` | `123456` | 指导及评委分工 |
-| `20230001` | `123456` | 有已发布的终期通过结论、已归档成果和演示论文 |
+| `20230001` | `123456` | 终期正式成绩 87 分，已发布通过且成果已归档。历史材料评分 88 分不能用于正式成绩或推优判断 |
 | `20230002` 至 `20230004` | `123456` | 已选题，其中 03、04 已排入中期场次 |
 | `20230005` | `123456` | 选题待审核 |
 | `20230006`、`20230007` | `123456` | 从选题开始办理 |

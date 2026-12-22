@@ -1,4 +1,8 @@
-"""核心链路自测: 覆盖 roadmap 九十章的必测业务场景."""
+"""通过 HTTP 验证业务主流程，会写入数据，仅在刚装入演示种子的独立测试环境执行一次。
+
+SMOKE_BASE_URL 包含 /api/v1，未设置时请求 http://127.0.0.1:8000/api/v1。
+种子、API 和脚本须使用同一组隔离配置。详见 docs/verification.md。
+"""
 import json
 import os
 import sys

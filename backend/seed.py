@@ -1,11 +1,11 @@
-"""初始化种子数据: 幂等, 重复执行会跳过(除非 --force).
+"""向隔离验收环境装入演示数据。已有站点请勿执行。
 
-演示账号:
-  admin    / admin123    管理员
-  teacher01/ 123456      教师 张伟
-  teacher02/ 123456      教师 李娜
-  20230001 / 123456      学生 王小明(演示主线: 已到毕业材料阶段, 知识库已建)
-  20230002~20230007      其他各阶段学生
+首次运行使用独立空库、Redis Search 和上传目录。默认发现登录名 admin 就跳过，
+不能据此判断库中是否已有其他数据。--force 会删表并重建，仅限可销毁的测试库。
+管理员初始化使用 bootstrap_admin.py。演示账号和运行顺序见 docs/verification.md。
+
+20230001 已有正式终期通过结论和归档包。演示论文是固定的检索评测语料，
+索引失败不回滚已提交的业务记录，练习可用性以实际材料状态为准。
 """
 import sys
 from datetime import datetime, timedelta
@@ -168,7 +168,7 @@ def seed(force: bool = False):
     try:
         existing = db.execute(select(SysUser).where(SysUser.matches_username("admin"))).scalar_one_or_none()
         if existing and not force:
-            print("种子数据已存在, 跳过。(删除数据后或 --force 重新执行)")
+            print("已存在登录名 admin，跳过演示初始化。需要演示数据时，请使用独立空库。")
             return
 
         # 释放首个会话, 避免 --force 删表时被自身元数据锁阻塞
@@ -494,7 +494,7 @@ def seed(force: bool = False):
             print("演示论文索引完成:", result)
         except AIServiceUnavailable as exc:
             print(f"演示论文索引跳过(未配置可用向量模型): {exc}")
-            print("  说明: 在 系统设置 → AI 服务 里添加供应商并把「向量模型」绑定到它, 再点「重建知识库」")
+            print("  请管理员在「系统设置 → AI 服务」绑定向量模型，再以 20230001 登录，在「AI 知识准备」点击「重建索引」。")
         except Exception as exc:  # noqa: BLE001 — 索引失败不阻断种子数据
             print(f"演示论文索引失败(文档已标记 FAILED, 不阻断种子数据): {type(exc).__name__}: {exc}")
 
@@ -502,7 +502,7 @@ def seed(force: bool = False):
         print("种子数据完成。")
         print("  管理员: admin / admin123")
         print("  教师:   teacher01 / 123456, teacher02 / 123456")
-        print("  学生:   20230001~20230007 / 123456 (20230001 为主演示账号, 已内置论文知识库)")
+        print("  学生:   20230001~20230007 / 123456 (20230001 已归档，演示论文索引状态见「AI 知识准备」)")
     finally:
         db.close()
 

@@ -1,11 +1,11 @@
-"""P0 数据迁移: 学年流程实例落地 + 业务表挂 cycle_id + 唯一约束切换(docs §4 迁移顺序).
+"""历史 P0 学年流程回填脚本，保留供查阅旧数据映射。
 
-对既有 PostgreSQL 库执行:
-1. 建新表(答辩排期/评审/成绩/归档/任务)
-2. 为业务表补 cycle_id 列并回填(按学生 + 当前学年创建流程实例)
-3. 移除"单学生唯一"旧约束, 切换为"单流程实例唯一"
+请勿对当前 PostgreSQL 库运行。旧实现使用 create_all、MySQL 风格的
+ADD INDEX / DROP INDEX 和分步提交，失败时可能已经改动部分表结构。
+它按当时的生效学年补齐 cycle_id，不会根据材料得分生成正式答辩结论。
 
-脚本可重复执行(幂等)。执行前请备份数据库。
+当前建库与升级请在 backend/ 执行 .venv/bin/python -m alembic upgrade head。
+旧 MySQL 跨库迁移和数据校验步骤见 docs/postgresql-migration.md。
 """
 import sys
 
