@@ -200,10 +200,12 @@ async function sendRemind() {
 }
 function csvCell(value: unknown) { return `"${String(value ?? '').replaceAll('"', '""')}"` }
 async function exportCsv() {
-  const first = await progressApi.adminList(params({ page: 1, page_size: 100 }))
+  // 导出范围以点击时为准，后续分页不再读取页面上的筛选条件。
+  const exportParams = params({ page: 1, page_size: 100 })
+  const first = await progressApi.adminList(exportParams)
   const all: ProgressRow[] = [...(first.data.items || [])]
   for (let p = 2; p <= Math.ceil((first.data.total || 0) / 100); p++) {
-    const res = await progressApi.adminList(params({ page: p, page_size: 100 })); all.push(...(res.data.items || []))
+    const res = await progressApi.adminList({ ...exportParams, page: p }); all.push(...(res.data.items || []))
   }
   const lines = [['学年', '学生姓名', '学号', '学院', '专业', '题目', '指导教师', '当前阶段', '进度', '风险', '更新时间'].join(',')]
   for (const row of all) lines.push([row.academic_year, row.student_name, row.student_no, row.college_name,
