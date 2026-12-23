@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import FileDownload from '@/components/FileDownload.vue'
-import StageStepperBar from '@/components/StageStepperBar.vue'
+import { FolderOpened, Lock, Files, Search, DocumentAdd, Upload, Check } from '@element-plus/icons-vue'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { archiveApi } from '@/api/defense'
@@ -10,6 +10,7 @@ import type { ArchiveEligibility, ArchiveEligibleFile, ArchiveFileRole, UploadKi
 
 const packages = ref<any[]>([])
 const loaded = ref(false)
+const listFailed = ref(false)
 const publicOnly = ref(false)
 const page = ref(1)
 const total = ref(0)
@@ -33,7 +34,14 @@ const uploading = ref(false)
 const form = ref<{ title: string; abstract: string; keywords: string }>({ title: '', abstract: '', keywords: '' })
 
 /** 已勾选的文件与用途; 未勾选的不进 payload(后端 files 是 min_length=1) */
-const picked = ref<{ file_id: number; file_role: ArchiveFileRole; name: string }[]>([])
+const picked = ref<{ file_id: number; file_role: ArchiveFileRole; name: string; size?: number }[]>([])
+
+const selectedSize = computed(() => picked.value.every(item => item.size != null)
+  ? sizeText(picked.value.reduce((total, item) => total + (item.size || 0), 0)) : null)
+
+function roleName(role: ArchiveFileRole) {
+  return FILE_ROLES.find(item => item.value === role)?.label || '其他附件'
+}
 
 const filePage = ref(1)
 const filePageSize = 20
@@ -108,13 +116,15 @@ const fileTotal = computed(() => eligibility.value?.file_total ?? availableFiles
  */
 const canSubmitArchive = computed(() => {
   const e = eligibility.value
-  if (!e || e.eligible !== true) return false
+  if (!e || fileLoadError.value || e.eligible !== true) return false
   return e.package_status !== 'PENDING' && e.package_status !== 'ARCHIVED'
 })
 
 function sizeText(size?: number): string {
   if (!size) return '—'
-  return (size / 1024 / 1024).toFixed(2) + 'MB'
+  if (size < 1024) return size + ' B'
+  if (size < 1024 ** 2) return (size / 1024).toFixed(1) + ' KB'
+  return (size / 1024 ** 2).toFixed(2) + ' MB'
 }
 
 function isPicked(fileId: number): boolean {
@@ -138,7 +148,7 @@ function toggleFile(file: ArchiveEligibleFile, checked?: boolean): void {
     return
   }
   if (isPicked(file.file_id)) return
-  picked.value.push({ file_id: file.file_id, name: file.original_name, file_role: picked.value.length === 0 ? 'THESIS' : 'OTHER' })
+  picked.value.push({ file_id: file.file_id, name: file.original_name, size: file.size, file_role: picked.value.length === 0 ? 'THESIS' : 'OTHER' })
 }
 
 async function loadPolicy() {
@@ -151,11 +161,19 @@ async function loadPolicy() {
 
 async function load() {
   const current = ++packageRequest
-  const res = await archiveApi.search({ mine: !publicOnly.value, public_only: publicOnly.value, page: page.value })
-  if (current !== packageRequest) return
-  packages.value = res.data.items || []
-  total.value = res.data.total
-  loaded.value = true
+  listFailed.value = false
+  try {
+    const res = await archiveApi.search({ mine: !publicOnly.value, public_only: publicOnly.value, page: page.value })
+    if (current !== packageRequest) return
+    packages.value = res.data.items || []
+    total.value = res.data.total
+    loaded.value = true
+  } catch {
+    if (current !== packageRequest) return
+    packages.value = []
+    total.value = 0
+    listFailed.value = true
+  }
 }
 
 function switchScope() {
@@ -239,14 +257,14 @@ async function prepareSubmit() {
   if (application.suggested) {
     form.value.title = application.suggested.title ?? ''
     picked.value = application.suggested.files.map(file => ({
-      file_id: file.file_id, name: file.original_name, file_role: file.file_role,
+      file_id: file.file_id, name: file.original_name, size: file.size, file_role: file.file_role,
     }))
   } else if (application.package_status === 'REVOKED' && application.package_id) {
     const { data } = await archiveApi.detail(application.package_id)
     form.value = { title: data.title || '', abstract: data.abstract || '', keywords: data.keywords || '' }
     for (const file of data.files || []) {
       if (file.reusable !== false) {
-        picked.value.push({ file_id: file.file_id, name: file.original_name, file_role: file.file_role })
+        picked.value.push({ file_id: file.file_id, name: file.original_name, size: file.size, file_role: file.file_role })
       }
     }
   }
@@ -286,7 +304,7 @@ async function handleUpload(file: File): Promise<boolean> {
 }
 
 async function submitArchive() {
-  if (uploading.value || submitting.value || !target.value || outdated.value) return
+  if (uploading.value || submitting.value || !target.value || outdated.value || !canSubmitArchive.value) return
   if (!picked.value.length) {
     ElMessage.warning('请至少选择 1 个归档文件后再提交')
     return
@@ -323,46 +341,48 @@ useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
   () => opening.value || detailVisible.value || submitVisible.value || uploading.value || submitting.value || loadingFiles.value)
 </script>
 
-<template>
-  <StageStepperBar active-key="ARCHIVE" />
-  <header class="student-heading"><h1>毕业成果</h1><p>归档清单、最终版本与公开范围管理</p></header>
 
-  <div class="archive-actions">
-    <el-button type="primary" :disabled="!canSubmitArchive" :loading="opening" @click="openSubmit">提交归档</el-button>
-    <span class="hint">把最终版本的论文与源文件提交归档，提交后需学院确认</span>
+<template>
+  <header class="student-heading archive-actions">
+    <div>
+      <h1>成果归档</h1>
+      <p>核对终稿和源文件，查看学院确认状态，管理公开范围。</p>
+    </div>
+    <div class="button-row">
+      <el-button @click="$router.push('/student/my-defense')">正式答辩结论</el-button>
+      <el-button v-if="canSubmitArchive && !publicOnly" type="primary" :icon="Upload" :loading="opening" @click="openSubmit">提交归档</el-button>
+    </div>
+  </header>
+
+  <div class="switcher">
+    <el-radio-group v-model="publicOnly" aria-label="成果范围" @change="switchScope">
+      <el-radio-button :value="false">我的成果</el-radio-button>
+      <el-radio-button :value="true">他人公开成果</el-radio-button>
+    </el-radio-group>
+    <small v-if="loaded">共 {{ total }} 项成果</small>
   </div>
 
-  <el-alert
-    v-if="eligibility && !eligibility.eligible"
-    class="eligible-alert"
-    type="info"
-    :closable="false"
-    show-icon
-    title="暂不能提交归档"
-    :description="eligibility.reason || '答辩通过且毕业材料审核通过后，可在此提交成果归档'"
-  />
-  <el-alert
-    v-else-if="eligibility && eligibility.package_status === 'PENDING'"
-    class="eligible-alert"
-    type="warning"
-    :closable="false"
-    show-icon
-    title="归档待学院确认"
-    description="学院确认前不能设置公开范围；确认后本页会显示已归档状态。"
-  />
-
-  <el-radio-group v-model="publicOnly" aria-label="成果范围" @change="switchScope">
-    <el-radio-button :value="false">我的成果</el-radio-button>
-    <el-radio-button :value="true">他人公开成果</el-radio-button>
-  </el-radio-group>
-  <section v-if="loaded && !packages.length" class="page-card">
-    <el-empty :description="publicOnly ? '暂无他人公开的成果' : '暂无归档成果'">
-      <p v-if="!publicOnly">答辩通过且毕业材料审核通过后，可在此提交成果归档。</p>
-    </el-empty>
+  <template v-if="!publicOnly">
+    <div v-if="fileLoadError && !submitVisible" role="status">归档资格读取失败。<el-button link type="primary" @click="loadEligibility">重试</el-button></div>
+    <section v-else-if="eligibility && !eligibility.eligible" class="page-card archive-guide">
+      <el-icon><Lock /></el-icon>
+      <div><h2>暂不能提交归档</h2><p>{{ eligibility.reason || '通过正式答辩和毕业材料审核后，可在这里提交成果。' }}</p></div>
+      <el-button @click="$router.push('/student/progress')">查看毕业条件</el-button>
+    </section>
+    <el-alert v-else-if="eligibility?.package_status === 'PENDING'" class="eligible-alert" type="warning"
+      :closable="false" show-icon title="归档待学院确认" description="学院确认后，方可设置公开范围。" />
+  </template>
+  <div v-if="listFailed" role="status">成果列表读取失败。<el-button link type="primary" @click="load">重试</el-button></div>
+  <el-skeleton v-else-if="!loaded" :rows="4" aria-label="正在读取归档成果" aria-busy="true" />
+  <section v-else-if="!packages.length && (publicOnly || eligibility?.eligible)" class="page-card blank">
+    <el-icon><FolderOpened /></el-icon>
+    <h2>{{ publicOnly ? '暂无他人公开的成果' : '暂无归档成果' }}</h2>
+    <p v-if="!publicOnly && canSubmitArchive">点击「提交归档」核对材料清单，选择要提交的文件。</p>
+    <p v-if="publicOnly">同学选择公开的毕业成果会显示在这里。</p>
   </section>
-
   <div v-for="p in packages" :key="p.id" class="page-card pkg-card">
     <div class="pkg-head">
+      <el-icon class="folder"><FolderOpened /></el-icon>
       <strong class="pkg-title">{{ p.title || p.topic_title || '毕业设计成果' }}</strong>
       <el-tag size="small" :type="p.status === 'ARCHIVED' ? 'success' : p.status === 'PENDING' ? 'warning' : 'info'">
         {{ p.status === 'PENDING' ? '待学院确认' : p.status_cn }}
@@ -370,135 +390,173 @@ useWorkflowRefresh(() => Promise.all([load(), loadEligibility()]),
       <el-tag size="small" :type="p.visibility === 'PRIVATE' ? 'info' : 'warning'">{{ p.visibility_cn }}</el-tag>
     </div>
     <div class="pkg-meta">
-      <span>{{ p.academic_year }}</span>
+      <span>{{ p.academic_year }} 学年</span>
+      <span v-if="publicOnly && p.student_name">{{ p.student_name }}</span>
       <span v-if="p.result_score != null">答辩成绩 {{ p.result_score }} 分（{{ p.result_decision === 'PASS' ? '通过' : p.result_decision === 'FAIL' ? '不通过' : '待修改/延期' }}）</span>
-      <span>归档于 {{ p.archived_at?.replace('T', ' ').slice(0, 16) || '—' }}</span>
+      <span v-if="p.archived_at">归档于 {{ p.archived_at?.replace('T', ' ').slice(0, 16) || '—' }}</span>
       <span>{{ p.file_count }} 个文件</span>
-      <el-link type="primary" @click="openDetail(p)">查看文件清单</el-link>
+      <el-button v-if="!publicOnly || p.visibility === 'FULL_TEXT'" type="primary" link :icon="Files" @click="openDetail(p)">查看文件清单</el-button>
     </div>
     <el-alert v-if="p.status === 'REVOKED' && p.review_comment" type="warning" :closable="false" :title="p.review_comment" />
     <p v-if="p.abstract" class="pkg-abstract">{{ p.abstract }}</p>
-    <p v-if="p.keywords" class="pkg-keywords">关键词：{{ p.keywords }}</p>
+    <div v-if="p.keywords" class="pkg-keywords"><span v-for="(word, i) in p.keywords.split(/[，,;；]/).filter(Boolean)" :key="i">{{ word.trim() }}</span></div>
 
     <div v-if="!publicOnly && p.status === 'ARCHIVED' && p.visibility === 'PRIVATE'" class="consent-row">
-      <span class="hint">归档默认私有。获奖作品会在校内展馆列出课题名和奖项。公开题录后可查摘要与关键词，公开全文还会展示身份并允许下载。</span>
+      <div class="permission"><b><el-icon><Lock /></el-icon> 仅限授权查看</b>
+        <p>公开题录后可查看摘要和关键词。公开全文还将展示作者和导师信息，并允许下载。获奖成果会在校内展馆列出题名和奖项。</p>
+      </div>
       <el-button size="small" plain type="primary" @click="grant(p, 'METADATA')">公开题目与摘要</el-button>
       <el-button size="small" plain type="warning" @click="grant(p, 'FULL_TEXT')">公开全文</el-button>
     </div>
     <div v-else-if="!publicOnly && p.status === 'ARCHIVED'" class="consent-row">
-      <span class="hint">当前公开范围：{{ p.visibility_cn }}</span>
+      <span class="hint">当前公开范围　{{ p.visibility_cn }}</span>
       <el-button size="small" plain type="danger" @click="revoke(p)">撤回公开</el-button>
     </div>
   </div>
 
   <el-pagination v-if="total > 20" v-model:current-page="page" :total="total" :page-size="20"
                  layout="prev, pager, next" @current-change="load" />
-  <div v-if="fileLoadError && !submitVisible" role="status">归档资格读取失败。<el-button link type="primary" @click="loadEligibility">重试</el-button></div>
-  <el-dialog v-model="submitVisible" title="提交成果归档" width="min(760px, 94vw)" destroy-on-close
+
+  <el-dialog v-model="submitVisible" title="提交成果归档" width="min(1040px, 94vw)" destroy-on-close
              :close-on-click-modal="false" :close-on-press-escape="!uploading && !submitting" :show-close="!uploading && !submitting">
-    <el-alert v-if="outdated" type="warning" :closable="false" title="归档流程已更新，请先保留需要的文字，再关闭重开核对最新申请。" />
-    <el-alert v-else-if="target?.suggested" type="info" :closable="false"
-              :title="`已从本次通过审核的毕业材料预选 ${target.suggested} 个文件，请核对题名和用途。可以取消勾选或补充。`" />
-    <el-form label-width="72px" label-position="right">
-      <el-form-item label="题名"><el-input v-model="form.title" maxlength="255" show-word-limit placeholder="可选，填写最终成果题名" /></el-form-item>
-      <el-form-item label="摘要"><el-input v-model="form.abstract" type="textarea" :rows="3" placeholder="可选" /></el-form-item>
-      <el-form-item label="关键词"><el-input v-model="form.keywords" maxlength="500" placeholder="可选，多个用逗号分隔" /></el-form-item>
-    </el-form>
-
-    <div class="picker-head">
-      <strong>归档文件</strong>
-      <span class="hint">{{ policyHint || '单个文件用途需逐一选择' }}</span>
+    <el-alert v-if="outdated" class="eligible-alert" type="warning" :closable="false"
+              title="归档流程已更新，请保留填写的文字，关闭后重新核对申请。" />
+    <el-alert v-else-if="target?.suggested" class="eligible-alert" type="info" :closable="false"
+              :title="`已带入本期审核通过的 ${target.suggested} 份材料。请核对原件和用途，可取消勾选或补充文件。`" />
+    <div class="submission">
+      <section>
+        <header class="picker-head">
+          <h2>归档清单</h2>
+          <el-upload :show-file-list="false" :accept="acceptOf()" :disabled="!policy || uploading || submitting" :before-upload="handleUpload">
+            <el-button :icon="DocumentAdd" :disabled="!policy || submitting" :loading="uploading">添加成果文件</el-button>
+          </el-upload>
+        </header>
+        <p v-if="policy" class="hint">{{ policyHint }}</p>
+        <p v-else role="status">上传规则读取失败。<el-button link type="primary" @click="loadPolicy">重试</el-button></p>
+        <form class="picker-bar" @submit.prevent="findFiles">
+          <el-input v-model="fileSearch" :prefix-icon="Search" clearable aria-label="搜索归档文件" placeholder="按文件名搜索" @clear="findFiles" />
+          <el-button native-type="submit">搜索</el-button>
+        </form>
+        <div v-if="fileLoadError" role="status">可选文件读取失败。<el-button link type="primary" @click="loadEligibility">重试</el-button></div>
+        <div v-else v-loading="loadingFiles" class="file-list">
+          <p v-if="!availableFiles.length" class="hint">{{ fileKeyword ? '未找到匹配文件' : '尚无可归档文件，请先添加成果文件。' }}</p>
+          <div v-for="row in availableFiles" :key="row.file_id" class="file-choice" :class="{ picked: isPicked(row.file_id) }">
+            <el-checkbox :aria-label="'选择 ' + row.original_name" :disabled="submitting" :model-value="isPicked(row.file_id)" @change="toggleFile(row)" />
+            <span class="extension">{{ (row.extension || row.original_name.split('.').pop() || '文件').replace(/^\./, '').toUpperCase().slice(0, 5) }}</span>
+            <div class="filename">
+              <b>{{ row.original_name }}</b>
+              <small>{{ sizeText(row.size) }}　{{ row.uploaded_at?.slice(0, 10) }}</small>
+              <FileDownload :file-id="row.file_id" :filename="row.original_name" />
+            </div>
+            <el-select :aria-label="row.original_name + ' 用途'" :model-value="roleOf(row.file_id)" size="small"
+              :disabled="!isPicked(row.file_id) || submitting" @change="(v: ArchiveFileRole) => setRole(row.file_id, v)">
+              <el-option v-for="r in FILE_ROLES" :key="r.value" :label="r.label" :value="r.value" />
+            </el-select>
+          </div>
+        </div>
+        <el-pagination v-if="fileTotal > filePageSize" :current-page="filePage" :page-size="filePageSize"
+                       :total="fileTotal" :pager-count="5" layout="prev, pager, next" @current-change="changeFilePage" />
+        <el-form class="metadata" label-position="top" :disabled="submitting">
+          <el-form-item label="成果题名"><el-input v-model="form.title" maxlength="255" show-word-limit placeholder="选填，填写最终题名" /></el-form-item>
+          <el-form-item label="摘要"><el-input v-model="form.abstract" type="textarea" :rows="3" placeholder="选填" /></el-form-item>
+          <el-form-item label="关键词"><el-input v-model="form.keywords" maxlength="500" placeholder="选填，多个关键词用逗号分隔" /></el-form-item>
+        </el-form>
+      </section>
+      <section class="checklist">
+        <h2>提交前核对</h2>
+        <div class="picker-head"><span>学年</span><b>{{ eligibility?.academic_year }}</b></div>
+        <div class="picker-head"><span>已选文件</span><b>{{ picked.length }} 份<span v-if="selectedSize && picked.length"> / {{ selectedSize }}</span></b></div>
+        <ul v-if="picked.length" class="selected-files">
+          <li v-for="file in picked" :key="file.file_id">
+            <el-icon><Check /></el-icon><span>{{ file.name }}<small>{{ roleName(file.file_role) }}</small></span>
+            <el-button link type="primary" :disabled="submitting" :aria-label="'移除 ' + file.name" @click="picked = picked.filter(item => item.file_id !== file.file_id)">移除</el-button>
+          </li>
+        </ul>
+        <p v-else class="hint">至少选择 1 份成果文件。</p>
+        <div class="permission"><b><el-icon><Lock /></el-icon> 默认仅限授权查看</b>
+          <p>提交后由学院核对文件，确认归档后可设置公开范围。</p>
+        </div>
+      </section>
     </div>
-    <div class="picker-bar">
-      <el-upload :show-file-list="false" :accept="acceptOf()" :disabled="!policy || uploading || submitting" :before-upload="handleUpload">
-        <el-button :disabled="!policy || submitting" :loading="uploading">{{ uploading ? '正在上传…' : '上传新文件' }}</el-button>
-      </el-upload>
-      <span class="hint">也可直接勾选下方已上传的文件</span>
-    </div>
-
-    <div class="picker-bar">
-      <el-input v-model="fileSearch" clearable aria-label="搜索归档文件" placeholder="输入文件名" @keyup.enter="findFiles" @clear="findFiles" />
-      <el-button @click="findFiles">搜索</el-button>
-    </div>
-    <div v-if="fileLoadError" role="status">可选文件读取失败。<el-button link type="primary" @click="loadEligibility">重试</el-button></div>
-    <el-table v-else v-loading="loadingFiles" :data="availableFiles" size="small" :empty-text="fileKeyword ? '未找到匹配文件' : '尚无可归档文件'">
-      <el-table-column width="52">
-        <template #default="{ row }">
-          <el-checkbox :model-value="isPicked(row.file_id)" @change="toggleFile(row)" />
-        </template>
-      </el-table-column>
-      <el-table-column prop="original_name" label="文件" min-width="220" />
-      <el-table-column label="大小" width="96">
-        <template #default="{ row }">{{ sizeText(row.size) }}</template>
-      </el-table-column>
-      <el-table-column label="用途" width="150">
-        <template #default="{ row }">
-          <el-select
-            :model-value="roleOf(row.file_id)"
-            size="small"
-            :disabled="!isPicked(row.file_id)"
-            @change="(v: any) => setRole(row.file_id, v)"
-          >
-            <el-option v-for="r in FILE_ROLES" :key="r.value" :label="r.label" :value="r.value" />
-          </el-select>
-        </template>
-      </el-table-column>
-    </el-table>
-
-    <el-pagination v-if="fileTotal > filePageSize" :current-page="filePage" :page-size="filePageSize"
-                   :total="fileTotal" :pager-count="5" layout="prev, pager, next" @current-change="changeFilePage" />
-    <div v-if="picked.length" class="selected-files">
-      <el-tag v-for="file in picked" :key="file.file_id" closable @close="picked = picked.filter(item => item.file_id !== file.file_id)">
-        {{ file.name }}
-      </el-tag>
-    </div>
-    <p class="pick-summary">
-      已选 {{ picked.length }} 个文件
-      <span v-if="!picked.length" class="hint">（至少选 1 个才能提交）</span>
-    </p>
-
     <template #footer>
       <el-button :disabled="uploading || submitting" @click="submitVisible = false">取消</el-button>
-      <el-button type="primary" :loading="submitting" :disabled="uploading || outdated || !picked.length" @click="submitArchive">提交归档</el-button>
+      <el-button type="primary" :loading="submitting" :disabled="uploading || loadingFiles || !canSubmitArchive || outdated || !picked.length" @click="submitArchive">提交归档</el-button>
     </template>
   </el-dialog>
 
-  <el-dialog v-model="detailVisible" title="归档详情" width="640px" destroy-on-close>
+  <el-dialog v-model="detailVisible" title="归档文件清单" width="min(700px, 94vw)" destroy-on-close>
     <template v-if="detail">
-      <p class="pkg-abstract">{{ detail.abstract }}</p>
-      <el-table :data="detail.files" size="small">
-        <el-table-column prop="file_role" label="类型" width="110" />
-        <el-table-column prop="original_name" label="文件" min-width="200" />
-        <el-table-column prop="sha256" label="SHA256" width="120" show-overflow-tooltip />
-        <el-table-column label="操作" width="90">
-          <template #default="{ row }">
-            <FileDownload :file-id="row.id" :filename="row.original_name" :disabled="!detail.can_download" archive />
-          </template>
-        </el-table-column>
-      </el-table>
+      <h2>{{ detail.title || detail.topic_title }}</h2>
+      <p v-if="detail.abstract" class="pkg-abstract">{{ detail.abstract }}</p>
+      <div v-for="file in detail.files" :key="file.id" class="file-detail">
+        <div class="filename">
+          <b>{{ file.original_name }}</b>
+          <small>{{ roleName(file.file_role) }}　/　{{ sizeText(file.size) }}</small>
+        </div>
+        <FileDownload :file-id="file.id" :filename="file.original_name" :disabled="!detail.can_download" archive />
+        <details v-if="file.sha256"><summary>SHA-256 校验值</summary><code>{{ file.sha256 }}</code></details>
+      </div>
+      <p v-if="!detail.files?.length" class="hint">没有可查看的文件。</p>
+      <p v-else-if="!detail.can_download" class="hint">当前授权范围不包含原件预览和下载。</p>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
-.selected-files { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.selected-files :deep(.el-tag) { max-width: 100%; }
-.selected-files :deep(.el-tag__content) { overflow: hidden; text-overflow: ellipsis; }
-.archive-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
-.archive-actions .hint { font-size: 12px; color: #909399; }
-.eligible-alert { margin-bottom: 14px; }
-.pkg-card { margin-bottom: 16px; }
-.pkg-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.pkg-title { font-size: 15px; }
-.pkg-meta { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: #909399; margin: 10px 0; }
-.pkg-abstract { font-size: 13px; color: #606266; }
-.pkg-keywords { font-size: 12px; color: #909399; }
-.consent-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #e4e7ed; }
-.consent-row .hint { font-size: 12px; color: #909399; }
-.picker-head { display: flex; align-items: baseline; gap: 10px; margin: 6px 0 10px; }
-.picker-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.picker-bar .hint, .picker-head .hint { font-size: 12px; color: #909399; }
-.pick-summary { margin-top: 10px; font-size: 13px; color: #606266; }
-.pick-summary .hint { color: #e6a23c; }
-@media (max-width: 640px) { .consent-row { flex-direction: column; align-items: flex-start; } }
+h2 { margin: 0; font-size: 17px; line-height: 1.6; color: var(--gx-text-main); overflow-wrap: anywhere; }
+b { font-weight: 550; }
+.archive-actions, .button-row, .switcher, .pkg-head, .pkg-meta, .consent-row, .archive-guide,
+.picker-head, .picker-bar, .file-choice, .file-detail, .selected-files li {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.archive-actions, .switcher, .picker-head { justify-content: space-between; }
+.button-row .el-button, .consent-row .el-button { margin: 0; }
+.switcher { margin-bottom: 18px; }
+.archive-guide { gap: 16px; }
+.archive-guide > div, .permission, .filename { flex: 1; min-width: 0; }
+.archive-guide p, .blank p, .permission p, small, .hint { color: var(--gx-text-sub); font-size: 13px; line-height: 1.7; margin: 4px 0 0; }
+.archive-guide, .eligible-alert, .pkg-card { margin-bottom: 16px; }
+.archive-guide > .el-icon, .folder, .blank .el-icon { color: var(--gx-link); font-size: 22px; height: 44px; width: 44px; border-radius: 12px; background: var(--gx-wash); flex: none; }
+.blank { min-height: 280px; display: grid; align-content: center; justify-items: center; text-align: center; gap: 10px; }
+.pkg-card { overflow-wrap: anywhere; }
+.pkg-head { gap: 12px; }
+.pkg-title { margin-right: auto; font-size: 18px; line-height: 1.65; color: var(--gx-text-main); }
+.pkg-meta { gap: 8px 24px; font-size: 13px; color: var(--gx-text-sub); margin: 16px 0; }
+.pkg-abstract { color: var(--gx-text-body); line-height: 1.9; margin-bottom: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pkg-keywords { display: flex; flex-wrap: wrap; gap: 8px; }
+.pkg-keywords span { font-size: 12px; padding: 4px 10px; border-radius: 7px; background: var(--gx-page-bg); color: var(--gx-text-body); }
+.consent-row, .file-detail { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--gx-border); }
+.permission { max-width: 700px; margin-right: auto; }
+.permission b { display: flex; align-items: center; gap: 6px; }
+.permission p { text-wrap: pretty; }
+.submission { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr); align-items: start; gap: 24px; }
+.picker-bar { margin: 16px 0; flex-wrap: nowrap; }
+.file-list { min-height: 74px; }
+.file-choice { display: grid; grid-template-columns: 20px auto minmax(0, 1fr) 124px; margin-bottom: 10px; border: 1px solid var(--gx-border); border-radius: 10px; padding: 12px; }
+.file-choice.picked { background: #f8f9ff; border-color: var(--gx-primary-border); }
+.extension { background: var(--gx-primary-light); color: var(--gx-link); border-radius: 8px; width: 42px; padding: 12px 0; text-align: center; font: 600 12px var(--gx-mono); }
+.filename { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.filename small, .selected-files small { display: block; margin: 0; font-size: 12px; }
+.checklist { border-radius: 12px; padding: 18px; background: var(--gx-surface-subtle); overflow-wrap: anywhere; }
+.checklist .picker-head { margin-block: 14px; font-size: 13px; }
+.selected-files, .checklist .permission { margin: 16px 0 0; padding: 16px 0 0; border-top: 1px solid var(--gx-border); }
+.selected-files li { flex-wrap: nowrap; font-size: 13px; align-items: start; }
+.selected-files li + li { margin-top: 12px; }
+.selected-files .el-icon { color: var(--gx-success); margin-top: 4px; }
+.selected-files .el-button { margin-left: auto; }
+.metadata { margin-top: 18px; }
+.file-detail details { width: 100%; font-size: 12px; color: var(--gx-text-sub); }
+summary { cursor: pointer; }
+code { overflow-wrap: anywhere; }
+@media (max-width: 840px) {
+  .submission { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .permission, .archive-guide > div { flex-basis: 100%; }
+}
+@media (max-width: 580px) {
+  .folder, .extension { display: none; }
+  .file-choice { grid-template-columns: 20px minmax(0, 1fr); }
+  .file-choice :deep(.el-select) { grid-column: 2; }
+  .pkg-title, .file-detail .filename { flex-basis: 100%; font-size: 16px; }
+  .pkg-meta { gap: 8px 14px; }
+}
 </style>

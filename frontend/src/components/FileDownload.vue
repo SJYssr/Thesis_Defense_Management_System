@@ -10,7 +10,7 @@ const PREVIEW_EXTS = new Set([
   'vue', 'java', 'c', 'cpp', 'h', 'go', 'rs', 'html', 'css', 'sh',
 ])
 
-const props = defineProps<{ fileId: number; filename: string; archive?: boolean }>()
+const props = defineProps<{ fileId: number; filename: string; archive?: boolean; disabled?: boolean }>()
 const loading = ref(false)
 const previewOpen = ref(false)
 
@@ -21,7 +21,7 @@ const canPreview = computed(() => {
 })
 
 async function download() {
-  if (loading.value) return
+  if (props.disabled || loading.value) return
   loading.value = true
   try {
     const path = props.archive ? '/archive-files/' : '/files/'
@@ -37,10 +37,10 @@ async function download() {
 
 <template>
   <span class="file-dl-group">
-    <el-button v-if="canPreview" type="primary" link @click="previewOpen = true">预览</el-button>
-    <el-button type="primary" link :loading="loading" @click="download"><slot>下载</slot></el-button>
+    <el-button v-if="canPreview" type="primary" link :disabled="disabled" @click="previewOpen = true">预览</el-button>
+    <el-button type="primary" link :disabled="disabled" :loading="loading" @click="download"><slot>下载</slot></el-button>
     <FilePreviewDrawer
-      v-if="canPreview"
+      v-if="canPreview && !disabled"
       v-model="previewOpen"
       :file-id="fileId"
       :filename="filename"
