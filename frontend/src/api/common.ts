@@ -181,7 +181,7 @@ export const orgAdminApi = {
 }
 
 export const operationLogApi = {
-  list: (params: Record<string, unknown>) => request.get('/admin/operation-logs', { params }),
+  list: (params: Record<string, unknown>, signal?: AbortSignal) => request.get('/admin/operation-logs', { params, signal }),
 }
 
 export const uploadApi = {

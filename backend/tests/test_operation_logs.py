@@ -62,7 +62,7 @@ class OperationLogListTest(unittest.TestCase):
         self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)
         with Session(engine) as db:
-            for index, scene in enumerate(["FOLLOW_UP", "FOLLOW_UP", "QA"], 1):
+            for index, scene in enumerate(["FOLLOW_UP", "FOLLOW_UP", "QA", "DASHBOARD_BRIEF", "WF_STAGE_REVIEW_ASSIST"], 1):
                 db.add(AIUsageLog(id=index, scene=scene, input_tokens=4, output_tokens=3, latency_ms=index * 100,
                                   created_at=datetime(2026, 10, 1, 23, 59, 59)))
             db.commit()
@@ -72,3 +72,9 @@ class OperationLogListTest(unittest.TestCase):
             self.assertEqual((data["total"], data["list"][0]["id"]), (2, 1))
             self.assertEqual(data["summary"]["input_tokens"], 8)
             self.assertEqual(data["summary"]["avg_latency_ms"], 150)
+            for keyword, scene in [("简报", "DASHBOARD_BRIEF"), ("评阅", "WF_STAGE_REVIEW_ASSIST")]:
+                data = json.loads(list_ai_usage_logs(page=1, page_size=10, keyword=keyword, db=db, _=None).body)["data"]
+                self.assertEqual(data["total"], 1)
+                self.assertEqual(data["list"][0]["scene"], scene)
+                self.assertIn(keyword, data["scene_labels"][scene])
+                self.assertEqual(data["summary"]["calls"], 1)

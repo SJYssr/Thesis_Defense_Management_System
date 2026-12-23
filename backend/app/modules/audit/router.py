@@ -27,6 +27,17 @@ AI_SCENE_LABELS = {
     "PPT_OUTLINE": "PPT大纲",
     "QA": "知识问答",
     "QUERY_REWRITE": "问题改写",
+    "DASHBOARD_BRIEF": "工作台简报",
+    "WF_TOPIC_AUDIT": "课题审核",
+    "WF_TASK_BOOK_DRAFT": "任务书起草",
+    "WF_OPENING_ASSIST": "开题辅助",
+    "WF_GUIDANCE_POLISH": "周报润色",
+    "WF_GUIDANCE_FEEDBACK": "周报反馈",
+    "WF_STAGE_REVIEW_ASSIST": "阶段评阅",
+    "WF_DEFENSE_QUESTIONS": "答辩提问",
+    "WF_DEFENSE_MINUTES_POLISH": "答辩纪要润色",
+    "WF_EXCELLENCE_REASON": "优秀论文推荐",
+    "WF_SHOWCASE_DIGEST": "作品导读",
 }
 
 OP_MODULE_LABELS = {
@@ -177,7 +188,9 @@ def _ai_usage_conditions(scene: str | None, keyword: str | None, from_date: date
     if scene:
         conditions.append(AIUsageLog.scene == scene)
     if keyword:
-        conditions.append(or_(SysUser.username.icontains(keyword, autoescape=True),
+        matched = [code for code, label in AI_SCENE_LABELS.items() if keyword in label]
+        conditions.append(or_(AIUsageLog.scene.in_(matched), AIUsageLog.scene.icontains(keyword, autoescape=True),
+                              SysUser.username.icontains(keyword, autoescape=True),
                               SysUser.real_name.icontains(keyword, autoescape=True),
                               AIUsageLog.model.icontains(keyword, autoescape=True)))
     if from_date:
