@@ -200,6 +200,7 @@ export interface ReportFile {
 }
 
 export interface UploadPolicy {
+  user_import?: { extensions: string[]; max_size_mb: number; max_rows: number }
   stage_report: string[]
   practice: Record<PracticeMaterialKind, string[]>
   practice_max_upload_size_mb?: Partial<Record<PracticeMaterialKind, number>>
