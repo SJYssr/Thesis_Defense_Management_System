@@ -169,6 +169,25 @@ class DocAndXlsxExportTest(unittest.TestCase):
             self.assertIn("赵同学", text_admin)
             self.assertIn("89", text_admin)
 
+    def test_progress_export_applies_roster_filters_before_writing_rows(self):
+        def exported_numbers(**filters):
+            stream = admin_export_progress_xlsx(academic_year="2026", user=self.admin, db=self.db, **filters)
+            wb = load_workbook(io.BytesIO(asyncio.run(_read_stream(stream))))
+            return [row[1] for row in wb.active.iter_rows(min_row=2, values_only=True)]
+
+        scope = dict(college_id=1, major_id=1, teacher_id=10, keyword="2026099", risk_level="NORMAL")
+        self.assertEqual(exported_numbers(**scope), ["2026099"])
+        for param, other in dict(college_id=2, major_id=2, teacher_id=11, keyword="其他学生",
+                                 risk_level="COMPLETED", stage="OPENING").items():
+            with self.subTest(param=param):
+                self.assertEqual(exported_numbers(**{**scope, param: other}), [])
+
+        # 兼容旧数据的阶段标签，已完成和正常推进必须互斥。
+        self.db.get(GraduationProcess, 55).completed_at = datetime.now()
+        self.db.flush()
+        self.assertEqual(exported_numbers(risk_level="COMPLETED"), ["2026099"])
+        self.assertEqual(exported_numbers(risk_level="NORMAL"), [])
+
     def test_excel_exports_and_audit_logs(self):
         # 1. 进度台账 Excel
         raw_prog = asyncio.run(_read_stream(admin_export_progress_xlsx(academic_year="2026", user=self.admin, db=self.db)))

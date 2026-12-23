@@ -290,13 +290,12 @@ def send_reminder(student_id: int, body: ReminderRequest, user: CurrentUser = De
 
 # ---------- 管理员 ----------
 
-@admin_router.get("")
-def admin_progress(risk_level: str | None = None, stage: str | None = None,
-                   academic_year: str | None = None, college_id: int | None = None,
-                   major_id: int | None = None, teacher_id: int | None = None,
-                   student: str | None = None, active_cycles_only: bool = False,
-                   page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-                   _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+def _admin_progress_filters(
+    *, academic_year: str | None, stage: str | None, risk_level: str | None,
+    college_id: int | None, major_id: int | None, teacher_id: int | None,
+    student: str | None, active_cycles_only: bool = False,
+):
+    """列表与台账共用筛选条件，完成状态按进度服务落库的 completed_at 区分。"""
     conds = []
     if risk_level:
         if risk_level == "COMPLETED":
@@ -325,6 +324,21 @@ def admin_progress(risk_level: str | None = None, stage: str | None = None,
             students = students.where(or_(SysUser.real_name.icontains(student),
                                           StudentProfile.student_no.icontains(student)))
         conds.append(GraduationProcess.student_id.in_(students))
+    return conds
+
+
+@admin_router.get("")
+def admin_progress(risk_level: str | None = None, stage: str | None = None,
+                   academic_year: str | None = None, college_id: int | None = None,
+                   major_id: int | None = None, teacher_id: int | None = None,
+                   student: str | None = None, active_cycles_only: bool = False,
+                   page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+                   _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    conds = _admin_progress_filters(
+        academic_year=academic_year, stage=stage, risk_level=risk_level,
+        college_id=college_id, major_id=major_id, teacher_id=teacher_id,
+        student=student, active_cycles_only=active_cycles_only,
+    )
     risk_order = case(
         (GraduationProcess.risk_level == "HIGH", 0),
         (GraduationProcess.risk_level == "WARNING", 1),
@@ -482,32 +496,30 @@ def admin_export_progress_xlsx(
     stage: str | None = None,
     risk_level: str | None = None,
     keyword: str | None = None,
+    college_id: int | None = None,
+    major_id: int | None = None,
+    teacher_id: int | None = None,
     user: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     """管理员按学年导出进度台账，包含任务书状态、已确认指导次数和查重率。
 
-    学年缺省时使用生效学年。可按当前阶段、风险、学生姓名或学号筛选。
-    此接口不接收列表中的学院、专业和导师筛选项。
+    学年缺省时使用生效学年，筛选范围与进度列表保持一致，跳过已删除的学生档案。
     """
     from app.models.business import GuidanceRecord, TaskBook
     from app.shared.doc_export import build_progress_xlsx
 
     year = academic_year or academic_year_for(db)
+    filters = _admin_progress_filters(
+        academic_year=year, stage=stage, risk_level=risk_level, college_id=college_id,
+        major_id=major_id, teacher_id=teacher_id, student=(keyword or "").strip(),
+    )
     stmt = (
         select(GraduationProcess)
-        .join(GraduationCycle, GraduationCycle.id == GraduationProcess.cycle_id)
         .join(StudentProfile, StudentProfile.id == GraduationProcess.student_id)
         .join(SysUser, SysUser.id == StudentProfile.user_id)
-        .where(GraduationCycle.academic_year == year, StudentProfile.deleted_at.is_(None))
+        .where(*filters, StudentProfile.deleted_at.is_(None))
     )
-    if stage:
-        stmt = stmt.where(GraduationProcess.current_stage == stage)
-    if risk_level:
-        stmt = stmt.where(GraduationProcess.risk_level == risk_level)
-    if keyword and keyword.strip():
-        kw = f"%{keyword.strip()}%"
-        stmt = stmt.where(or_(SysUser.real_name.ilike(kw), StudentProfile.student_no.ilike(kw)))
     procs = db.execute(stmt.order_by(GraduationProcess.id.asc())).scalars().all()
     cycle_ids = [p.cycle_id for p in procs if p.cycle_id]
     tb_map = {
@@ -529,7 +541,7 @@ def admin_export_progress_xlsx(
     rows = []
     for p in procs:
         item = _progress_item(db, p, p.student_id)
-        item["risk_level_cn"] = risk_cn.get(p.risk_level, p.risk_level)
+        item["risk_level_cn"] = "已完成" if p.completed_at else risk_cn.get(p.risk_level, p.risk_level)
         item["task_book_status_cn"] = tb_cn.get(tb_map.get(p.cycle_id, ""), "未起草")
         item["guidance_confirmed"] = int(guidance_map.get(p.cycle_id, 0) or 0)
         item["plagiarism_rate"] = plag_map.get(p.cycle_id)
@@ -537,7 +549,7 @@ def admin_export_progress_xlsx(
 
     db.add(OperationLog(
         user_id=user.id, username=user.username, module="PROGRESS", action="EXPORT_PROGRESS_XLSX",
-        detail=f"导出{year}学年全校毕设进度台账({len(rows)}条)",
+        detail=f"导出{year}学年毕设进度台账({len(rows)}条)",
     ))
     db.commit()
     data = build_progress_xlsx(rows, year)

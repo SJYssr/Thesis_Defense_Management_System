@@ -157,6 +157,7 @@ async function loadSummary() {
 async function search() {
   query.year ||= academicYear.value
   query.status ||= ''
+  query.student = query.student.trim()
   applied.value = { ...query }
   if (page.value !== 1) {
     page.value = 1
@@ -237,8 +238,10 @@ async function exportXlsx() {
   try {
     const res: any = await progressApi.exportXlsx({
       academic_year: applied.value.year || undefined,
-      risk_level: applied.value.status === 'COMPLETED' ? undefined : applied.value.status || undefined,
-      stage: applied.value.status === 'COMPLETED' ? 'COMPLETED' : undefined,
+      risk_level: applied.value.status || undefined,
+      college_id: applied.value.collegeId,
+      major_id: applied.value.majorId,
+      teacher_id: applied.value.teacherId,
       keyword: applied.value.student || undefined,
     })
     downloadBlob(res instanceof Blob ? res : new Blob([res]), `毕设进度台账_${exportYear || '当前学年'}.xlsx`)
@@ -296,9 +299,7 @@ onMounted(async () => {
         <el-button class="tool-end" :loading="exportingXlsx" @click="exportXlsx">导出进度台账（Excel）</el-button>
         <el-button @click="exportCsv">导出 CSV</el-button>
       </div>
-      <p v-if="applied.collegeId || applied.majorId || applied.teacherId" class="scope-note">
-        CSV 使用列表筛选。Excel 台账不按学院、专业或导师筛选。
-      </p>
+      <p v-if="checked.length" class="scope-note">勾选仅用于批量提醒。导出包含当前筛选条件下的所有页。</p>
       <RecordTable label="毕设进度" :rows="rows" :loading="loading" empty="暂无符合条件的流程记录"
         :columns="[
           { field: 'person', label: '学生', width: '16%', placement: 'title' },
