@@ -55,7 +55,6 @@ async function handleLogin() {
       return
     }
 
-    ElMessage.success(`欢迎回来，${res.data.user.real_name}`)
     const role = res.data.user.role
     const redirect = route.query.redirect
     let target = roleHome(role)
