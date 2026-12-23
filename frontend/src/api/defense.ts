@@ -11,7 +11,7 @@ import type {
 
 // ---------- 阶段任务(P1) ----------
 export const taskApi = {
-  list: (params: Record<string, unknown>) => request.get<unknown, ApiEnvelope<PageResult<StageTask>>>('/stage-tasks', { params }),
+  list: (params: Record<string, unknown>, signal?: AbortSignal) => request.get<unknown, ApiEnvelope<PageResult<StageTask>>>('/stage-tasks', { params, signal }),
   /**
    * P7-A(D59): POST 的 status 缺省已由 PUBLISHED 改为 DRAFT，
    * 需要直接发布的调用方必须显式传 status: 'PUBLISHED'。

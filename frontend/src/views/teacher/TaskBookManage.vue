@@ -1,62 +1,62 @@
 <template>
   <div class="tb-page">
-    <header class="page-head">
-      <div>
-        <h1>毕业设计任务书管理</h1>
-        <p>上传任务书并预览，核对后下发给学生。学生签收前可撤回换件。</p>
-      </div>
-      <div class="head-filters">
-        <el-input v-model="query.keyword" placeholder="搜索学生姓名 / 学号 / 题目" clearable style="width: 240px" @keyup.enter="onSearch" />
-        <el-select v-model="query.status" placeholder="全部状态" clearable style="width: 140px" @change="onSearch">
-          <el-option label="待上传" value="NOT_CREATED" />
-          <el-option label="草稿" value="DRAFT" />
-          <el-option label="已下发待签收" value="ISSUED" />
-          <el-option label="学生已签收" value="ACKNOWLEDGED" />
-        </el-select>
+    <header class="workspace-heading">
+      <h1>任务书下发</h1>
+      <p>上传任务书并预览，核对后下发给学生。学生签收前可撤回修改。</p>
+    </header>
+    <div class="table-card">
+      <StatusFilters label="任务书状态" :value="query.status" :options="[
+        { value: '', label: '全部' }, { value: 'NOT_CREATED', label: '待上传' },
+        { value: 'DRAFT', label: '草稿' }, { value: 'ISSUED', label: '待签收' },
+        { value: 'ACKNOWLEDGED', label: '已签收' },
+      ]" @change="query.status = $event; onSearch()" />
+      <div class="record-tools">
+        <el-input v-model="query.keyword" placeholder="搜索学生姓名、学号或课题" clearable prefix-icon="Search"
+          @clear="onSearch" @keyup.enter="onSearch" />
         <el-button type="primary" @click="onSearch">查询</el-button>
       </div>
-    </header>
-
-    <div class="table-card">
-      <el-table v-loading="loading" :data="rows" empty-text="暂无已确定题目的指导学生">
-        <el-table-column label="学生" min-width="130">
-          <template #default="{ row }">
-            <div class="cell-stack">
-              <strong>{{ row.student_name || '—' }}</strong>
-              <small>{{ row.student_no || '' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="专业" min-width="130">
-          <template #default="{ row }">{{ row.major_name || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="题目名称" min-width="240">
-          <template #default="{ row }"><span class="wrap-text">{{ row.topic_title || '—' }}</span></template>
-        </el-table-column>
-        <el-table-column label="状态" width="120" align="center">
-          <template #default="{ row }">
-            <span class="status-tag" :class="statusClass(row.status)">{{ row.status_cn }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="下发时间" width="158" align="center">
-          <template #default="{ row }">{{ formatDateTime(row.issued_at) }}</template>
-        </el-table-column>
-        <el-table-column label="签收时间" width="158" align="center">
-          <template #default="{ row }">{{ formatDateTime(row.acknowledged_at) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="210" align="center">
-          <template #default="{ row }">
-            <el-button
-              v-if="row.status === 'NOT_CREATED' || row.status === 'DRAFT'"
-              link type="primary" size="small"
-              @click="openTaskBook(row)"
-            >{{ row.status === 'NOT_CREATED' ? '上传任务书' : '预览并下发' }}</el-button>
-            <el-button v-else link type="primary" size="small" @click="openTaskBook(row)">查看</el-button>
-            <el-button v-if="row.status === 'ISSUED'" link type="warning" size="small" @click="onRevise(row)">撤回下发</el-button>
-            <el-button v-if="row.id && !row.file" link type="primary" size="small" @click="onExport(row)">导出Word</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <RecordTable label="任务书下发" :rows="rows" :loading="loading" row-key="cycle_id" empty="当前没有符合条件的学生"
+        :columns="[
+          { field: 'student', label: '学生', width: '14%', placement: 'title' },
+          { field: 'major', label: '专业', width: '12%' },
+          { field: 'topic', label: '已通过课题' },
+          { field: 'issued', label: '下发时间', width: '14%' },
+          { field: 'signed', label: '签收时间', width: '14%' },
+          { field: 'status', label: '签收状态', width: '13%', placement: 'status' },
+          { field: 'actions', label: '操作', width: '14%', placement: 'actions' },
+        ]">
+        <template #student="{ row }">
+          <div class="cell-stack">
+            <strong>{{ row.student_name || '—' }}</strong>
+            <small>{{ row.student_no || '' }}</small>
+          </div>
+        </template>
+        <template #major="{ row }">
+          {{ row.major_name || '—' }}
+        </template>
+        <template #topic="{ row }">
+          <span class="wrap-text">{{ row.topic_title || '—' }}</span>
+        </template>
+        <template #issued="{ row }">
+          {{ formatDateTime(row.issued_at) }}
+        </template>
+        <template #signed="{ row }">
+          {{ formatDateTime(row.acknowledged_at) }}
+        </template>
+        <template #status="{ row }">
+          <span class="status-tag" :class="statusClass(row.status)">{{ row.status_cn }}</span>
+        </template>
+        <template #actions="{ row }">
+          <el-button
+            v-if="row.status === 'NOT_CREATED' || row.status === 'DRAFT'"
+            link type="primary"
+            @click="openTaskBook(row)"
+          >{{ row.status === 'NOT_CREATED' ? '上传任务书' : '预览并下发' }}</el-button>
+          <el-button v-else link type="primary" @click="openTaskBook(row)">查看</el-button>
+          <el-button v-if="row.status === 'ISSUED'" link type="warning" @click="onRevise(row)">撤回下发</el-button>
+          <el-button v-if="row.id && !row.file" link type="primary" @click="onExport(row)">导出 Word</el-button>
+        </template>
+      </RecordTable>
 
       <div class="pagination-bar">
         <span class="page-total">共 {{ total }} 名学生</span>
@@ -76,12 +76,14 @@
       destroy-on-close
     >
       <div v-if="current" class="drawer-body">
-        <el-descriptions :column="2" border size="small" class="meta-desc">
-          <el-descriptions-item label="学生">{{ current.student_name }}（{{ current.student_no }}）</el-descriptions-item>
-          <el-descriptions-item label="当前状态">{{ current.status_cn }}</el-descriptions-item>
-          <el-descriptions-item label="课题名称" :span="2">{{ current.topic_title }}</el-descriptions-item>
-          <el-descriptions-item v-if="current.student_ack_note" label="学生签收备注" :span="2">{{ current.student_ack_note }}</el-descriptions-item>
-        </el-descriptions>
+        <header class="book-meta">
+          <div>
+            <strong>{{ current.student_name }} · {{ current.student_no }}</strong>
+            <span class="status-tag" :class="statusClass(current.status)">{{ current.status_cn }}</span>
+          </div>
+          <p>{{ current.topic_title }}</p>
+          <p v-if="current.student_ack_note">签收备注　{{ current.student_ack_note }}</p>
+        </header>
 
         <el-alert v-if="stale" type="warning" :closable="false" title="任务书或课题已变更，请核对最新版本后操作。">
           <el-button size="small" plain @click="openTaskBook(current)">重新载入</el-button>
@@ -109,6 +111,8 @@
 </template>
 
 <script setup lang="ts">
+import StatusFilters from '@/components/StatusFilters.vue'
+import RecordTable from '@/components/RecordTable.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { taskBookApi } from '@/api/business'
@@ -228,20 +232,18 @@ onMounted(load)
 
 <style scoped>
 .tb-page { min-width: 0; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
-.page-head h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; color: #18181b; }
-.page-head p { margin: 0; font-size: 13px; color: #71717a; }
-.head-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-.table-card { background: #fff; border: 1px solid #e6e6e1; border-radius: 10px; padding: 16px; }
+.book-meta { margin-bottom: 16px; padding: 16px; border-radius: 12px; background: var(--gx-surface-subtle); color: var(--gx-text-main); overflow-wrap: anywhere; }
+.book-meta div { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.book-meta p { margin: 8px 0 0; color: var(--gx-text-body); }
 .cell-stack { display: flex; flex-direction: column; gap: 1px; }
-.cell-stack small { font-size: 11px; color: #71717a; }
+.cell-stack small { font-size: 11px; color: var(--gx-text-sub); }
 .wrap-text { word-break: break-word; line-height: 1.5; }
 .status-tag { display: inline-block; padding: 2px 9px; border-radius: 5px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
-.s-done { color: #1b5e4a; background: #edf5f1; }
-.s-issued { color: #1d4ed8; background: #eff6ff; }
-.s-draft { color: #925b0a; background: #fdf6e7; }
-.s-none { color: #71717a; background: #f4f4f5; }
-.pagination-bar { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; font-size: 12.5px; color: #71717a; }
-.meta-desc { margin-bottom: 12px; }
+.s-done { color: var(--gx-success); background: var(--gx-success-bg); }
+.s-issued { color: var(--gx-primary-hover); background: #eff6ff; }
+.s-draft { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.s-none { color: var(--gx-text-sub); background: var(--gx-surface-subtle); }
+.pagination-bar { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; font-size: 12.5px; color: var(--gx-text-sub); }
+.drawer-footer .el-button { margin: 0; }
 .drawer-footer { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 </style>

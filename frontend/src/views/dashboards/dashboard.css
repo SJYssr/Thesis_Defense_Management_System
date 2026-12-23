@@ -6,7 +6,7 @@
   gap: var(--dash-gap);
   font-variant-numeric: tabular-nums;
 }
-.dash-heading, .dash-actions, .dash-heading p, .panel-head, .dash-link, .dash-row, .dash-flag, .dash-icon {
+.dash-heading, .dash-actions, .dash-heading p, .dashboard .panel-head, .dash-link, .dash-row, .dash-flag, .dash-icon {
   display: flex;
   align-items: center;
 }
@@ -30,9 +30,9 @@
   background: white;
   overflow-wrap: anywhere;
 }
-.panel-head { justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }
-.panel-head h2 { font-weight: 650; margin: 0; font-size: 17px; line-height: 1.55; }
-.panel-head h2 small { font-size: 13px; font-weight: 400; color: var(--gx-text-sub); margin-left: 10px; }
+.dashboard .panel-head { justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }
+.dashboard .panel-head h2 { font-weight: 650; margin: 0; font-size: 17px; line-height: 1.55; }
+.dashboard .panel-head h2 small { font-size: 13px; font-weight: 400; color: var(--gx-text-sub); margin-left: 10px; }
 .dash-link { display: inline-flex; gap: 5px; color: var(--gx-link); font-size: 13px; font-weight: 500; text-decoration: none; }
 .dash-link .el-icon, .dash-chevron { font-size: 12px; }
 .dash-link:hover { color: var(--gx-deep); text-decoration: underline; text-underline-offset: 4px; }
@@ -47,7 +47,7 @@
 .dash-row + .dash-row { border-top: 1px solid var(--gx-border); }
 .dash-row:hover .row-label, .dash-row:hover .dash-chevron { color: var(--gx-primary); }
 .dash-row .row-text { flex: 1; min-width: 0; }
-.row-label { display: block; font-weight: 550; line-height: 1.65; }
+.dash-row .row-label { display: block; font-weight: 550; line-height: 1.65; }
 .dash-row small, .dash-muted { display: block; color: var(--gx-text-sub); font-size: 13px; }
 .dash-row small { margin-top: 3px; }
 .dash-chevron { flex: none; color: var(--gx-text-muted); }
@@ -82,7 +82,7 @@
   .dash-heading p span + span::before { margin-inline: 9px; }
   .dash-actions .el-button { font-size: 13px; padding-inline: 12px; height: 38px; }
   .dash-panel { padding: 16px; }
-  .panel-head h2 { font-size: 16px; }
+  .dashboard .panel-head h2 { font-size: 16px; }
   .dash-row { min-height: 66px; padding: 12px 0; }
   .dash-row .dash-icon { width: 34px; height: 34px; }
   .dash-row .dash-flag { padding-inline: 7px; }

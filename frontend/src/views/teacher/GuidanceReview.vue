@@ -1,22 +1,13 @@
 <template>
   <div class="gr-page">
-    <header class="page-head">
+    <header class="workspace-heading has-actions">
       <div>
-        <h1>过程指导记录与周报批阅</h1>
-        <p>批阅指导学生提交的周报文件，或主动登记线上、线下指导记录</p>
+        <h1>过程指导记录</h1>
+        <p>批阅周报或登记指导记录，确认后计入学生的指导次数。</p>
       </div>
-      <div class="head-actions">
-        <el-input v-model="query.keyword" @input="keywordChanged" placeholder="搜索学生姓名 / 学号 / 内容" clearable style="width: 230px" @keyup.enter="onSearch" />
-        <el-select v-model="query.status" placeholder="全部状态" clearable style="width: 130px" @change="onSearch">
-          <el-option :label="`待导师批阅（${counts.pending ?? '—'}）`" value="PENDING_FEEDBACK" />
-          <el-option label="导师已确认" value="CONFIRMED" />
-        </el-select>
-        <el-button type="primary" @click="onSearch">查询</el-button>
-        <el-button v-if="selectedPendingIds.length" type="success" plain :loading="batchBusy" @click="batchConfirm">
-          批量确认（{{ selectedPendingIds.length }}）
-        </el-button>
+      <div class="workspace-actions">
         <ReportTemplateButton kind="weekly" />
-        <el-button type="primary" plain @click="openCreate">主动登记指导</el-button>
+        <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>&nbsp;登记指导</el-button>
       </div>
     </header>
 
@@ -26,54 +17,68 @@
       <p v-for="item in batchErrors" :key="item.id">{{ item.label }} · {{ item.reason }}</p>
     </el-alert>
     <div class="table-card">
-      <el-table v-loading="loading" :data="rows" empty-text="暂无过程指导记录" @selection-change="(val: any[]) => selectedRows = val">
-        <el-table-column type="selection" width="42" :selectable="(row: any) => row.status === 'PENDING_FEEDBACK'" />
-        <el-table-column label="学生" width="130">
-          <template #default="{ row }">
-            <div class="cell-stack">
-              <strong>{{ row.student_name || '—' }}</strong>
-              <small>{{ row.student_no || '' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="周次 / 日期" width="120">
-          <template #default="{ row }">
-            <div class="cell-stack">
-              <strong>第 {{ row.week_no }} 周</strong>
-              <small>{{ row.guidance_date || '—' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="方式" width="94" align="center">
-          <template #default="{ row }"><span class="mode-chip">{{ row.mode_cn }}</span></template>
-        </el-table-column>
-        <el-table-column label="周报 / 指导记录" min-width="230">
-          <template #default="{ row }">
-            <div v-if="row.file" class="cell-stack">
-              <span class="wrap-text">{{ row.file.original_name }}</span>
-              <FileDownload :key="row.file.file_id" :file-id="row.file.file_id" :filename="row.file.original_name" />
-            </div>
-            <div v-else class="wrap-text">{{ row.student_summary || '—' }}</div>
-          </template>
-        </el-table-column>
-        <el-table-column label="导师指导意见" min-width="220">
-          <template #default="{ row }">
-            <div v-if="row.teacher_feedback" class="wrap-text feedback">{{ row.teacher_feedback }}</div>
-            <span v-else class="muted">尚未批阅</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="108" align="center">
-          <template #default="{ row }">
-            <span class="status-tag" :class="row.status === 'CONFIRMED' ? 's-done' : 's-pending'">{{ row.status_cn }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="150" align="center">
-          <template #default="{ row }">
-            <el-button v-if="row.status === 'PENDING_FEEDBACK'" link type="primary" size="small" @click="openConfirm(row)">批阅确认</el-button>
-            <el-button v-if="row.cycle_id" link size="small" @click="exportStudentDocx(row)">导出表</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <StatusFilters label="周报批阅状态" :value="query.status" :options="[
+        { value: '', label: '全部记录', count: counts.all },
+        { value: 'PENDING_FEEDBACK', label: '待批阅', count: counts.pending },
+        { value: 'CONFIRMED', label: '已确认', count: counts.confirmed },
+      ]" @change="chooseStatus" />
+      <div class="record-tools">
+        <el-input v-model="query.keyword" @input="keywordChanged" placeholder="搜索姓名、学号或记录内容" clearable
+          prefix-icon="Search" @keyup.enter="onSearch" />
+        <el-button @click="onSearch">查询</el-button>
+        <el-checkbox v-if="pendingIds.length" class="tool-end" :disabled="batchBusy"
+          :model-value="pendingIds.length === selectedPendingIds.length"
+          :indeterminate="!!selectedPendingIds.length && pendingIds.length !== selectedPendingIds.length"
+          @change="checked = $event ? pendingIds : []">全选本页待批阅</el-checkbox>
+        <el-button v-if="selectedPendingIds.length" type="primary" :loading="batchBusy" @click="batchConfirm">
+          批量确认（{{ selectedPendingIds.length }}）
+        </el-button>
+      </div>
+      <RecordTable label="过程指导记录" :loading="loading" :rows="rows" row-key="id" empty="没有符合条件的指导记录"
+        :columns="[
+          { field: 'student', label: '学生', width: '15%', placement: 'title' },
+          { field: 'week', label: '指导周次', width: '12%' },
+          { field: 'mode', label: '方式', width: '9%' },
+          { field: 'content', label: '周报与记录' },
+          { field: 'comment', label: '指导意见' },
+          { field: 'status', label: '状态', width: '11%', placement: 'status' },
+          { field: 'actions', label: '操作', width: '15%', placement: 'actions' },
+        ]">
+        <template #student="{ row }">
+          <div class="student-cell">
+            <input type="checkbox" v-if="row.status === 'PENDING_FEEDBACK'" v-model="checked" :value="row.id"
+              :disabled="batchBusy" :aria-label="`选择${row.student_name}第${row.week_no}周周报`" />
+            <div>{{ row.student_name || '—' }}<small>{{ row.student_no }}</small></div>
+          </div>
+        </template>
+        <template #week="{ row }">
+          <div class="cell-stack">
+            <strong>第 {{ row.week_no }} 周</strong>
+            <small>{{ row.guidance_date || '—' }}</small>
+          </div>
+        </template>
+        <template #mode="{ row }">
+          <span class="mode-chip">{{ row.mode_cn }}</span>
+        </template>
+        <template #content="{ row }">
+          <div v-if="row.file" class="cell-stack">
+            <span class="wrap-text">{{ row.file.original_name }}</span>
+            <FileDownload :key="row.file.file_id" :file-id="row.file.file_id" :filename="row.file.original_name" />
+          </div>
+          <div v-else class="wrap-text">{{ row.student_summary || '—' }}</div>
+        </template>
+        <template #comment="{ row }">
+          <div v-if="row.teacher_feedback" class="wrap-text feedback">{{ row.teacher_feedback }}</div>
+          <span v-else class="muted">尚未批阅</span>
+        </template>
+        <template #status="{ row }">
+          <span class="status-tag" :class="row.status === 'CONFIRMED' ? 's-done' : 's-pending'">{{ row.status_cn }}</span>
+        </template>
+        <template #actions="{ row }">
+          <el-button v-if="row.status === 'PENDING_FEEDBACK'" link type="primary" @click="openConfirm(row)">批阅确认</el-button>
+          <el-button v-if="row.cycle_id" link @click="exportStudentDocx(row)">导出记录</el-button>
+        </template>
+      </RecordTable>
 
       <div class="pagination-bar">
         <span>共 {{ total }} 条记录</span>
@@ -153,8 +158,10 @@
 </template>
 
 <script setup lang="ts">
+import StatusFilters from '@/components/StatusFilters.vue'
+import RecordTable from '@/components/RecordTable.vue'
 import { useReviewTarget } from '@/utils/useReviewTarget'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FileDownload from '@/components/FileDownload.vue'
 import ReportTemplateButton from '@/components/ReportTemplateButton.vue'
@@ -165,8 +172,11 @@ import { useReviewList } from '@/utils/reviewList'
 
 import { downloadBlob } from '@/utils/download'
 
-const selectedRows = ref<any[]>([])
-const selectedPendingIds = computed(() => selectedRows.value.filter((r) => r.status === 'PENDING_FEEDBACK').map((r) => r.id))
+const checked = ref<number[]>([])
+const pendingRows = computed(() => rows.value.filter(row => row.status === 'PENDING_FEEDBACK'))
+const pendingIds = computed(() => pendingRows.value.map(row => row.id))
+const selectedRows = computed(() => pendingRows.value.filter(row => checked.value.includes(row.id)))
+const selectedPendingIds = computed(() => selectedRows.value.map(row => row.id))
 
 const batchBusy = ref(false)
 const batchErrors = ref<{ id: number; label: string; reason: string }[]>([])
@@ -190,7 +200,7 @@ async function batchConfirm() {
     batchErrors.value = (res.data?.errors || []).map((e: { id: number; reason: string }) =>
       ({ ...e, label: names.get(e.id) || '周报' }))
     ElMessage[batchErrors.value.length ? 'warning' : 'success'](res.message || '批量确认完成')
-    selectedRows.value = []
+    checked.value = []
     await reload()
   } catch { /* 取消或失败 */ }
   finally { batchBusy.value = false }
@@ -204,8 +214,9 @@ async function exportStudentDocx(row: any) {
 }
 
 const { query, page, pageSize, rows, total, loading, counts, load, refresh: reload, keywordChanged,
-  search: onSearch, deferred } = useReviewList(guidanceApi.teacherList,
-  () => confirmVisible.value || createVisible.value || saving.value || selectedRows.value.length > 0, 15)
+  search: onSearch, chooseStatus, deferred } = useReviewList(guidanceApi.teacherList,
+  () => confirmVisible.value || createVisible.value || saving.value || checked.value.length > 0, 15)
+watch(rows, () => { checked.value = [] }, { flush: 'sync' })
 
 const saving = ref(false)
 const confirmVisible = ref(false)
@@ -283,22 +294,21 @@ useReviewTarget(() => confirmVisible.value || createVisible.value || saving.valu
 
 <style scoped>
 .gr-page { min-width: 0; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
-.head-actions :deep(.el-button + .el-button) { margin-left: 0; }
-.page-head h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; color: #18181b; }
-.page-head p { margin: 0; font-size: 13px; color: #71717a; }
-.head-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-.table-card { background: #fff; border: 1px solid #e6e6e1; border-radius: 10px; padding: 16px; }
+.student-cell { display: flex; align-items: center; gap: 9px; }
+.student-cell input { margin: 0; width: 17px; height: 17px; flex: none; accent-color: var(--gx-primary); cursor: pointer; }
 .cell-stack { display: flex; flex-direction: column; gap: 1px; }
-.cell-stack small { font-size: 11px; color: #71717a; }
-.mode-chip { display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 11.5px; color: #3f3f46; background: #f3f3ef; white-space: nowrap; }
-.wrap-text { white-space: pre-wrap; word-break: break-word; line-height: 1.6; font-size: 13px; color: #27272a; }
-.wrap-text.feedback { color: #1b5e4a; }
-.muted { color: #a1a1aa; font-size: 12.5px; }
+.cell-stack small { font-size: 11px; color: var(--gx-text-sub); }
+.mode-chip { display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 11.5px; color: var(--gx-text-body); background: var(--gx-page-bg); white-space: nowrap; }
+.wrap-text { white-space: pre-wrap; word-break: break-word; line-height: 1.6; font-size: 13px; color: var(--gx-text-main); }
+.wrap-text.feedback { color: var(--gx-text-body); }
+.muted { color: var(--gx-text-muted); font-size: 12.5px; }
 .status-tag { display: inline-block; padding: 2px 9px; border-radius: 5px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
-.s-done { color: #1b5e4a; background: #edf5f1; }
-.s-pending { color: #925b0a; background: #fdf6e7; }
-.pagination-bar { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; font-size: 12.5px; color: #71717a; }
-.quote-box { background: #fafaf8; border: 1px solid #efefe9; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; white-space: pre-wrap; line-height: 1.6; font-size: 13px; color: #3f3f46; }
+.s-done { color: var(--gx-success); background: var(--gx-success-bg); }
+.s-pending { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.pagination-bar { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; font-size: 12.5px; color: var(--gx-text-sub); }
+.quote-box { background: var(--gx-surface-subtle); border: 1px solid var(--gx-border); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; white-space: pre-wrap; line-height: 1.6; font-size: 13px; color: var(--gx-text-body); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 560px) {
+  .grid2 { grid-template-columns: 1fr; gap: 0; }
+}
 </style>

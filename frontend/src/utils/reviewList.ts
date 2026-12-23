@@ -15,6 +15,7 @@ export function useReviewList(loader: ReviewLoader, busy: () => boolean, initial
     const by = data?.by_status || {}
     return {
       all: data?.all ?? null,
+      confirmed: data ? by.CONFIRMED || 0 : null,
       approved: data ? by.APPROVED || 0 : null,
       pending: data ? (by.SUBMITTED || 0) + (by.PENDING || 0) + (by.PENDING_FEEDBACK || 0) : null,
       rejected: data ? (by.REJECTED || 0) + (by.RESUBMIT_REQUIRED || 0) : null,
