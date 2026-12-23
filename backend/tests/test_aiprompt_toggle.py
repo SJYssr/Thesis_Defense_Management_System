@@ -110,6 +110,15 @@ class PromptTogglePersistenceTest(unittest.TestCase):
         self.assertFalse(item["enabled"])
         self.assertEqual(item["source"], "BUILT_IN")
         self.assertEqual(item["system_prompt"], DEFAULT)
+        self.assertEqual(item["disabled_system_prompt"], CUSTOM)
+        self._edit(CUSTOM + " 继续修改。")
+        items = {item["code"]: item for item in _json(list_prompts(ADMIN, self.db))}
+        self.assertEqual(items[CODE]["system_prompt"], DEFAULT)
+        self.assertEqual(items[CODE]["disabled_system_prompt"], CUSTOM + " 继续修改。")
+        self._set_enabled(True)
+        items = {item["code"]: item for item in _json(list_prompts(ADMIN, self.db))}
+        self.assertIsNone(items[CODE]["disabled_system_prompt"])
+        self.assertEqual(items[CODE]["system_prompt"], CUSTOM + " 继续修改。")
 
 
 class SysConfigCacheWritebackTest(unittest.TestCase):

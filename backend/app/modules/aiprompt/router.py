@@ -68,6 +68,8 @@ def list_prompts(_: CurrentUser = Depends(require_admin), db: Session = Depends(
             "version": row.version if customized else 0,
             "updated_at": row.updated_at.isoformat() if customized and row.updated_at else None,
             "system_prompt": (row.system_prompt if enabled and row.system_prompt else spec.default_system),
+            # 管理员编辑停用中的模板时保留草稿，system_prompt 仍表示实际生效的内容。
+            "disabled_system_prompt": row.system_prompt if customized and not enabled else None,
             "source": "DB" if enabled else "BUILT_IN",
         })
     return ResponseUtil.success(items)
@@ -109,7 +111,8 @@ def update_prompt(code: str, body: PromptUpdateRequest, user: CurrentUser = Depe
     _log_op(db, user, "UPDATE_PROMPT", code, version)
     db.commit()
     invalidate_prompt_cache(code)
-    return ResponseUtil.success({"code": code, "version": version}, message="Prompt 已更新并即时生效")
+    message = "提示词已保存并生效" if row.status == 1 else "提示词已保存，自定义模板仍停用"
+    return ResponseUtil.success({"code": code, "version": version}, message=message)
 
 
 class PromptStatusRequest(BaseModel):
