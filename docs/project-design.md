@@ -74,7 +74,12 @@
 
 [预览组件](../frontend/src/components/FilePreviewContent.vue)从 `GET /files/{id}/preview` 取得预览类型，按需从 `/inline` 获取原件。归档改走 `/archive-files/{archive_file_id}` 下的对应接口。Word 和 PPTX 由本站打包的浏览器组件读取，在禁用脚本的隔离框架中显示，阻止外链资源加载。[辅助正文](../backend/app/shared/report_preview.py)供文字对比和建议使用，排版始终来自原件。支持范围见[核对显示效果](import-export.md#核对显示效果)。
 
-[DOCX 排版](../frontend/src/components/office/word.ts)在浏览器内完成。对启用了标点压缩的中文文档，按原件的字号、缩进和中西文间距试排行尾。表格按文档网格计算自动行距，长单元格在段落或行间分页，分页完成后补齐续表边框。组合图按原件的线宽和箭头方向绘制。宿主页根据阅读位置同步工具栏页码，缩放只改变显示比例。预览不提供编辑或回写接口，教师批阅和学生换件仍走各自的业务流程。
+[DOCX 排版](../frontend/src/components/office/word.ts)在浏览器内完成。预览只读，教师批阅和学生换件仍走各自的业务流程。
+
+- [字体加载](../frontend/src/components/office/wordFonts.ts)在测量行宽之前完成。文档内嵌字体优先，其次查找本机字体。只对实际选中的 macOS 宋体、黑体替代字体补偿字宽或字重。系统不提供第三方字库下载。
+- [中西文混排](../frontend/src/components/office/eastAsian.ts)区分文档兼容设置、字号、字符缩进和自动间隔。启用标点压缩时优先收紧行末句读和相邻标点。禁用压缩时保留标点原宽，拆分出的中文子段沿用原字号。
+- [表格](../frontend/src/components/office/tables.ts)按网格计算行高和固定列宽，区分最小行高与固定行高。长单元格可按行跨页，续页补齐表框。空白签名行保留行高。组合图按原件的线宽和箭头方向绘制。
+- [分页与定位](../frontend/src/components/office/layout.ts)保留原字符和链接结构，消除上一页段后距对页首的影响。宿主页根据阅读位置同步工具栏页码，缩放只改变显示比例。
 
 ### 检索和角色助手
 

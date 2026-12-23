@@ -1,12 +1,3 @@
-/* 优先使用文档声明的字体，缺字时选用本机同类中文字体。 */
-@font-face {
-  font-family: "宋体";
-  src: local("SimSun"), local("STSongti-SC-Light"), local("STSong"), local("SimSong-Regular"), local("Songti SC"), local("Noto Serif CJK SC");
-}
-@font-face {
-  font-family: "黑体";
-  src: local("SimHei"), local("STHeiti"), local("STHeitiSC-Medium"), local("Heiti SC"), local("PingFangSC-Regular"), local("Noto Sans CJK SC");
-}
 @font-face {
   font-family: "方正小标宋简体";
   src: local("FZXiaoBiaoSong-B05S"), local("Songti SC Bold"), local("Noto Serif CJK SC Bold");
@@ -38,3 +29,53 @@ section.docx article > p[style*="line-height:"][style*="pt;"]:not(:has(svg,img,c
   top: .06em;
 }
 section.docx .docx-tab-stop { min-height: 0 !important; height: 0 !important; vertical-align: baseline !important; }
+
+/* 只有实际选中 macOS 的替代字库时才调整描边。使用 em 随原件字号缩放，
+   不改变行框、字形宽度和文字颜色。标题的双向文字字重不影响中文。 */
+#pages[data-songti] span[style*="font-family: 宋体"] {
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-stroke: .006em currentColor;
+}
+#pages[data-heiti] span[style*="font-family: 黑体"] {
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-stroke: .005em currentColor;
+}
+#pages[data-songti] span:is([style^="font-weight: bold;"], [style*="; font-weight: bold;"]) > span.docx-font-eastasia[style*="font-family: 宋体"],
+#pages[data-songti] span[style*="font-family: 宋体"]:is([style^="font-weight: bold;"], [style*="; font-weight: bold;"]) {
+  /* WebKit 的合成粗体还会增加每个字的宽度，改用等宽描边。 */
+  font-synthesis-weight: none;
+  -webkit-text-stroke: .032em currentColor;
+}
+#pages[data-heiti] span[style*="font-family: 黑体"]:is([style^="font-weight: bold;"], [style*="; font-weight: bold;"]) {
+  -webkit-text-stroke: .034em currentColor;
+}
+#pages[data-heiti] p[style*="line-height:"]:not(:has(svg,img,canvas,math,br)) > span[style*="font-family: 黑体"] {
+  position: relative;
+  top: .05em;
+}
+
+/* 排版器把一个 run 拆成中西文子段时，文档默认字号可能盖掉原 run 上的字号与字重。 */
+#pages section.docx span[style*="font-size:"] > span.docx-font-eastasia:not([style*="font-size:"]) {
+  font-size: inherit;
+  font-weight: inherit;
+  font-style: inherit;
+}
+#pages p[style*="line-height:"][style*="--docx-snap-to-grid: 0"]:not(:has(svg,img,canvas,math,br)) > span:is(
+  [style*="--docx-font-eastasia: 'Songti SC'"], [style*='--docx-font-eastasia: "Songti SC"'],
+  [style*="--docx-font-eastasia: 'Heiti SC'"], [style*='--docx-font-eastasia: "Heiti SC"']
+) {
+  -webkit-font-smoothing: antialiased;
+  position: relative;
+  top: .094em;
+}
+
+/* 西文字体也应和同一段中文使用一致的抗锯齿方式。 */
+#pages article p[style*="line-height:"] > span[style*="Times New Roman"] {
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 右对齐的签字行中，行内图片锚在文字底部，文字用基线对齐，图片坐标保持不动。 */
+#pages[data-songti] td p[data-docx-paragraph-grid-multiple][style*="text-align: right;"]:has(> span > span[style*="vertical-align: text-bottom"] > img) > span[style*="font-family: 宋体"]:not(:has(img)) {
+  position: relative;
+  top: .24em;
+}

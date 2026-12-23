@@ -98,6 +98,101 @@ def typeset_report():
     </w:drawing>"""))
     return report
 
+# 只用合成文本。兼容开关不同的同一份表格应当采用不同的半角空格策略。
+def mixed_report(legacy):
+    report = chinese_report()
+    compat = report.settings.element.find(qn("w:compat"))
+    for name in ["adjustLineHeightInTable", "balanceSingleByteDoubleByteWidth"]:
+        compat.append(OxmlElement("w:" + name))
+    flag = OxmlElement("w:doNotUseEastAsianBreakRules")
+    flag.set(qn('w:val'), '1' if legacy else '0')
+    compat.append(flag)
+    grid = report.sections[0]._sectPr.find(qn('w:docGrid'))
+    grid.set(qn("w:type"), "lines")
+    grid.set(qn("w:linePitch"), "320")
+    style = report.styles.add_style("MixedBody", WD_STYLE_TYPE.PARAGRAPH)
+    style.paragraph_format.first_line_indent = Pt(24)
+    style.element.pPr.ind.set(qn("w:firstLineChars"), "200")
+    wrap = OxmlElement("w:wordWrap")
+    wrap.set(qn("w:val"), "0")
+    style.element.pPr.append(wrap)
+    table = report.add_table(rows=1, cols=1)
+    table.style = "Table Grid"
+    def paragraph(value, font='宋体'):
+        cell = table.cell(0, 0)
+        p = cell.add_paragraph() if cell.text else cell.paragraphs[0]
+        p.style = style
+        p.paragraph_format.line_spacing = 1.5
+        p.paragraph_format.space_after = Pt(0)
+        r = p.add_run(value)
+        r.font.size = Pt(12)
+        r.font.name = font
+        r._r.rPr.rFonts.set(qn('w:eastAsia'), font)
+        return p, r
+    p, r = paragraph("（一）阶段目标")
+    r.bold = True
+    num = p._p.get_or_add_pPr().get_or_add_numPr()
+    num.get_or_add_numId().val = 0
+    paragraph("甲乙，实施情况）；研究计划“内容”“安排” [12] (2)结论")
+    paragraph("Data Table", "Times New Roman")
+    paragraph("间距A自行指定")[1]._r.rPr.append(parse_xml(
+        '<w:spacing xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:val="20"/>'))
+    paragraph("")
+    # 表格内宽约 111 磅，每个汉字 12 磅。启用东亚换行后相邻标点可让第十个字留在首行。
+    narrow = report.add_table(rows=1, cols=1)
+    narrow.autofit = False
+    narrow.columns[0].width = narrow.cell(0, 0).width = Pt(122)
+    margins = OxmlElement("w:tcMar")
+    for side in ("left", "right"):
+        edge = OxmlElement("w:" + side)
+        edge.set(qn("w:type"), "dxa")
+        edge.set(qn("w:w"), "108")
+        margins.append(edge)
+    narrow.cell(0, 0)._tc.get_or_add_tcPr().append(margins)
+    p = narrow.cell(0, 0).paragraphs[0]
+    p.paragraph_format.line_spacing = 1.5
+    p._p.pPr.append(OxmlElement('w:autoSpaceDE'))
+    r = p.add_run("甲乙丙丁）；戊己庚辛壬癸")
+    r.font.name = '宋体'
+    r.font.size = Pt(12)
+    r._r.rPr.rFonts.set(qn('w:eastAsia'), '宋体')
+    return report
+
+def fixed_log():
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    log = chinese_report()
+    log.settings.element.find(qn("w:characterSpacingControl")).set(qn("w:val"), "doNotCompress")
+    table = log.add_table(rows=2, cols=2)
+    table.autofit = False
+    table.style = "Table Grid"
+    for col, width in zip(table.columns, [65, 250]):
+        col.width = Pt(width)
+        for cell in col.cells:
+            cell.width = Pt(width)
+            margins = OxmlElement("w:tcMar")
+            for key in ("top", "bottom"):
+                edge = OxmlElement("w:" + key)
+                edge.set(qn("w:type"), "dxa")
+                edge.set(qn("w:w"), "80")
+                margins.append(edge)
+            cell._tc.get_or_add_tcPr().append(margins)
+    for row, rule in zip(table.rows, [WD_ROW_HEIGHT_RULE.AT_LEAST, WD_ROW_HEIGHT_RULE.EXACTLY]):
+        row.height = Pt(70)
+        row.height_rule = rule
+    p = table.cell(0, 1).paragraphs[0]
+    p.paragraph_format.line_spacing = Pt(20)
+    grid = OxmlElement("w:snapToGrid")
+    grid.set(qn("w:val"), "0")
+    p._p.pPr.append(grid)
+    run = p.add_run("本周第2次试验记录“结果”")
+    run.font.name = "Times New Roman"
+    run.font.size = Pt(13)
+    run._r.rPr.rFonts.set(qn("w:eastAsia"), "Songti SC")
+    run._r.rPr.rFonts.set(qn("w:hint"), "eastAsia")
+    table.cell(0, 0).text = "记录"
+    table.cell(1, 0).text = "签字"
+    return log
+
 def grid_report():
     report = chinese_report()
     section = report.sections[0]
@@ -151,7 +246,8 @@ for title in ["中期检查", "工作进度"]:
     slides.slides.add_slide(slides.slide_layouts[1]).shapes.title.text = title
 print(json.dumps(dict(docx=encode(doc), pptx=encode(slides), report=encode(report),
                       grid=encode(grid_report()), typeset=encode(typeset_report()),
-                      blank_row=encode(signature_table(50)), blank_end=encode(signature_table(44)))))
+                      legacyGrid=encode(mixed_report(True)), modernGrid=encode(mixed_report(False)),
+                      fixedLog=encode(fixed_log()), blank_row=encode(signature_table(50)), blank_end=encode(signature_table(44)))))
 `], { encoding: 'utf8' }))
 
 const server = await createServer({
@@ -294,6 +390,74 @@ try {
     assert.ok(Math.abs(part.height - 32) < .1, '按文档网格计算 1.5 倍行距')
     assert.ok(part.top > 0 && part.bottom > 0 && !part.inner, '续表应保留外框且无额外横线')
   }
+  for (const legacy of [true, false]) {
+    await show('docx', legacy ? samples.legacyGrid : samples.modernGrid)
+    await counter.waitFor()
+    const metrics = await frame.locator('article td > p').evaluateAll(paragraphs => {
+      const [caption, body, latin, explicit, blank] = paragraphs
+      const run = caption.querySelector('span')
+      const spacing = latin.querySelector('[data-word-spacing]')
+      const font = getComputedStyle(run)
+      return {
+        title: caption.textContent,
+        indent: parseFloat(getComputedStyle(caption).textIndent),
+        text: body.textContent,
+        weight: font.fontWeight,
+        substitute: Boolean(run.closest('[data-songti]')),
+        stroke: parseFloat(font.webkitTextStrokeWidth),
+        space: spacing?.textContent,
+        explicit: explicit.querySelector('[data-word-spacing]') !== null,
+        blankHeight: blank.offsetHeight,
+        lineHeight: parseFloat(getComputedStyle(blank).lineHeight),
+      }
+    })
+    const line = await frame.locator('article table').last().locator('p').first().evaluate(p => {
+      const walker = p.ownerDocument.createTreeWalker(p, NodeFilter.SHOW_TEXT)
+      const range = p.ownerDocument.createRange()
+      let origin
+      let first = ''
+      while (walker.nextNode()) {
+        const node = walker.currentNode
+        for (let i = 0; i < node.length; i++) {
+          range.setStart(node, i)
+          range.setEnd(node, i + 1)
+          const { top } = range.getBoundingClientRect()
+          origin ??= top
+          if (Math.abs(top - origin) < 4) first += node.data[i]
+        }
+      }
+      return { first, squeeze: p.querySelectorAll('[data-word-spacing]').length, local: !!p.closest('[data-songti]') }
+    })
+    assert.equal(line.squeeze > 0, !legacy, '连续标点按文档设置压缩')
+    if (line.local) assert.equal(line.first, legacy ? '甲乙丙丁）；戊己庚' : '甲乙丙丁）；戊己庚辛')
+    assert.equal(metrics.title, '（一）阶段目标')
+    assert.equal(metrics.indent, 0, '取消编号的标题不应继承列表缩进')
+    assert.equal(metrics.text, '甲乙，实施情况）；研究计划“内容”“安排” [12] (2)结论')
+    assert.equal(metrics.weight, '700')
+    if (metrics.substitute) assert.ok(metrics.stroke > 0, '仅在使用替代宋体时补偿合成粗体')
+    assert.equal(metrics.space, legacy ? undefined : ' ', '按文档兼容设置处理西文单词间的空格')
+    assert.equal(metrics.explicit, false, '保留用户指定的字距')
+    assert.ok(Math.abs(metrics.blankHeight - metrics.lineHeight) < 1, '签名区空段应保留完整的网格行高')
+  }
+  await show('docx', samples.fixedLog)
+  await counter.waitFor()
+  const fixed = await frame.locator('article table').evaluate(table => {
+    const [min, exact] = table.rows
+    const p = min.cells[1].querySelector('p')
+    const chinese = p.querySelector('.docx-font-eastasia')
+    const quote = [...p.querySelectorAll('[data-word-spacing]')].find(span => span.textContent === '“')
+    return {
+      width: table.offsetWidth, first: min.cells[0].offsetWidth,
+      min: min.offsetHeight, exact: exact.offsetHeight,
+      text: p.textContent, size: chinese && parseFloat(getComputedStyle(chinese).fontSize),
+      quote: quote?.style.fontFamily,
+    }
+  })
+  assert.equal(fixed.text, '本周第2次试验记录“结果”')
+  assert.ok(Math.abs(fixed.width - 315 * 4 / 3) <= 2 && Math.abs(fixed.first - 65 * 4 / 3) <= 2, '固定网格应沿用列宽')
+  assert.ok(Math.abs(fixed.min - fixed.exact - 8 * 4 / 3) < 2, '最小行高加内边距，固定行高保持不变')
+  assert.ok(Math.abs(fixed.size - 13 * 4 / 3) < .1, '中文子段保留原 run 字号')
+  assert.match(fixed.quote || '', /Songti SC/, '中文引号应使用文档指定的东亚字体')
   await show('pptx')
   await frame.getByText('中期检查').waitFor()
   await button('下一页').click()
@@ -314,7 +478,7 @@ try {
   assert.ok([...workers].some(path => path.includes('docx-preview.worker')))
   assert.ok([...workers].some(path => path.includes('pptx.worker')))
   assert.deepEqual(errors, [])
-  console.log('原件预览通过：Word 滚动页码、中文标点与缩进、组合图、网格行距、续表边框、跨页表头、空白签字行、插图、链接隔离、缩放、窄屏、PPTX 翻页和异常恢复')
+  console.log('原件预览通过：Word 滚动页码、中文标点与缩进、组合图、中西文字距与字重、网格行距、固定列宽、签名区、续表边框、跨页表头、空白签字行、插图、链接隔离、缩放、窄屏、PPTX 翻页和异常恢复')
 } finally {
   await browser?.close()
   await server.close()

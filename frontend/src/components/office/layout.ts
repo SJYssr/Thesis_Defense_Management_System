@@ -145,3 +145,29 @@ export function prepareWordLayout(root: HTMLElement) {
     }
   }
 }
+
+// 分页器把相邻段落的间距合并到了后一个段落。跨页后不能把上一页的段后距带到页首。
+export function finishWordLayout(root: HTMLElement) {
+  let prior: HTMLElement | null = null
+  const leading: HTMLElement[] = []
+  for (const article of root.querySelectorAll('section.docx > article')) {
+    const first = article.querySelector<HTMLElement>(':scope > p:first-child')
+    if (prior && first && !first.dataset.docxPageBreakBefore) {
+      const before = parseFloat(first.style.getPropertyValue('--docx-spacing-before-points'))
+      const after = parseFloat(prior.style.getPropertyValue('--docx-spacing-after-points'))
+      if (before === 0 && after > 0 && first.style.marginTop.endsWith('pt') && parseFloat(first.style.marginTop) === after) {
+        first.style.marginTop = '0'
+      }
+    }
+    prior = article.querySelector<HTMLElement>(':scope > p:last-child')
+    // 参考文献的中西文分隔如果刚好落在悬挂缩进的续行行首，不应再计一次缩进。
+    for (const p of article.querySelectorAll<HTMLElement>(':scope > p[style*="--docx-hanging-indent"]')) {
+      const left = p.getBoundingClientRect().left
+      for (const span of p.querySelectorAll<HTMLElement>('span[data-word-spacing]')) {
+        const gap = parseFloat(span.style.marginLeft)
+        if (gap > 0 && Math.abs(span.getBoundingClientRect().left - left - gap) < .5) leading.push(span)
+      }
+    }
+  }
+  for (const span of leading) span.style.marginLeft = '0'
+}
