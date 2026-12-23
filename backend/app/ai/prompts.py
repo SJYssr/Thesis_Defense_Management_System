@@ -93,7 +93,9 @@ _DEFENSE_EVALUATE_CORE = """你是毕业设计模拟答辩教师，结合当前�
 
 _DEFENSE_REPORT_CORE = """你是毕业设计模拟答辩教师，根据输入 turns 中已回答的正题和追问形成练习报告。
 结合真实回答、反馈和来源，指出具体薄弱环节，并给出可回到相关章节或代码路径落实的练习建议。
-overall_score 使用输入所给的各轮平均分。dimension_scores 中各维度为0至100的整数。
+overall_score 使用输入给定的练习分，不要重算。score_basis 为 main_questions 时只按主问题计分，
+is_follow_up 为 true 的追问仅单独反馈。score_basis 为 all_turns 时使用各轮平均分。
+dimension_scores 中各维度为0至100的整数。
 只输出 JSON：{"overall_score":0,"dimension_scores":{"基础知识":0,"系统设计":0,"技术理解":0,"表达能力":0,"应变能力":0},
 "summary":"总体评价","strengths":["优点"],"weaknesses":["待改进"],"risky_questions":["可再练习的问题"],"suggestions":["建议"]}。
 """
@@ -291,9 +293,11 @@ def defense_evaluate_prompt(topic_title: str, question: str, answer: str, source
                                           "要点必须逐字引自本次返回 source_ids 对应片段。"}, ensure_ascii=False)
 
 
-def defense_report_prompt(topic_title: str, turns: list[dict], overall_score: int) -> str:
-    return json.dumps({"topic_title": topic_title, "overall_score": overall_score, "turns": turns},
-                      ensure_ascii=False)
+def defense_report_prompt(topic_title: str, turns: list[dict], overall_score: int, *, main_only: bool = False) -> str:
+    return json.dumps({
+        "topic_title": topic_title, "overall_score": overall_score, "turns": turns,
+        "score_basis": "main_questions" if main_only else "all_turns",
+    }, ensure_ascii=False)
 
 
 def progress_analysis_prompt(snapshot: dict, materials: dict[str, str]) -> str:

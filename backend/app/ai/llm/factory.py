@@ -318,6 +318,10 @@ class MockLLM(BaseLLMService):
         if "dimension_scores" in system:  # 答辩报告
             turns = ctx.get("turns") or []
             avg = ctx.get("overall_score", 0)
+            summary = f"本次模拟练习完成 {len(turns)} 轮问答，逐轮练习评分的平均分为 {avg}。"
+            if ctx.get("score_basis") == "main_questions":
+                main = sum(not t.get("is_follow_up") for t in turns)
+                summary = f"本次完成 {main} 道主问题、{len(turns) - main} 次追问，主问题平均分为 {avg}。"
             strongest = max(turns, key=lambda t: t["total_score"], default={})
             weakest = min(turns, key=lambda t: t["total_score"], default={})
             sources = weakest.get("sources") or []
@@ -331,7 +335,7 @@ class MockLLM(BaseLLMService):
             return json.dumps({
                 "overall_score": avg,
                 "dimension_scores": dimensions,
-                "summary": f"本次模拟练习完成 {len(turns)} 轮问答，逐轮练习评分的平均分为 {avg}。",
+                "summary": summary,
                 "strengths": [f"第{strongest.get('turn_no')}轮回答获得 {strongest.get('total_score')} 分。"],
                 "weaknesses": [weakest.get("feedback", "")],
                 "risky_questions": [weakest.get("question", "")],

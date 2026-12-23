@@ -281,6 +281,8 @@ class LiveDefenseApiTest(unittest.TestCase):
         final = self.client.get(path + "/report").json()["data"]
         self.assertEqual(final["report_status"], "ready")
         self.assertEqual(final["score_basis"], "main_questions")
+        self.assertIn("3 道主问题、1 次追问", final["summary"])
+        self.assertIn(f"主问题平均分为 {final['overall_score']}", final["summary"])
         self.assertEqual(len(final["turns"]), 4)
         self.assertTrue(all(t["assessment"] and t["total_score"] is not None for t in final["turns"]))
         main = [t["total_score"] for t in final["turns"] if not t["is_follow_up"]]

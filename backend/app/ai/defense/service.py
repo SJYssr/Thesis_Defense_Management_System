@@ -885,14 +885,15 @@ class DefenseService:
         if deferred:
             fallback["summary"] = (f"AI 文字总评暂不可用。本次完成 {len(scored)} 道正题、{len(turns) - len(scored)} 道追问。"
                                    "综合分及维度分仅基于正题，追问得分单独展示。")
-        records = [{"turn_no": t.turn_no, "question": t.question, "student_answer": t.student_answer[:1100],
+        records = [{"turn_no": t.turn_no, "is_follow_up": bool(t.is_follow_up),
+                    "question": t.question, "student_answer": t.student_answer[:1100],
                     "feedback": (t.ai_feedback or "")[:500], "total_score": t.total_score,
                     "scores": {"accuracy": t.accuracy_score, "logic": t.logic_score,
                                "clarity": t.clarity_score, "depth": t.depth_score},
                     "sources": [{"document_name": s["document_name"], "section": s["section"]}
                                 for s in item["sources"]]} for t, item in zip(turns, self._review_items(session, turns))]
         system = resolve_system_prompt(self.db, "DEFENSE_REPORT")
-        prompt = defense_report_prompt(topic.title if topic else "", records, overall_score)
+        prompt = defense_report_prompt(topic.title if topic else "", records, overall_score, main_only=deferred)
         user_id = self.db.scalar(select(StudentProfile.user_id).where(StudentProfile.id == student_id))
         if deferred:
             self.db.rollback()
