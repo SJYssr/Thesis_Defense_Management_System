@@ -63,8 +63,8 @@ const deadlineText = computed(() => {
   const dateStr = String(info.deadline).slice(0, 16).replace('T', ' ')
   if (typeof info.days_left === 'number') {
     return info.days_left < 0
-      ? `阶段截止 ${dateStr}（已逾期 ${Math.abs(info.days_left)} 天）`
-      : `阶段截止 ${dateStr}（剩余 ${info.days_left} 天）`
+      ? `阶段截止 ${dateStr}（已逾期）`
+      : `阶段截止 ${dateStr}（${info.days_left === 0 ? '不足 1 天' : `剩余 ${info.days_left} 天`}）`
   }
   return `阶段截止 ${dateStr}`
 })

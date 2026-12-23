@@ -10,6 +10,7 @@ import CampusArt from '@/components/CampusArt.vue'
 import DashboardHeading from './DashboardHeading.vue'
 import NoticeList from './NoticeList.vue'
 import SectionContent from '@/components/SectionContent.vue'
+import ProgressDial from '@/components/ProgressDial.vue'
 import ProcessTimeline, { type LifecycleStep } from '@/components/ProcessTimeline.vue'
 import AiBriefCard from '@/components/AiBriefCard.vue'
 
@@ -140,9 +141,7 @@ const tools = [
           <RouterLink class="dash-link" to="/student/progress">查看进度 <el-icon><ArrowRight /></el-icon></RouterLink>
         </header>
         <RouterLink v-if="percent != null" class="progress-summary" to="/student/progress">
-          <div class="completion" :style="{ '--portion': percent + '%' }">
-            <strong>{{ percent }}%</strong><small>完成度</small>
-          </div>
+          <ProgressDial :percent="percent" />
           <div class="stage-summary">
             <span v-if="current && steps.length" class="dash-muted">第 {{ current.step_no }} 阶段 / 共 {{ steps.length }} 阶段</span>
             <strong>{{ stage }}</strong>
@@ -245,17 +244,6 @@ const tools = [
   display: flex; align-items: center; gap: clamp(12px, 1.7vw, 24px); color: var(--gx-text-body);
 }
 .progress-summary { padding-block: 12px 16px; }
-.completion {
-  --size: 124px;
-  position: relative; isolation: isolate; flex: none; width: var(--size); height: var(--size);
-  border-radius: 50%; display: grid; align-content: center; justify-items: center;
-  background: conic-gradient(var(--gx-iris) var(--portion), var(--gx-wash) 0);
-}
-.completion::before {
-  content: ''; position: absolute; inset: 6%; z-index: -1; border-radius: 50%; background: white;
-}
-.completion strong { font-size: calc(var(--size) * .235); line-height: 1.4; color: var(--gx-text-main); }
-.completion small { font-weight: 500; color: var(--gx-text-sub); }
 .stage-summary { display: grid; gap: 8px; }
 .stage-summary strong { color: var(--gx-text-main); font-size: 16px; }
 .progress-summary:hover .stage-summary strong { color: var(--gx-link); }
@@ -277,7 +265,6 @@ const tools = [
 .study-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .study-tools a { display: flex; gap: 12px; align-items: center; color: var(--gx-text-main); font-weight: 500; }
 @media (max-width: 1160px) {
-  .completion { --size: 98px; }
   .next-copy { width: 65%; }
   .hero-art { width: 35%; right: 5px; bottom: 6px; }
   .next-card h2 { font-size: 23px; }
@@ -297,8 +284,7 @@ const tools = [
   .next-copy { width: 100%; }
   .hero-art, .all-tasks, .student-home :deep(.dash-actions), .hero-links a:not(.hero-cta) { display: none; }
   .hero-links { margin-top: 12px; }
-  .completion { --size: 76px; }
-  .completion small, .progress-card .panel-head, .guidance { display: none; }
+  .progress-card .panel-head, .guidance { display: none; }
   .progress-summary { padding: 0; gap: 18px; }
   .stage-summary { grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; flex: 1; }
   .stage-summary .dash-muted { grid-column: 1 / -1; }
