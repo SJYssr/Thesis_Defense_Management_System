@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useCreateIntent } from '@/utils/useCreateIntent'
 import { taskApi } from '@/api/defense'
 import { academicYearApi, userAdminApi } from '@/api/common'
 import type { StageTask, StageTaskAction, StageTaskVersion } from '@/types/api'
 
+const createFromHome = useCreateIntent()
 const tasks = ref<StageTask[]>([])
 const versions = ref<StageTaskVersion[]>([])
 const versionsVisible = ref(false)
@@ -165,6 +167,7 @@ onMounted(async () => {
   colleges.value = collegeRes.data
   majors.value = majorRes.data
   classes.value = classRes.data
+  if (!dialogVisible.value && !versionsVisible.value) createFromHome(openCreate)
 })
 </script>
 
