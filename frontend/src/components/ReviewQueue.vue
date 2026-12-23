@@ -4,6 +4,7 @@ import { Search } from '@element-plus/icons-vue'
 import type { useReviewList } from '@/utils/reviewList'
 import FileDownload from './FileDownload.vue'
 import ResponsiveDateRangePicker from './ResponsiveDateRangePicker.vue'
+import StatusFilters from './StatusFilters.vue'
 import ReviewStages from './ReviewStages.vue'
 import '@/styles/review.css'
 
@@ -32,14 +33,14 @@ onScopeDispose(() => viewport.removeEventListener('change', sync))
 const isSelection = computed(() => props.mode === 'selection')
 const pending = computed(() => isSelection.value ? 'PENDING' : 'SUBMITTED')
 const statusTabs = computed(() => [
-  { label: '全部', key: '', count: counts.value.all },
-  { label: '待审核', key: pending.value, count: counts.value.pending },
-  { label: '已通过', key: 'APPROVED', count: counts.value.approved },
+  { label: '全部', value: '', count: counts.value.all },
+  { label: '待审核', value: pending.value, count: counts.value.pending },
+  { label: '已通过', value: 'APPROVED', count: counts.value.approved },
   ...(props.mode === 'stage'
-    ? [{ label: '待修改', key: 'RESUBMIT_REQUIRED', count: counts.value.resubmit },
-      { label: '已驳回', key: 'REJECTED', count: counts.value.rejected != null && counts.value.resubmit != null
+    ? [{ label: '待修改', value: 'RESUBMIT_REQUIRED', count: counts.value.resubmit },
+      { label: '已驳回', value: 'REJECTED', count: counts.value.rejected != null && counts.value.resubmit != null
         ? counts.value.rejected - counts.value.resubmit : null }]
-    : [{ label: '未通过', key: isSelection.value ? 'REJECTED' : 'REJECTED,RESUBMIT_REQUIRED', count: counts.value.rejected }]),
+    : [{ label: '未通过', value: isSelection.value ? 'REJECTED' : 'REJECTED,RESUBMIT_REQUIRED', count: counts.value.rejected }]),
 ])
 const firstPending = computed(() => props.items.find(row => row.status === pending.value))
 function rowTitle(row: any) {
@@ -67,12 +68,8 @@ function timestamp(row: any) {
     </div>
     <p v-if="deferred" class="review-update" role="status">有新消息，完成当前操作或取消勾选后会自动更新列表。</p>
     <section class="review-panel">
-      <div class="queue-tabs" role="group" aria-label="按审核状态筛选">
-        <button v-for="tab in statusTabs" :key="tab.key" type="button"
-          :aria-pressed="query.status === tab.key" @click="chooseStatus(tab.key)">
-          {{ tab.label }} <span>{{ tab.count ?? '—' }}</span>
-        </button>
-      </div>
+      <StatusFilters class="queue-tabs" label="按审核状态筛选" stack-counts
+        :options="statusTabs" :value="query.status" @change="chooseStatus" />
 
       <div class="queue-filters">
         <el-input v-model="query.keyword" @input="keywordChanged" @keyup.enter="search" :prefix-icon="Search"
@@ -173,18 +170,7 @@ function timestamp(row: any) {
 .review-actions .el-button, .queue-buttons .el-button { margin: 0; }
 .review-update { color: var(--gx-link); }
 .review-panel { background: white; border: 1px solid var(--gx-border); border-radius: 16px; padding: 0 22px 18px; }
-.queue-tabs {
-  display: flex; align-items: center; gap: 26px; border-bottom: 1px solid var(--gx-border);
-  white-space: nowrap; overflow: auto; scrollbar-width: thin;
-}
-.queue-tabs button {
-  background: transparent; color: var(--gx-text-sub); cursor: pointer; border: none; border-bottom: 3px solid transparent;
-  font: inherit; font-weight: 500; padding: 18px 2px 15px;
-}
-.queue-tabs button:focus-visible { outline-offset: -2px; }
-.queue-tabs button[aria-pressed="true"], .queue-tabs button:hover { color: var(--gx-primary); }
-.queue-tabs button[aria-pressed="true"] { border-color: var(--gx-primary); }
-.queue-tabs span { margin-left: 4px; }
+.queue-tabs { margin: 0; padding-top: 12px; }
 .queue-filters { padding: 18px 0; gap: 12px; }
 .queue-keyword { flex: 1 1 200px; max-width: 380px; min-width: 0; }
 .queue-filters :deep(.queue-dates) { flex: 1 1 260px; max-width: 315px; min-width: 0; }
@@ -212,8 +198,7 @@ function timestamp(row: any) {
 @media (max-width: 760px), (min-width: 901px) and (max-width: 1080px) {
   .review-panel { padding-inline: 14px; }
   .review-actions .el-button, .queue-buttons .el-button { font-size: 13px; padding-inline: 12px; }
-  .queue-tabs { gap: 16px; font-size: 13px; }
-  .queue-tabs button { padding: 14px 0; }
+  .queue-tabs { padding-top: 8px; }
   .queue-table :deep(.cell) { padding-inline: 4px; }
   .queue-table :deep(.el-table-column--selection .cell) { padding-left: 2px; }
   .queue-table :deep(.el-button) { padding-inline: 0; }

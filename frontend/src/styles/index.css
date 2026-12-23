@@ -471,53 +471,6 @@ a:focus-visible, button:focus-visible, [tabindex="0"]:not(input, textarea, selec
   box-shadow: var(--gx-shadow-xs);
 }
 
-.tab-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid var(--gx-border);
-  margin-bottom: 14px;
-  flex-wrap: wrap;
-}
-
-.tabs {
-  display: flex;
-  gap: 20px;
-  overflow-x: auto;
-}
-
-.tab {
-  border: 0;
-  background: transparent;
-  white-space: nowrap;
-  cursor: pointer;
-  color: var(--gx-text-sub);
-  padding: 9px 2px 11px;
-  font-size: 14px;
-  font-weight: 500;
-  border-bottom: 2px solid transparent;
-  transition: color 0.16s ease, border-color 0.16s ease;
-}
-
-.tab:hover {
-  color: var(--gx-text-main);
-}
-
-.tab.active {
-  color: var(--gx-text-main);
-  border-bottom-color: var(--gx-ink-cta);
-  font-weight: 600;
-}
-
-.tab-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-  padding-bottom: 6px;
-}
-
 /* 通用工作区 */
 .app-shell .main-area :is(.filter-card, .table-card, .chart-card, .detail-card, .page-card, .current-card, .record-card) {
   background: var(--gx-surface);
@@ -536,11 +489,6 @@ a:focus-visible, button:focus-visible, [tabindex="0"]:not(input, textarea, selec
 
 .app-shell .main-area .el-table__row {
   transition: background-color 0.14s ease;
-}
-
-.app-shell .main-area .tab.active {
-  color: var(--gx-link) !important;
-  border-bottom-color: var(--gx-primary) !important;
 }
 
 .app-shell .main-area .status-tag,

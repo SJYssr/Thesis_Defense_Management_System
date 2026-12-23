@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useReviewTarget } from '@/utils/useReviewTarget'
+import StatusFilters from '@/components/StatusFilters.vue'
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import FileDownload from '@/components/FileDownload.vue'
 import { downloadBlob } from '@/utils/download'
@@ -133,15 +134,9 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
       <el-button @click="exportCsv">导出数据</el-button>
     </div>
     <div class="table-card">
-      <div class="tab-bar">
-        <div class="tabs" role="group" aria-label="按提交状态筛选">
-          <button v-for="tab in tabs" :key="tab.label" type="button" class="tab" :aria-pressed="applied.status === tab.value"
-            :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">
-            {{ tab.label }} {{ tab.count }}
-          </button>
-        </div>
+      <StatusFilters label="按提交状态筛选" stack-counts :options="tabs" :value="applied.status" @change="chooseTab">
         <span class="count-note">{{ applied.year || '全部学年' }} · 已提交 {{ stats.total }} 份</span>
-      </div>
+      </StatusFilters>
       <div class="filters">
         <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" @keyup.enter="search" /></label>
         <label>学年<el-select v-model="query.year" clearable placeholder="全部学年"><el-option v-for="year in filters.years" :key="year" :label="year" :value="year" /></el-select></label>
@@ -239,7 +234,7 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
 }
 .materials-top, .selected-bar { justify-content: space-between; margin-bottom: 16px; }
 .selected-bar { background: var(--gx-wash); color: var(--gx-link); padding: 10px 14px; border-radius: 10px; }
-.count-note { padding-bottom: 6px; font-size: 13px; color: var(--gx-text-sub); }
+.count-note { align-self: center; margin-left: auto; padding-bottom: 8px; font-size: 13px; color: var(--gx-text-sub); }
 .filters {
   display: grid; grid-template-columns: 1.3fr 1fr 1fr minmax(250px, 1.2fr);
   align-items: end; gap: 14px; margin-bottom: 18px;
@@ -264,7 +259,7 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
   .filters { grid-template-columns: minmax(0, 1fr); }
   .filter-controls { justify-content: start; gap: 6px; }
   .filter-controls .el-button { padding-inline: 10px; }
-  .tabs { max-width: 100%; }
+  .count-note { flex-basis: 100%; font-size: 12px; padding-bottom: 8px; }
   .mat-table { display:none; }.material-mobile-list { display:grid; gap:12px; }
   .material-mobile-item { border:1px solid #e5eaf2; border-radius:8px; padding:14px; min-width:0; }
   .mobile-top { display:flex; align-items:center; gap:8px; }.mobile-top strong { flex:1; min-width:0; overflow-wrap:anywhere; }
