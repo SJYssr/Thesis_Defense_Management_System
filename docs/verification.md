@@ -86,7 +86,12 @@ Beat 按上海时区调度，每 5 秒检查待处理报告，每 15 秒检查�
 )
 ```
 
-构建含 Vue 类型检查。契约脚本对照前端调用、后端路由和响应形状，动态拼接的路径仍需人工核对。[文件下载](../frontend/src/components/FileDownload.vue)会在普通文件与归档文件之间切换，[答辩音频](../frontend/src/components/PracticeMedia.vue)按会话编号和轮次拼接朗读与转写地址，见[接口速查](project-design.md#接口速查)。另可在 `frontend/` 设置 `CHROMIUM_BINARY` 指向本机 Chromium，然后执行 `node scripts/verify-live-defense-browser.mjs`。脚本使用合成设备、测试账号和本地 HTTP 替身，详见[脚本说明](../frontend/scripts/verify-live-defense-browser.mjs)。
+构建含 Vue 类型检查。契约脚本对照前端调用、后端路由和响应形状，动态拼接的路径仍需人工核对。[文件下载](../frontend/src/components/FileDownload.vue)会在普通文件与归档文件之间切换，[答辩音频](../frontend/src/components/PracticeMedia.vue)按会话编号和轮次拼接朗读与转写地址，见[接口速查](project-design.md#接口速查)。
+
+在 `frontend/` 设置 `CHROMIUM_BINARY` 指向本机 Chrome 或 Chromium，再运行以下浏览器检查。
+
+- `node scripts/verify-login-browser.mjs` 使用隔离的 Vite 缓存和本地接口替身，检查根路径打开空登录表单、账号帮助、手机布局、受保护链接跳转、记住账号与初始密码改密。
+- 完成构建后运行 `node scripts/verify-live-defense-browser.mjs`。脚本使用合成设备、测试账号和本地 HTTP 替身，运行时保持 `dist/` 内容不变。再用 `PRACTICE_CONTROLS=1 node scripts/verify-live-defense-browser.mjs` 检查题目字幕、暂停恢复与主动结束回答。其他语音场景见[脚本说明](../frontend/scripts/verify-live-defense-browser.mjs)。
 
 ### 文件上传与浏览器预览
 
@@ -149,7 +154,7 @@ curl --fail --silent --show-error "$SMOKE_BASE_URL/health" &&
 
 下表来自 [seed.py](../backend/seed.py)，描述刚完成初始化时的状态。演示学年固定为 `2025-2026`，选题窗口等时间相对初始化时刻设置。脚本默认发现登录名 `admin` 就跳过，无法靠这个判断验收库是否干净。人工演示另开一套新种子，避免和非幂等冒烟互相影响。
 
-演示论文保留了早期设计描述，供[评测题集](../backend/eval_datasets/demo_thesis.json)引用。判断现有技术栈和可用入口请查[实现说明](project-design.md)。业务种子提交后才尝试索引，索引失败时仍会看到账号清单。请登录「AI 知识准备」核对材料，必要时为单份文档选择「重建索引」，批量同步则用「同步并索引本期材料」。
+演示论文保留了早期设计描述，供[评测题集](../backend/eval_datasets/demo_thesis.json)引用。判断现有技术栈和可用入口请查[实现说明](project-design.md)。业务种子提交后才尝试索引，索引失败时仍会看到账号清单。请登录「知识准备」核对材料，必要时为单份文档选择「重建索引」，批量同步则用「同步并索引本期材料」。
 
 | 账号 | 演示密码 | 可观察的流程 |
 | --- | --- | --- |
@@ -176,7 +181,7 @@ AI_TEST_MODE=mock .venv/bin/python rag_experiment.py --save "$report_dir/report.
 | 现象 | 先查什么 |
 | --- | --- |
 | 登录正常，AI 功能不可用 | 核对全局开关、供应商启用状态、相应能力的模型绑定和调用日志。`mock` 替代会话和向量，`hash` 只替代向量，两种模式在生产环境均禁止 |
-| 上传成功，练习仍不可用 | 在「AI 知识准备」查看索引和失败原因。对照 `practice_state` 与 `practice_eligible`，核对当前学年、课题、原件和可用片段 |
+| 上传成功，练习仍不可用 | 在「知识准备」查看索引和失败原因。对照 `practice_state` 与 `practice_eligible`，核对当前学年、课题、原件和可用片段 |
 | 材料显示向量待补建 | 核对 `index`、Beat、Redis Search 和向量维度。若仅 Redis 索引丢失，按[补建步骤](postgresql-migration.md#恢复检索索引)处理 |
 | 练习结束后报告一直等待 | 查 `reports` 消费者、`maintenance` 补发和模型配置。报告进入 `failed` 后可由学生重试 |
 | 已交材料仍显示 90% | 核对最新终期正式结论是否发布通过、当前归档是否获批，检查是否有撤回或复核 |
