@@ -712,7 +712,7 @@ const SHAPE_ASSERTIONS = [
   {
     name: '管理端归档有待确认入口(学生提交后必须有人确认才能生效)',
     file: 'views/admin/ArchiveAdmin.vue',
-    must: [/archiveApi\.approve\(/, /row\.status === 'PENDING'/, /value="PENDING"/],
+    must: [/archiveApi\.approve\(/, /row\.status === 'PENDING'/, /label: '待确认', value: 'PENDING'/, /@change="filterStatus"/],
     mustNot: [/archiveApi\.create\(\s*\{\s*cycle_id: row/],
   },
   // P10: Agent 多步问答新增了 step / citations 事件。前端若不消费它们, 界面上就是"看不到

@@ -181,6 +181,7 @@ export type ExcellenceCandidate = {
   topic_title: string
   final_score: number
   plagiarism_rate: number | null
+  plagiarism_ok: boolean
   award_level: string | null
   nomination_status: 'NOMINATED' | 'APPROVED' | 'REJECTED' | null
   nomination_status_cn: string

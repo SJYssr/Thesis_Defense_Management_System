@@ -94,14 +94,12 @@ export const navigation: Record<string, Section[]> = {
         description: '核对终期材料和审核记录，正式成绩在成绩复核中发布。' },
       { title: '毕业材料', path: '/admin/materials', icon: FolderOpened, heading: '毕业材料管理',
         description: '核对论文定稿、配套材料和审核进度。' },
-      { title: '成果归档', path: '/admin/archive', icon: Management,
-        description: '核对正式结论、审核通过的材料与归档原件。' },
+      { title: '成果归档', path: '/admin/archive', icon: Management },
     ] },
     { title: '答辩与成绩', items: [
       { title: '答辩排期', path: '/admin/defense-schedule', icon: Calendar, mobile: '答辩排期' },
       { title: '成绩复核', path: '/admin/score-review', icon: DocumentChecked, mobile: '成绩复核' },
-      { title: '优秀论文评选', path: '/admin/excellence', icon: Medal,
-        description: '按已发布的终期结论核实资格，评定优秀论文。' },
+      { title: '优秀论文评选', path: '/admin/excellence', icon: Medal },
     ] },
     { title: '管理与配置', items: [
       { title: '公告管理', path: '/admin/announcements', icon: Bell,

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import StatusFilters from '@/components/StatusFilters.vue'
+import RecordTable from '@/components/RecordTable.vue'
+import PageSelection from '@/components/PageSelection.vue'
 import FileDownload from '@/components/FileDownload.vue'
 import { downloadBlob } from '@/utils/download'
 
@@ -13,6 +16,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { archiveApi } from '@/api/defense'
 import { academicYearApi } from '@/api/common'
 
+type ArchiveFile = { id: number; original_name: string; file_role: string; sha256?: string }
 const packages = ref<any[]>([])
 const years = ref<string[]>([])
 const total = ref(0)
@@ -68,8 +72,8 @@ function searchLater() {
   timer = setTimeout(search, 320)
 }
 
-function pendingOnly() {
-  query.status = 'PENDING'
+function filterStatus(value: string) {
+  query.status = value
   search()
 }
 
@@ -139,6 +143,7 @@ async function exportZip(p: any) {
   finally { zippingId.value = null }
 }
 
+const pendingRows = computed(() => packages.value.filter(p => p.status === 'PENDING'))
 const selectedPackages = ref<any[]>([])
 const selectedPendingArchiveIds = computed(() => selectedPackages.value.filter((p) => p.status === 'PENDING').map((p) => p.id))
 
@@ -175,67 +180,73 @@ onMounted(() => {
 
 <template>
   <div class="page-wrap">
-    <div class="table-card">
-      <div class="tab-bar">
-        <div class="tabs">
-          <div class="tab active">成果归档</div>
-          <el-button v-if="pendingTotal > 0" type="warning" plain size="small" class="pending-tag" @click="pendingOnly">
-            {{ pendingTotal }} 条待确认
-          </el-button>
-        </div>
-        <div class="tab-actions">
-          <el-button v-if="selectedPendingArchiveIds.length" type="success" plain @click="batchApprove">
-            批量确认归档（{{ selectedPendingArchiveIds.length }}）
-          </el-button>
-          <el-button @click="exportList">导出清单</el-button>
-          <el-button type="primary" @click="createVisible = true">新建归档</el-button>
-        </div>
+    <header class="workspace-heading has-actions">
+      <div>
+        <h1>成果归档</h1>
+        <p>核对正式答辩结论、审核通过的材料与归档原件。</p>
       </div>
-
-      <div class="filter-row">
-        <el-select v-model="query.academic_year" placeholder="全部学年" clearable style="width: 140px" @change="search">
+      <div class="workspace-actions">
+        <el-button @click="exportList">导出全量归档清单</el-button>
+        <el-button type="primary" @click="createVisible = true">新建归档</el-button>
+      </div>
+    </header>
+    <div class="table-card">
+      <StatusFilters label="归档状态" :value="query.status" :options="[
+        { label: '全部成果', value: '' },
+        { label: '待确认', value: 'PENDING', count: pendingTotal },
+        { label: '已归档', value: 'ARCHIVED' },
+        { label: '已撤回', value: 'REVOKED' },
+      ]" @change="filterStatus" />
+      <div class="record-tools">
+        <el-input v-model="query.keyword" aria-label="学号、姓名或课题" placeholder="搜索学号、姓名或课题" clearable @input="searchLater" @keyup.enter="search" />
+        <el-select v-model="query.academic_year" aria-label="学年" placeholder="全部学年" clearable @change="search">
           <el-option v-for="year in years" :key="year" :label="year" :value="year" />
         </el-select>
-        <el-select v-model="query.status" placeholder="全部状态" clearable style="width: 130px" @change="search">
-          <el-option label="待确认" value="PENDING" />
-          <el-option label="已归档" value="ARCHIVED" /><el-option label="已撤回" value="REVOKED" />
-        </el-select>
-        <el-input v-model="query.keyword" placeholder="学号/姓名/课题" clearable style="width: 200px" @input="searchLater" @keyup.enter="search" />
-        <el-button type="primary" @click="search">查询</el-button>
+        <el-button @click="search">查询</el-button>
+        <PageSelection v-model="selectedPackages" class="tool-end" label="全选本页待确认成果" :rows="pendingRows" :disabled="loading || acting" />
+        <el-button v-if="selectedPendingArchiveIds.length" type="primary" plain :disabled="loading || acting" @click="batchApprove">
+          批量确认归档（{{ selectedPendingArchiveIds.length }}）
+        </el-button>
       </div>
-
       <el-empty v-if="!packages.length && !loading" description="暂无归档成果" />
-      <el-table v-else v-loading="loading" :data="packages" class="mat-table" @selection-change="(val: any[]) => selectedPackages = val">
-        <el-table-column type="selection" width="42" :selectable="(row: any) => row.status === 'PENDING'" />
-        <el-table-column label="学生" width="102">
-          <template #default="{ row }"><div><strong>{{ row.student_name }}</strong><div style="font-size:11px;color:#71717a">{{ row.student_no }}</div></div></template>
-        </el-table-column>
-        <el-table-column prop="topic_title" label="课题" min-width="190" />
-        <el-table-column label="学年 / 专业" min-width="126">
-          <template #default="{ row }"><div>{{ row.major || '—' }}<div style="font-size:11px;color:#71717a">{{ row.academic_year || '—' }}</div></div></template>
-        </el-table-column>
-        <el-table-column prop="teacher_name" label="导师" width="76" />
-        <el-table-column label="答辩成绩" width="84" align="center">
-          <template #default="{ row }">{{ row.result_score != null ? `${row.result_score} 分` : '—' }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="84" align="center">
-          <template #default="{ row }"><el-tag size="small" :type="(STATUS_TYPE[row.status] as any)">{{ row.status_cn }}</el-tag></template>
-        </el-table-column>
-        <el-table-column label="公开范围" width="94" align="center">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.visibility === 'PRIVATE' ? 'info' : 'warning'">{{ row.visibility_cn }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="220">
-          <template #default="{ row }">
-            <el-button size="small" text type="primary" @click="openDetail(row)">文件</el-button>
-            <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="primary" :loading="zippingId === row.id" @click="exportZip(row)">打包ZIP</el-button>
-            <el-button v-if="row.status === 'PENDING'" size="small" text type="success" @click="decide(row, 'approve')">确认归档</el-button>
-            <el-button v-if="row.status === 'PENDING'" size="small" text type="warning" @click="decide(row, 'return')">退回修改</el-button>
-            <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="danger" @click="decide(row, 'revoke')">撤回</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <RecordTable v-else label="归档清单" :loading="loading" :rows="packages" row-key="id"
+        :columns="[
+          { field: 'student', label: '学生', width: '15%', placement: 'title' },
+          { field: 'topic_title', label: '课题' },
+          { field: 'scope', label: '学年 / 专业', width: '13%' },
+          { field: 'teacher_name', label: '导师', width: '8%' },
+          { field: 'score', label: '答辩成绩', width: '9%' },
+          { field: 'status', label: '状态', width: '9%', placement: 'status' },
+          { field: 'visibility', label: '公开范围', width: '10%' },
+          { field: 'actions', label: '操作', width: '16%', placement: 'actions' },
+        ]">
+        <template #student="{ row }">
+          <label class="archive-owner">
+            <input v-if="row.status === 'PENDING'" v-model="selectedPackages" type="checkbox"
+                   :aria-label="'选择' + row.student_name" :value="row" :disabled="loading || acting" />
+            <span>{{ row.student_name }}<small>{{ row.student_no }}</small></span>
+          </label>
+        </template>
+        <template #scope="{ row }">
+          {{ row.major || '—' }}<small class="muted">{{ row.academic_year || '—' }}</small>
+        </template>
+        <template #score="{ row }">
+          {{ row.result_score != null ? `${row.result_score} 分` : '—' }}
+        </template>
+        <template #status="{ row }">
+          <el-tag size="small" :type="(STATUS_TYPE[row.status] as any)">{{ row.status_cn }}</el-tag>
+        </template>
+        <template #visibility="{ row }">
+          <el-tag size="small" :type="row.visibility === 'PRIVATE' ? 'info' : 'warning'">{{ row.visibility_cn }}</el-tag>
+        </template>
+        <template #actions="{ row }">
+          <el-button size="small" text type="primary" @click="openDetail(row)">文件</el-button>
+          <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="primary" :loading="zippingId === row.id" @click="exportZip(row)">打包 ZIP</el-button>
+          <el-button v-if="row.status === 'PENDING'" size="small" text type="success" @click="decide(row, 'approve')">确认归档</el-button>
+          <el-button v-if="row.status === 'PENDING'" size="small" text type="warning" @click="decide(row, 'return')">退回修改</el-button>
+          <el-button v-if="row.status === 'ARCHIVED'" size="small" text type="danger" @click="decide(row, 'revoke')">撤回</el-button>
+        </template>
+      </RecordTable>
 
       <div v-if="total > 0" class="pager-row">
         <el-pagination
@@ -243,31 +254,38 @@ onMounted(() => {
           v-model:page-size="query.page_size"
           :total="total"
           :page-sizes="[20, 50, 100]"
-          layout="total, sizes, prev, pager, next"
+          layout="total, sizes, prev, pager, next" :pager-count="5"
           @current-change="load"
           @size-change="search"
         />
       </div>
     </div>
 
-    <el-dialog v-model="detailVisible" title="归档文件" width="min(680px, 95vw)" destroy-on-close>
+    <el-dialog v-model="detailVisible" title="归档文件" width="min(970px, 95vw)" destroy-on-close>
       <template v-if="detail">
         <strong>{{ detail.student_name }} · {{ detail.student_no }} · {{ detail.academic_year }} 学年 · {{ detail.status_cn }}</strong>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px">
+        <div class="archive-title">
           <p class="d-title" style="margin:0">{{ detail.title || detail.topic_title }}</p>
           <el-button v-if="detail.can_download" size="small" type="primary" plain :loading="zippingId === detail.id" @click="exportZip(detail)">一键打包 ZIP（含 SHA-256 清单）</el-button>
         </div>
         <p class="d-abstract">{{ detail.abstract }}</p>
-        <el-table :data="detail.files" size="small">
-          <el-table-column label="类型" width="110">
-            <template #default="{ row }">{{ FILE_ROLE_CN[row.file_role] || row.file_role }}</template>
-          </el-table-column>
-          <el-table-column prop="original_name" label="文件" min-width="180" />
-          <el-table-column prop="sha256" label="SHA256" width="110" show-overflow-tooltip />
-          <el-table-column label="下载" width="70">
-            <template #default="{ row }"><FileDownload :file-id="row.id" :filename="row.original_name" :disabled="!detail.can_download" archive /></template>
-          </el-table-column>
-        </el-table>
+        <RecordTable label="归档原件" :rows="(detail.files as ArchiveFile[])" row-key="id" empty="暂无文件"
+          :columns="[
+            { field: 'role', label: '类型', width: '14%' },
+            { field: 'original_name', label: '文件', width: '32%', placement: 'title' },
+            { field: 'sha256', label: 'SHA-256' },
+            { field: 'download', label: '下载', width: '12%', placement: 'actions' },
+          ]">
+          <template #role="{ row }">
+            {{ FILE_ROLE_CN[row.file_role] || row.file_role }}
+          </template>
+          <template #sha256="{ row }">
+            <code>{{ row.sha256 || '—' }}</code>
+          </template>
+          <template #download="{ row }">
+            <FileDownload :file-id="row.id" :filename="row.original_name" :disabled="!detail.can_download" archive />
+          </template>
+        </RecordTable>
       </template>
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
@@ -282,9 +300,12 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.filter-row { display: flex; gap: 12px; margin-bottom: 14px; }
-.pending-tag { margin-left: 10px; }
 .pager-row { display: flex; justify-content: flex-end; margin-top: 14px; }
-.d-title { font-weight: 600; font-size: 15px; }
-.d-abstract { font-size: 13px; color: #606266; margin-bottom: 12px; }
+.archive-title { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 10px 0; }
+.archive-owner { display: flex; align-items: center; gap: 9px; }
+.archive-owner input { width: 16px; height: 16px; margin: 0; accent-color: var(--gx-iris); cursor: pointer; }
+.muted { display: block; font-size: 12px; color: var(--gx-text-sub); }
+.d-title { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.d-abstract { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--gx-text-body); margin-bottom: 12px; }
+code { font: 12px/1.45 var(--gx-mono); color: var(--gx-text-sub); }
 </style>

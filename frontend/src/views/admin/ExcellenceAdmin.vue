@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import StatusFilters from '@/components/StatusFilters.vue'
+import RecordTable from '@/components/RecordTable.vue'
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { excellenceApi, type ExcellenceCandidate } from '@/api/defense'
@@ -65,7 +67,7 @@ async function loadEligible() {
     eligibleTotal.value = data.total
     thresholds.value = data.thresholds
   } catch {
-    if (request === candidateRequest) { eligibleRows.value = []; eligibleTotal.value = 0 }
+    if (request === candidateRequest) { eligibleRows.value = []; eligibleTotal.value = 0; thresholds.value = undefined }
   } finally { if (request === candidateRequest) eligibleLoading.value = false }
 }
 
@@ -156,130 +158,134 @@ onMounted(async () => {
 
 <template>
   <div class="page-wrap">
-    <div class="table-card">
-      <div class="tab-bar">
-        <div class="tabs">
-          <div class="tab" :class="{ active: activeTab === 'nominations' }" @click="activeTab = 'nominations'">推优评审名单（{{ total }}）</div>
-          <div class="tab" :class="{ active: activeTab === 'eligible' }" @click="activeTab = 'eligible'">推优候选学生（{{ eligibleTotal }}）</div>
-        </div>
-        <div class="tab-actions">
-          <el-select v-model="activeYear" style="width: 140px" @change="changeYear">
-            <el-option v-for="y in years" :key="y" :label="y" :value="y" />
-          </el-select>
-          <el-button :loading="exporting" @click="exportXlsx">导出获奖汇总表（Excel）</el-button>
-        </div>
+    <header class="workspace-heading has-actions">
+      <div>
+        <h1>优秀论文评选</h1>
+        <p>按已发布的终期结论核实资格，再由教务评定奖项。</p>
       </div>
-
+      <div class="workspace-actions">
+        <el-button @click="$router.push('/excellence-showcase')">优秀毕设展馆</el-button>
+        <el-button type="primary" @click="activeTab = 'eligible'">提名优秀作品</el-button>
+      </div>
+    </header>
+    <section class="award-intro">
+      <div>
+        <h2>{{ activeYear }} 学年 · 优秀毕业设计</h2>
+        <p v-if="thresholds">终期答辩正式成绩至少 {{ thresholds.min_score }} 分，查重率不高于 {{ thresholds.max_plagiarism }}%。</p>
+        <p v-else>从已发布终期成绩的学生中筛选推优候选人。</p>
+      </div>
+      <img src="/art/award.svg" width="260" height="136" alt="" />
+    </section>
+    <div class="table-card">
+      <div class="record-tools">
+        <el-select v-model="activeYear" aria-label="学年" @change="changeYear">
+          <el-option v-for="y in years" :key="y" :label="y" :value="y" />
+        </el-select>
+        <el-button class="tool-end" :loading="exporting" @click="exportXlsx">导出学年获奖汇总表</el-button>
+      </div>
+      <StatusFilters label="评选名单" :value="activeTab" :options="[
+        { label: '推优评审名单', value: 'nominations', count: total },
+        { label: '推优候选学生', value: 'eligible', count: eligibleTotal },
+      ]" @change="activeTab = $event" />
       <template v-if="activeTab === 'nominations'">
         <el-alert v-if="recordId" type="info" show-icon title="正在核对此条提名，关闭提示可返回学年名单。" @close="filterReviews" />
-        <div class="filter-bar">
-          <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 130px" @change="filterReviews">
+        <div class="record-tools">
+          <el-select v-model="statusFilter" placeholder="全部状态" clearable @change="filterReviews">
             <el-option label="待教务终审" value="NOMINATED" />
             <el-option label="已评为优秀" value="APPROVED" />
             <el-option label="已退回" value="REJECTED" />
           </el-select>
-          <el-select v-model="levelFilter" placeholder="全部级别" clearable style="width: 130px" @change="filterReviews">
+          <el-select v-model="levelFilter" placeholder="全部级别" clearable @change="filterReviews">
             <el-option label="院级优秀" value="COLLEGE" />
             <el-option label="校级优秀" value="UNIVERSITY" />
           </el-select>
         </div>
         <div v-loading="loading">
           <el-empty v-if="!rows.length" :description="recordId ? '未找到这条提名' : '暂无符合筛选条件的推优记录'" />
-          <el-table v-else :data="rows" class="mat-table">
-            <el-table-column label="学生" width="125">
-              <template #default="{ row }">
-                <strong>{{ row.student_name }}</strong>
-                <div class="muted">{{ row.student_no }}</div>
+          <RecordTable v-else label="推优评审名单" :rows="rows" row-key="id"
+            :columns="[
+              { field: 'student', label: '学生', width: '11%', placement: 'title' },
+              { field: 'topic_title', label: '课题名称', width: '18%' },
+              { field: 'teacher_name', label: '指导教师', width: '8%' },
+              { field: 'final_score', label: '终期分', width: '7%' },
+              { field: 'rate', label: '查重率', width: '8%' },
+              { field: 'award', label: '奖项级别', width: '10%' },
+              { field: 'note', label: '推荐理由与审核意见' },
+              { field: 'state', label: '状态', width: '10%', placement: 'status' },
+              { field: 'actions', label: '操作', width: '11%', placement: 'actions' },
+            ]">
+            <template #student="{ row }">
+              <strong>{{ row.student_name }}</strong>
+              <div class="muted">{{ row.student_no }}</div>
+            </template>
+            <template #rate="{ row }">
+              {{ row.plagiarism_rate != null ? row.plagiarism_rate + '%' : '—' }}
+            </template>
+            <template #award="{ row }">
+              <el-tag size="small" :type="row.award_level === 'UNIVERSITY' ? 'danger' : 'warning'" effect="plain">{{ row.award_level_cn }}</el-tag>
+            </template>
+            <template #note="{ row }">
+              <div class="review-copy">{{ row.nomination_reason }}</div>
+              <div v-if="row.review_comment" class="muted review-copy">教务意见　{{ row.review_comment }}</div>
+              <div v-if="row.blocker && row.status !== 'REJECTED'" class="warning">{{ row.blocker }}</div>
+            </template>
+            <template #state="{ row }">
+              <el-tag size="small" :type="(STATUS_TAG[row.status] as any) || 'info'">{{ row.status_cn }}</el-tag>
+            </template>
+            <template #actions="{ row }">
+              <template v-if="row.status === 'NOMINATED'">
+                <el-button size="small" type="success" text :disabled="reviewing || !!row.blocker" @click="decide(row, 'COLLEGE')">评为院优</el-button>
+                <el-button size="small" type="primary" text :disabled="reviewing || !!row.blocker" @click="decide(row, 'UNIVERSITY')">评为校优</el-button>
+                <el-button size="small" type="danger" text :disabled="reviewing" @click="decide(row)">驳回</el-button>
               </template>
-            </el-table-column>
-            <el-table-column prop="topic_title" label="课题名称" min-width="200" />
-            <el-table-column prop="teacher_name" label="指导教师" width="90" />
-            <el-table-column prop="final_score" label="终期分" width="75" align="center" />
-            <el-table-column label="查重率" width="80" align="center">
-              <template #default="{ row }">{{ row.plagiarism_rate != null ? row.plagiarism_rate + '%' : '—' }}</template>
-            </el-table-column>
-            <el-table-column label="奖项级别" width="100" align="center">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.award_level === 'UNIVERSITY' ? 'danger' : 'warning'" effect="plain">{{ row.award_level_cn }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="推荐理由与审核意见" min-width="200">
-              <template #default="{ row }">
-                <div class="review-copy">{{ row.nomination_reason }}</div>
-                <div v-if="row.review_comment" class="muted review-copy">教务意见　{{ row.review_comment }}</div>
-                <div v-if="row.blocker && row.status !== 'REJECTED'" class="warning">{{ row.blocker }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="105" align="center">
-              <template #default="{ row }">
-                <el-tag size="small" :type="(STATUS_TAG[row.status] as any) || 'info'">{{ row.status_cn }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="210">
-              <template #default="{ row }">
-                <template v-if="row.status === 'NOMINATED'">
-                  <el-button size="small" type="success" text :disabled="reviewing || !!row.blocker" @click="decide(row, 'COLLEGE')">评为院优</el-button>
-                  <el-button size="small" type="primary" text :disabled="reviewing || !!row.blocker" @click="decide(row, 'UNIVERSITY')">评为校优</el-button>
-                  <el-button size="small" type="danger" text :disabled="reviewing" @click="decide(row)">驳回</el-button>
-                </template>
-                <el-button v-else-if="row.status === 'APPROVED'" size="small" type="warning" text :disabled="reviewing" @click="decide(row)">撤销评定</el-button>
-                <span v-else class="muted">已退回，可修改后重报</span>
-              </template>
-            </el-table-column>
-          </el-table>
+              <el-button v-else-if="row.status === 'APPROVED'" size="small" type="warning" text :disabled="reviewing" @click="decide(row)">撤销评定</el-button>
+              <span v-else class="muted">已退回，可修改后重报</span>
+            </template>
+          </RecordTable>
           <el-pagination v-if="total > 20" v-model:current-page="page" :page-size="20" :total="total"
                          layout="prev, pager, next, total" @current-change="loadNominations" />
         </div>
       </template>
 
       <template v-else>
-        <el-alert v-if="thresholds"
-          type="info"
-          :closable="false"
-          show-icon
-          style="margin-bottom: 12px"
-          :title="`当前推优门槛（可在系统配置中调整）：终期答辩正式成绩 ≥ ${thresholds.min_score} 分，查重率 ≤ ${thresholds.max_plagiarism}%。`"
-        />
         <div v-loading="eligibleLoading">
           <el-empty v-if="!eligibleRows.length" description="当前学年暂无达到推优门槛的已发布终期成绩学生" />
-          <el-table v-else :data="eligibleRows" class="mat-table">
-            <el-table-column label="学生" width="125">
-              <template #default="{ row }">
-                <strong>{{ row.student_name }}</strong>
-                <div class="muted">{{ row.student_no }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column prop="topic_title" label="课题名称" min-width="200" />
-            <el-table-column prop="teacher_name" label="指导教师" width="95" />
-            <el-table-column prop="final_score" label="终期分" width="80" align="center" />
-            <el-table-column label="查重率" width="90" align="center">
-              <template #default="{ row }">
-                <el-tag v-if="row.plagiarism_rate != null" size="small" :type="row.plagiarism_ok ? 'success' : 'danger'" effect="plain">
-                  {{ row.plagiarism_rate }}%
-                </el-tag>
-                <span v-else class="muted">—</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="推优状态" width="110" align="center">
-              <template #default="{ row }">
-                <el-tag v-if="row.nomination_status" size="small" :type="(STATUS_TAG[row.nomination_status] as any) || 'info'">{{ row.nomination_status_cn }}</el-tag>
-                <span v-else class="muted">未提名</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="140">
-              <template #default="{ row }">
-                <span v-if="row.blocker" class="warning">{{ row.blocker }}</span>
-                <el-button
-                  v-else-if="!row.nomination_status || row.nomination_status === 'REJECTED'"
-                  size="small"
-                  type="primary"
-                  text
-                  :disabled="!row.plagiarism_ok"
-                  @click="openNominate(row)"
-                >{{ row.previous_reason ? '修改后重报' : '直接提名' }}</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
+          <RecordTable v-else label="推优候选学生" :rows="eligibleRows" row-key="cycle_id"
+            :columns="[
+              { field: 'student', label: '学生', width: '14%', placement: 'title' },
+              { field: 'topic_title', label: '课题名称' },
+              { field: 'teacher_name', label: '指导教师', width: '10%' },
+              { field: 'final_score', label: '终期分', width: '9%' },
+              { field: 'rate', label: '查重率', width: '12%' },
+              { field: 'state', label: '推优状态', width: '13%', placement: 'status' },
+              { field: 'actions', label: '操作', width: '16%', placement: 'actions' },
+            ]">
+            <template #student="{ row }">
+              <strong>{{ row.student_name }}</strong>
+              <div class="muted">{{ row.student_no }}</div>
+            </template>
+            <template #rate="{ row }">
+              <el-tag v-if="row.plagiarism_rate != null" size="small" :type="thresholds && row.plagiarism_rate > thresholds.max_plagiarism ? 'danger' : 'info'" effect="plain">
+                {{ row.plagiarism_rate }}%
+              </el-tag>
+              <span v-else class="muted">—</span>
+            </template>
+            <template #state="{ row }">
+              <el-tag v-if="row.nomination_status" size="small" :type="(STATUS_TAG[row.nomination_status] as any) || 'info'">{{ row.nomination_status_cn }}</el-tag>
+              <span v-else class="muted">未提名</span>
+            </template>
+            <template #actions="{ row }">
+              <span v-if="row.blocker" class="warning">{{ row.blocker }}</span>
+              <el-button
+                v-else-if="!row.nomination_status || row.nomination_status === 'REJECTED'"
+                size="small"
+                type="primary"
+                text
+                :disabled="!row.plagiarism_ok"
+                @click="openNominate(row)"
+              >{{ row.previous_reason ? '修改后重报' : '直接提名' }}</el-button>
+            </template>
+          </RecordTable>
           <el-pagination v-if="eligibleTotal > 20" v-model:current-page="eligiblePage" :page-size="20" :total="eligibleTotal"
                          layout="prev, pager, next, total" @current-change="loadEligible" />
         </div>
@@ -292,9 +298,22 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.filter-bar { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+.award-intro {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; overflow: hidden;
+  padding: 0 30px; background: var(--gx-navy); color: white; border-radius: var(--gx-radius-lg); margin-bottom: 20px;
+}
+.award-intro > div { padding: 18px 0; }
+.award-intro h2 { font-size: 21px; margin: 0 0 10px; }
+.award-intro p { margin: 0; color: var(--gx-cloud); font-size: 14px; line-height: 1.8; }
+.award-intro img { display: block; object-fit: contain; max-width: 36%; }
 .review-copy { white-space: pre-wrap; overflow-wrap: anywhere; }
-.warning { color: #a84908; font-size: 13px; }
+.warning { color: var(--gx-warning); font-size: 13px; }
 .el-pagination { margin-top: 16px; flex-wrap: wrap; }
-.muted { color: #909399; font-size: 12px; }
+.el-alert { margin-bottom: 14px; }
+.muted { color: var(--gx-text-sub); font-size: 12px; }
+@media (max-width: 640px) {
+  .award-intro { padding: 0 0 0 18px; margin-bottom: 14px; gap: 0; }
+  .award-intro h2 { font-size: 16px; line-height: 1.6; }
+  .award-intro p { font-size: 12px; }
+}
 </style>

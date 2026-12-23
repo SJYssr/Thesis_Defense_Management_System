@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTable from '@/components/RecordTable.vue'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { archiveApi } from '@/api/defense'
@@ -107,24 +108,26 @@ onScopeDispose(() => { serial++; clearTimeout(timer) })
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="新建归档包" width="min(740px, 95vw)" destroy-on-close
+  <el-dialog v-model="visible" title="新建归档包" width="min(960px, 95vw)" destroy-on-close
              :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
     <template v-if="!selected">
       <p>仅列出{{ year || '全部' }}学年中已通过正式答辩和材料审核、尚未归档且没有待确认申请的学生。</p>
       <el-input v-model="query" placeholder="搜索姓名、学号或课题" clearable @input="search" @keyup.enter="load" />
-      <el-table v-loading="loading" :data="rows" :empty-text="failed ? '读取失败，请重试' : '无符合条件的学生'">
-        <el-table-column label="学生" width="126">
-          <template #default="{ row }">{{ row.student_name }}<br />{{ row.student_no }}</template>
-        </el-table-column>
-        <el-table-column prop="academic_year" label="学年" width="114" />
-        <el-table-column prop="topic_title" min-width="155" label="课题" />
-        <el-table-column width="146" label="审核通过的材料">
-          <template #default="{ row }">
-            <el-button v-if="row.files.length" link type="primary" @click="choose(row)">选择（{{ row.files.length }} 个文件）</el-button>
-            <span v-else>请学生自助补交</span>
-          </template>
-        </el-table-column>
-      </el-table>
+      <RecordTable label="归档学生与材料" :loading="loading" :rows="rows" row-key="cycle_id" :empty="failed ? '读取失败，请重试' : '无符合条件的学生'"
+        :columns="[
+          { field: 'student', label: '学生', width: '17%', placement: 'title' },
+          { field: 'academic_year', label: '学年', width: '15%' },
+          { field: 'topic_title', label: '课题' },
+          { field: 'actions', label: '审核通过的材料', width: '22%', placement: 'actions' },
+        ]">
+        <template #student="{ row }">
+          {{ row.student_name }}<br />{{ row.student_no }}
+        </template>
+        <template #actions="{ row }">
+          <el-button v-if="row.files.length" link type="primary" @click="choose(row)">选择（{{ row.files.length }} 个文件）</el-button>
+          <span v-else>请学生自助补交</span>
+        </template>
+      </RecordTable>
       <el-button v-if="failed" link type="primary" @click="load">重试</el-button>
       <el-pagination v-if="total > pageSize" v-model:current-page="page" :total="total" :page-size="pageSize"
                      layout="total, prev, pager, next" @current-change="load" />
@@ -151,3 +154,8 @@ onScopeDispose(() => { serial++; clearTimeout(timer) })
     </template>
   </el-dialog>
 </template>
+
+<style scoped>
+.el-checkbox { height: auto; max-width: 100%; margin: 6px 0; }
+.el-checkbox :deep(.el-checkbox__label) { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
+</style>
