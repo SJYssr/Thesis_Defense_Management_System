@@ -1,21 +1,6 @@
 <template>
   <div class="ann-page">
-    <!-- 统计卡 -->
-    <div class="stat-cards">
-      <div v-for="c in statCards" :key="c.label" class="stat-card">
-        <div class="stat-icon" :style="{ background: c.tileBg, color: c.iconColor }">
-          <svg viewBox="0 0 24 24" fill="currentColor" v-html="c.icon" />
-        </div>
-        <div class="stat-info">
-          <div class="stat-label">{{ c.label }}</div>
-          <div class="stat-num">{{ c.value }}</div>
-          <div class="stat-trend"><span class="trend-prefix">{{ c.hint }}</span></div>
-        </div>
-        <div v-if="c.ring !== undefined" class="stat-ring" :class="{ big: c.ringBig }" :style="{ '--pct': c.ring, '--ring-color': c.ringColor }">
-          <span>{{ c.ring }}%</span>
-        </div>
-      </div>
-    </div>
+    <MetricStrip :items="statCards" />
 
     <!-- 筛选区: 后端 /admin/announcements 只有 page / page_size / status 三个参数 -->
     <div class="filter-card">
@@ -108,7 +93,7 @@
       <!-- 右：公告详情表单 -->
       <div class="detail-card">
         <div class="list-title">
-          <svg class="doc-icon" viewBox="0 0 24 24" fill="currentColor" v-html="DOC_ICON" />
+          <Document class="doc-icon" />
           <span>{{ editingId ? '编辑公告' : '新增公告' }}</span>
         </div>
         <el-form label-position="left" label-width="82px" class="detail-form">
@@ -182,6 +167,8 @@
 </template>
 
 <script setup lang="ts">
+import MetricStrip from '@/components/MetricStrip.vue'
+import { Document, Promotion, EditPen, CircleClose } from '@element-plus/icons-vue'
 /**
  * 公告管理: 已接线后端 /admin/announcements(GET/POST/PUT/DELETE)。
  * 契约要点:
@@ -194,11 +181,6 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { announcementApi, type AnnouncementPayload } from '@/api/common'
-
-const DOC_ICON = '<path d="M7 2h7l5 5v15H7V2zm7 1.5V8h4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 12h6M9.5 15.5h6M9.5 19h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'
-const SEND_ICON = '<path d="M2.5 20.5 21.5 12 2.5 3.5v6.5L16 12 2.5 14v6.5z"/>'
-const CLOCK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.9-12.9h-1.8v5.2l4.4 2.6.9-1.5-3.5-2.1V7.1z"/>'
-const CROSS_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm3.5 13.1-1.4 1.4L12 14.4l-2.1 2.1-1.4-1.4 2.1-2.1-2.1-2.1 1.4-1.4 2.1 2.1 2.1-2.1 1.4 1.4-2.1 2.1 2.1 2.1z"/>'
 
 const STATUS_CN: Record<string, string> = { DRAFT: '草稿', PUBLISHED: '已发布', OFFLINE: '已下线' }
 const STATUS_CLASS: Record<string, string> = { DRAFT: 's-draft', PUBLISHED: 's-published', OFFLINE: 's-offline' }
@@ -239,10 +221,10 @@ const statCards = computed(() => {
   const base = counts.all || 0
   const pct = (n: number) => (base ? Math.round((n / base) * 100) : 0)
   return [
-    { label: '公告总数', value: base, hint: '全部状态合计', icon: DOC_ICON, tileBg: '#d7f0fe', iconColor: '#2563eb' },
-    { label: '已发布', value: counts.published, hint: `占比 ${pct(counts.published)}%`, icon: SEND_ICON, tileBg: '#ddfef0', iconColor: '#22c55e', ring: pct(counts.published), ringColor: '#22c55e', ringBig: true },
-    { label: '草稿', value: counts.draft, hint: `占比 ${pct(counts.draft)}%`, icon: CLOCK_ICON, tileBg: '#fef5ea', iconColor: '#f59e0b', ring: pct(counts.draft), ringColor: '#f59e0b' },
-    { label: '已下线', value: counts.offline, hint: `占比 ${pct(counts.offline)}%`, icon: CROSS_ICON, tileBg: '#fee7ed', iconColor: '#ef4444', ring: pct(counts.offline), ringColor: '#ef4444' },
+    { label: '公告总数', value: base, icon: Document },
+    { label: '已发布', value: counts.published, icon: Promotion, tone: 'ok', ratio: pct(counts.published) },
+    { label: '草稿', value: counts.draft, icon: EditPen, tone: 'warn', ratio: pct(counts.draft) },
+    { label: '已下线', value: counts.offline, icon: CircleClose, tone: 'alert', ratio: pct(counts.offline) },
   ]
 })
 
@@ -447,83 +429,12 @@ onMounted(() => {
 </script>
 
 <style scoped>
-/* 统计卡（4 张） */
-.stat-cards {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.stat-card {
-  position: relative;
-  background: #fff;
-  border-radius: 8px;
-  padding: 10px 12px;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
-  min-height: 76px;
-}
-.stat-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.stat-icon svg { width: 22px; height: 22px; }
-.stat-info { flex: 1; min-width: 0; padding-right: 32px; }
-.stat-label {
-  font-size: 12.5px;
-  color: #8a97ad;
-}
-.stat-num {
-  font-size: 24px;
-  font-weight: 700;
-  color: #1f2d3d;
-  font-family: 'DIN Alternate', 'Helvetica Neue', sans-serif;
-  line-height: 1.2;
-  margin-top: 2px;
-}
-.stat-trend {
-  font-size: 11.5px;
-  margin-top: 4px;
-}
-.trend-prefix {
-  color: #8a97ad;
-}
-.stat-ring {
-  --pct: 0;
-  --ring-color: #f59e0b;
-  position: absolute;
-  right: 12px;
-  top: 12px;
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background:
-    radial-gradient(closest-side, #fff 72%, transparent 73% 100%),
-    conic-gradient(var(--ring-color) calc(var(--pct) * 1%), #eef1f6 0);
-}
-.stat-ring.big { width: 48px; height: 48px; right: 10px; }
-.stat-ring span {
-  font-size: 9.5px;
-  font-weight: 600;
-  color: #2c3e5d;
-}
-
 /* 筛选区 */
 .filter-card {
   background: #fff;
   border-radius: 8px;
   padding: 10px 14px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
   margin-bottom: 12px;
 }
 .filter-row {
@@ -540,7 +451,7 @@ onMounted(() => {
 .filter-item.grow { flex: 1; min-width: 0; }
 .filter-label {
   font-size: 13px;
-  color: #3b4a5f;
+  color: var(--gx-text-body);
   white-space: nowrap;
 }
 .filter-input { width: 190px; }
@@ -548,9 +459,9 @@ onMounted(() => {
 .filter-date { width: 240px; }
 .filter-hint {
   font-size: 11.5px;
-  color: #8a97ad;
+  color: var(--gx-text-sub);
 }
-.reset-btn { border: 1px solid #dcdfe6; color: #2c3e5d; }
+.reset-btn { border: 1px solid var(--gx-border); color: var(--gx-text-main); }
 
 /* 两栏 */
 .main-cols {
@@ -572,7 +483,7 @@ onMounted(() => {
   background: #fff;
   border-radius: 8px;
   padding: 8px 14px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
 }
 .list-head {
   display: flex;
@@ -586,29 +497,29 @@ onMounted(() => {
   gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: #1f2d3d;
+  color: var(--gx-text-main);
 }
-.horn-icon { width: 18px; height: 18px; color: #1b5e4a; }
-.doc-icon { width: 17px; height: 17px; color: #1b5e4a; }
+.horn-icon { width: 18px; height: 18px; color: var(--gx-primary); }
+.doc-icon { width: 17px; height: 17px; color: var(--gx-primary); }
 .list-actions { display: flex; gap: 8px; }
-.ghost-btn { border: 1px solid #dcdfe6; color: #2c3e5d; }
+.ghost-btn { border: 1px solid var(--gx-border); color: var(--gx-text-main); }
 
 .ann-table :deep(thead th) {
   background: #f0f6ff;
-  color: #2c3e5d;
+  color: var(--gx-text-main);
   font-weight: 600;
   font-size: 12px;
   padding: 6px 0;
 }
 .ann-table :deep(td) {
   font-size: 12px;
-  color: #3b4a5f;
+  color: var(--gx-text-body);
   padding: 5px 0;
 }
 .ann-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
 .ann-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .ann-table :deep(.el-button + .el-button) { margin-left: 6px; }
-.row-title { color: #18181b; font-weight: 500; word-break: break-word; }
+.row-title { color: var(--gx-text-main); font-weight: 500; word-break: break-word; }
 
 /* 状态 / 优先级药丸 */
 .status-tag {
@@ -618,12 +529,12 @@ onMounted(() => {
   font-size: 11px;
   line-height: 18px;
 }
-.s-published { color: #1b5e4a; background: #edf5f1; }
-.s-draft { color: #925b0a; background: #fdf6e7; }
-.s-offline { color: #71717a; background: #f3f3ef; }
-.p-normal { color: #52525b; background: #f3f3ef; }
-.p-important { color: #925b0a; background: #fdf6e7; }
-.p-urgent { color: #9f2831; background: #fceef0; }
+.s-published { color: var(--gx-primary); background: var(--gx-primary-light); }
+.s-draft { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.s-offline { color: var(--gx-text-sub); background: var(--gx-page-bg); }
+.p-normal { color: var(--gx-text-body); background: var(--gx-page-bg); }
+.p-important { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.p-urgent { color: var(--gx-danger); background: var(--gx-danger-bg); }
 
 /* 分页 */
 .pagination-bar {
@@ -638,7 +549,7 @@ onMounted(() => {
 }
 .page-total {
   font-size: 12px;
-  color: #8a97a8;
+  color: var(--gx-text-sub);
   margin-right: 12px;
 }
 .page-size { width: 96px; margin-right: 12px; }
@@ -650,14 +561,14 @@ onMounted(() => {
   background: #fff;
   border-radius: 8px;
   padding: 14px 16px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
   display: flex;
   flex-direction: column;
 }
 .detail-form { flex: 1; }
 .detail-form :deep(.el-form-item__label) {
   font-size: 13px;
-  color: #3b4a5f;
+  color: var(--gx-text-body);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -671,7 +582,7 @@ onMounted(() => {
 }
 .counter {
   font-size: 11px;
-  color: #97a3b4;
+  color: var(--gx-text-sub);
 }
 .readonly-value {
   font-size: 12px;
@@ -690,7 +601,7 @@ onMounted(() => {
 }
 .editor {
   width: 100%;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--gx-border);
   border-radius: 4px;
   overflow: hidden;
 }
@@ -699,10 +610,10 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
-  background: #f7f9fc;
+  background: var(--gx-surface-subtle);
   border-bottom: 1px solid #e4e9f0;
   font-size: 11px;
-  color: #5a6b80;
+  color: var(--gx-text-body);
 }
 .et-item { cursor: pointer; white-space: nowrap; }
 .et-sep {
@@ -719,24 +630,24 @@ onMounted(() => {
 .editor-counter {
   text-align: right;
   font-size: 11px;
-  color: #97a3b4;
+  color: var(--gx-text-sub);
   padding: 3px 8px;
   background: #fafbfd;
-  border-top: 1px solid #eef2f8;
+  border-top: 1px solid var(--gx-border);
 }
 .detail-footer {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
   padding-top: 6px;
-  border-top: 1px solid #eef2f8;
+  border-top: 1px solid var(--gx-border);
 }
 
 .view-content {
   margin: 14px 0 0;
   line-height: 1.8;
   color: #4a5a70;
-  background: #f8fafc;
+  background: var(--gx-surface-subtle);
   border-radius: 6px;
   padding: 12px;
   white-space: pre-wrap;

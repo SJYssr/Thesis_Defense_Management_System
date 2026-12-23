@@ -9,7 +9,7 @@ import { scopeLabel } from '@/utils/dashboardScope'
 import { dashboardApi } from '@/api/common'
 import { aiEnabled, workflowRevision } from '@/stores/app'
 import DashboardHeading from './DashboardHeading.vue'
-import MetricStrip from './MetricStrip.vue'
+import MetricStrip from '@/components/MetricStrip.vue'
 import NoticeList from './NoticeList.vue'
 import StageDistribution from './StageDistribution.vue'
 

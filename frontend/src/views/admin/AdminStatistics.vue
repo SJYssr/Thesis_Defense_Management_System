@@ -4,22 +4,7 @@
     <!-- P8: 一个页面里混着两种口径(见各卡头角标), 页面级不再声明单一学年 -->
     <div class="filter-bar"><strong>数据统计</strong><span class="filter-label">实时业务数据 · 角标区分当前学年 / 全部学年</span></div>
 
-    <!-- 统计卡 -->
-    <div class="stat-cards">
-      <div v-for="c in statCards" :key="c.label" class="stat-card">
-        <div class="stat-icon" :style="{ background: c.bg, color: c.color }">
-          <svg viewBox="0 0 24 24" fill="currentColor" v-html="c.icon" />
-        </div>
-        <div class="stat-info">
-          <div class="stat-num">{{ c.value }}</div>
-          <div class="stat-label">{{ c.label }}<span v-if="c.scope" class="scope-tag">{{ c.scope }}</span></div>
-
-        </div>
-        <div v-if="c.ring !== undefined" class="stat-ring" :style="{ '--pct': c.ring, '--ring-color': c.ringColor }">
-          <span>{{ c.ring }}%</span>
-        </div>
-      </div>
-    </div>
+    <MetricStrip :items="statCards" />
 
     <!-- 图表网格 第一行 -->
     <el-row :gutter="12" class="chart-row">
@@ -129,9 +114,10 @@
 </template>
 
 <script setup lang="ts">
+import MetricStrip from '@/components/MetricStrip.vue'
+import { User, Postcard, Files, Collection, Medal, Clock } from '@element-plus/icons-vue'
 import { onMounted, nextTick, computed, reactive, ref } from 'vue'
 import { usePageCharts } from '@/utils/usePageCharts'
-import { STAT_ICONS } from '@/components/statIcons'
 import { dashboardApi } from '@/api/common'
 import { scopeLabel, scopeLabelWithYear } from '@/utils/dashboardScope'
 import type { DashboardScopeMeta, DashboardStats, PassCountRow } from '@/types/api'
@@ -163,20 +149,20 @@ const palette = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '#13c2c2
  * (completed_count/selected_count 是当前学年, student_count/teacher_count/topic_count/pending_count 是全部学年)。
  */
 const statCards = computed(() => [
-  { label: '学生总数', value: stats.cards.student_count, icon: STAT_ICONS.users, color: '#2563eb', bg: '#d7f0fe',
-    scope: scopeLabel(analyticsMeta.value, 'cards.student_count') },
-  { label: '教师总数', value: stats.cards.teacher_count, icon: STAT_ICONS.person, color: '#22c55e', bg: '#ddfef0',
-    scope: scopeLabel(analyticsMeta.value, 'cards.teacher_count') },
-  { label: '题目总数', value: stats.cards.topic_count, icon: STAT_ICONS.doc, color: '#8b5cf6', bg: '#edeafd',
-    scope: scopeLabel(analyticsMeta.value, 'cards.topic_count') },
-  { label: '已选题人数', value: stats.cards.selected_count, icon: STAT_ICONS.case, color: '#f59e0b', bg: '#fef5ea',
-    ring: pct(stats.cards.selected_count, stats.cards.student_count), ringColor: '#f59e0b',
-    scope: scopeLabelWithYear(analyticsMeta.value, 'cards.selected_count') },
-  { label: '已完成', value: stats.cards.completed_count, icon: STAT_ICONS.cap, color: '#ef4444', bg: '#fee7ed',
-    ring: pct(stats.cards.completed_count, stats.cards.student_count), ringColor: '#ef4444',
-    scope: scopeLabel(analyticsMeta.value, 'cards.completed_count') },
-  { label: '待审核事项', value: stats.cards.pending_count, icon: STAT_ICONS.bars, color: '#3b82f6', bg: '#dcf9fe',
-    scope: scopeLabel(analyticsMeta.value, 'cards.pending_count') },
+  { label: '学生总数', value: stats.cards.student_count, icon: User,
+    caption: scopeLabel(analyticsMeta.value, 'cards.student_count') },
+  { label: '教师总数', value: stats.cards.teacher_count, icon: Postcard, tone: 'violet',
+    caption: scopeLabel(analyticsMeta.value, 'cards.teacher_count') },
+  { label: '题目总数', value: stats.cards.topic_count, icon: Files,
+    caption: scopeLabel(analyticsMeta.value, 'cards.topic_count') },
+  { label: '已选题人数', value: stats.cards.selected_count, icon: Collection, tone: 'ok',
+    ratio: pct(stats.cards.selected_count, stats.cards.student_count),
+    caption: scopeLabelWithYear(analyticsMeta.value, 'cards.selected_count') },
+  { label: '已完成', value: stats.cards.completed_count, icon: Medal, tone: 'ok',
+    ratio: pct(stats.cards.completed_count, stats.cards.student_count),
+    caption: scopeLabel(analyticsMeta.value, 'cards.completed_count') },
+  { label: '待审核事项', value: stats.cards.pending_count, icon: Clock, tone: 'warn',
+    caption: scopeLabel(analyticsMeta.value, 'cards.pending_count') },
 ])
 
 /** P8: 六张图表的卡头角标同样读 scope_map, 后端放开/收窄字段时文案自动跟随 */
@@ -268,7 +254,7 @@ onMounted(async () => {
   background: #fff;
   border-radius: 8px;
   padding: 12px 16px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
   margin-bottom: 12px;
 }
 .filter-item {
@@ -278,7 +264,7 @@ onMounted(async () => {
 }
 .filter-label {
   font-size: 13px;
-  color: #5a6b80;
+  color: var(--gx-text-body);
 }
 .filter-select {
   display: inline-flex;
@@ -286,95 +272,18 @@ onMounted(async () => {
   gap: 4px;
   height: 30px;
   padding: 0 10px;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--gx-border);
   border-radius: 4px;
   font-size: 12px;
-  color: #3b4a5f;
+  color: var(--gx-text-body);
   background: #fff;
   cursor: pointer;
   min-width: 88px;
   justify-content: space-between;
 }
-.filter-select .el-icon { font-size: 11px; color: #97a3b4; }
+.filter-select .el-icon { font-size: 11px; color: var(--gx-text-sub); }
 .filter-btn { height: 30px; padding: 0 18px; font-size: 12px; border-radius: 4px; }
-.filter-btn.reset { border: 1px solid #dcdfe6; color: #5a6b80; }
-
-/* 统计卡 */
-.stat-cards {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.stat-card {
-  position: relative;
-  background: #fff;
-  border-radius: 8px;
-  padding: 14px 12px;
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
-  min-height: 100px;
-}
-.stat-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.stat-icon svg { width: 22px; height: 22px; }
-.stat-info { flex: 1; min-width: 0; }
-.stat-num {
-  font-size: 24px;
-  font-weight: 700;
-  color: #1f2d3d;
-  font-family: 'DIN Alternate', 'Helvetica Neue', sans-serif;
-  line-height: 1.15;
-}
-.stat-label {
-  font-size: 12.5px;
-  color: #8a97ad;
-  margin-top: 2px;
-}
-
-/* P8: 口径角标(当前学年/全部学年), 由 scope_map 决定 */
-.scope-tag {
-  margin-left: 4px;
-  padding: 0 4px;
-  border-radius: 3px;
-  font-size: 10.5px;
-  color: #6b7a90;
-  background: #eef2f8;
-}
-.stat-trend {
-  font-size: 11.5px;
-  margin-top: 6px;
-}
-.stat-ring {
-  --pct: 0;
-  --ring-color: #f59e0b;
-  position: absolute;
-  right: 10px;
-  top: 12px;
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background:
-    radial-gradient(closest-side, #fff 72%, transparent 73% 100%),
-    conic-gradient(var(--ring-color) calc(var(--pct) * 1%), #eef1f6 0);
-}
-.stat-ring span {
-  font-size: 10px;
-  font-weight: 600;
-  color: #5a6b80;
-}
+.filter-btn.reset { border: 1px solid var(--gx-border); color: var(--gx-text-body); }
 
 /* 图表卡 */
 .chart-row { margin-bottom: 12px; }
@@ -382,7 +291,7 @@ onMounted(async () => {
 .chart-card {
   background: #fff;
   border-radius: 8px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
   padding: 14px 16px 10px;
 }
 .card-head {
@@ -397,12 +306,12 @@ onMounted(async () => {
   gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: #1f2d3d;
+  color: var(--gx-text-main);
 }
 .head-title i {
   width: 4px;
   height: 16px;
-  background: #1878fd;
+  background: var(--gx-primary);
   border-radius: 2px;
 }
 .head-select {
@@ -410,13 +319,13 @@ onMounted(async () => {
   align-items: center;
   gap: 3px;
   font-size: 12px;
-  color: #5a6b80;
+  color: var(--gx-text-body);
   border: 1px solid #e4e9f0;
   border-radius: 4px;
   padding: 2px 8px;
   cursor: default;
 }
-.head-select .el-icon { font-size: 10px; color: #97a3b4; }
+.head-select .el-icon { font-size: 10px; color: var(--gx-text-sub); }
 .chart-box {
   width: 100%;
   height: 212px;
@@ -434,7 +343,7 @@ onMounted(async () => {
   align-items: center;
   gap: 4px;
   font-size: 10px;
-  color: #5a6b80;
+  color: var(--gx-text-body);
 }
 .stage-legend .lg-item i {
   width: 8px;
@@ -466,12 +375,12 @@ onMounted(async () => {
   display: block;
   font-size: 20px;
   font-weight: 700;
-  color: #1f2d3d;
+  color: var(--gx-text-main);
   font-family: 'DIN Alternate', 'Helvetica Neue', sans-serif;
 }
 .donut-center span {
   font-size: 11px;
-  color: #8a97a8;
+  color: var(--gx-text-sub);
 }
 .donut-legend {
   flex: 1;
@@ -484,7 +393,7 @@ onMounted(async () => {
   align-items: center;
   gap: 6px;
   font-size: 11px;
-  color: #5a6b80;
+  color: var(--gx-text-body);
 }
 .dl-item i {
   width: 9px;
@@ -492,8 +401,8 @@ onMounted(async () => {
   border-radius: 2px;
   flex-shrink: 0;
 }
-.dl-name { color: #5a6b80; }
-.dl-val { margin-left: auto; color: #1f2d3d; font-weight: 500; }
+.dl-name { color: var(--gx-text-body); }
+.dl-val { margin-left: auto; color: var(--gx-text-main); font-weight: 500; }
 
 /* 专业选题表格 */
 .major-table {
@@ -503,7 +412,7 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: 1.5fr 0.66fr 0.66fr 0.72fr 0.66fr;
   background: #f0f6ff;
-  color: #3b4a5f;
+  color: var(--gx-text-body);
   font-weight: 600;
   padding: 7px 10px;
   border-radius: 4px;
@@ -514,27 +423,19 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: 1.5fr 0.66fr 0.66fr 0.72fr 0.66fr;
   padding: 7px 10px;
-  color: #3b4a5f;
+  color: var(--gx-text-body);
   border-bottom: 1px solid #f2f5fa;
 }
 .mt-row:last-child { border-bottom: none; }
 .mt-row .rate { color: #17d09a; font-weight: 500; }
-@media (max-width: 1450px) {
-  .stat-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .stat-card:has(.stat-ring) .stat-info { padding-right: 48px; }
-}
+
 @media (max-width: 900px) {
   .chart-row :deep(.el-col) { max-width: 100%; flex: 0 0 100%; margin-bottom: 12px; }
   .major-table { overflow-x: auto; }
   .mt-head, .mt-row { min-width: 500px; }
 }
 @media (max-width: 600px) {
-  .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stat-card { min-height: 90px; padding: 12px; }
-  .stat-icon { width: 34px; height: 34px; }
-  .stat-card:has(.stat-ring) .stat-info { padding-right: 0; }
-  .stat-ring { width: 34px; height: 34px; right: 8px; bottom: 8px; top: auto; }
-  .stat-ring span { font-size: 9px; }
+
   .donut-wrap { flex-direction: column; height: auto; }
   .donut-chart { width: 100%; height: 190px; }
   .donut-legend { width: 100%; padding-bottom: 10px; }

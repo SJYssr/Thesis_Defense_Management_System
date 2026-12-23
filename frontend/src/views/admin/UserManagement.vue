@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import MetricStrip from '@/components/MetricStrip.vue'
+import { User, CircleCheck, Remove } from '@element-plus/icons-vue'
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { orgAdminApi, userAdminApi } from '@/api/common'
 import { usePagedList } from '@/utils/usePagedList'
-import { STAT_ICONS } from '@/components/statIcons'
 import { useUserStore } from '@/stores/user'
 import { downloadBlob } from '@/utils/download'
 
@@ -587,35 +588,11 @@ watch(resolveRoleFromRoute, role => {
 
 <template>
   <div class="users-page">
-    <div class="stat-cards">
-      <div class="stat-card">
-        <div class="stat-icon" style="background: #e6f2ff; color: #087cff">
-          <svg viewBox="0 0 24 24" fill="currentColor" v-html="STAT_ICONS.users" />
-        </div>
-        <div class="stat-info">
-          <div class="stat-label">{{ roleMeta.noun }}总数</div>
-          <div class="stat-num">{{ summary?.total ?? '—' }}</div>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon" style="background: #e6f9f0; color: #00bf8b">
-          <svg viewBox="0 0 24 24" fill="currentColor" v-html="STAT_ICONS.person" />
-        </div>
-        <div class="stat-info">
-          <div class="stat-label">启用中</div>
-          <div class="stat-num">{{ summary?.active ?? '—' }}</div>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon" style="background: #fff0f2; color: #ff4965">
-          <svg viewBox="0 0 24 24" fill="currentColor" v-html="STAT_ICONS.case" />
-        </div>
-        <div class="stat-info">
-          <div class="stat-label">已禁用</div>
-          <div class="stat-num">{{ summary?.disabled ?? '—' }}</div>
-        </div>
-      </div>
-    </div>
+    <MetricStrip :items="[
+      { label: roleMeta.noun + '总数', value: summary?.total, icon: User },
+      { label: '启用中', value: summary?.active, icon: CircleCheck, tone: 'ok' },
+      { label: '已禁用', value: summary?.disabled, icon: Remove, tone: 'alert' },
+    ]" />
 
     <div v-if="summaryFailed" class="user-read-error" role="status">
       账号统计读取失败。<el-button link type="primary" @click="loadSummary">重试统计</el-button>
@@ -1034,12 +1011,7 @@ watch(resolveRoleFromRoute, role => {
 <style scoped>
 .users-page { min-width: 0; }
 .user-read-error { padding: 10px 0; font-size: 14px; color: #606675; }
-.stat-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
-.stat-card { display: flex; align-items: center; gap: 14px; background: #fff; border-radius: 8px; padding: 16px 20px; min-width: 0; }
-.stat-icon { width: 48px; height: 48px; border-radius: 10px; flex-shrink: 0; display: grid; place-items: center; }
-.stat-icon :deep(svg) { width: 26px; height: 26px; }
-.stat-label { color: #52688d; font-size: 13px; margin-bottom: 4px; }
-.stat-num { color: #0e1734; font-size: 26px; font-weight: 700; line-height: 1.15; }
+
 .filter-card { background: #fff; border-radius: 8px; padding: 16px 18px; margin-bottom: 14px; }
 .filter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
 .filter-grid label { display: grid; gap: 6px; font-size: 13px; color: #24375a; font-weight: 500; }
@@ -1049,23 +1021,23 @@ watch(resolveRoleFromRoute, role => {
 .users-table :deep(td .cell) { white-space: normal; line-height: 1.45; }
 .cell-stack { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cell-stack.center { align-items: center; }
-.cell-primary { color: #18181b; font-size: 13px; word-break: break-word; }
-.cell-sub { color: #71717a; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.cell-primary { color: var(--gx-text-main); font-size: 13px; word-break: break-word; }
+.cell-sub { color: var(--gx-text-sub); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .cell-break { word-break: break-all; }
 .pagination-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 14px; flex-wrap: wrap; }
 .page-total { font-size: 13px; color: #52688d; }
 .org-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; min-height: 460px; }
-.org-col { border: 1px solid #e6e6e1; border-radius: 9px; background: #fafaf8; display: flex; flex-direction: column; overflow: hidden; }
-.org-col-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: #fff; border-bottom: 1px solid #efefe9; font-size: 13.5px; }
+.org-col { border: 1px solid var(--gx-border); border-radius: 9px; background: var(--gx-surface-subtle); display: flex; flex-direction: column; overflow: hidden; }
+.org-col-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: #fff; border-bottom: 1px solid var(--gx-border); font-size: 13.5px; }
 .org-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
-.org-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px 10px; border-radius: 7px; background: #fff; border: 1px solid #efefe9; cursor: pointer; }
-.org-item.active { border-color: #1b5e4a; background: #f2f8f5; }
+.org-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px 10px; border-radius: 7px; background: #fff; border: 1px solid var(--gx-border); cursor: pointer; }
+.org-item.active { border-color: var(--gx-primary); background: #f2f8f5; }
 .org-item-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.org-item-text b { font-size: 13px; color: #18181b; word-break: break-word; }
-.org-item-text small { font-size: 11.5px; color: #71717a; }
+.org-item-text b { font-size: 13px; color: var(--gx-text-main); word-break: break-word; }
+.org-item-text small { font-size: 11.5px; color: var(--gx-text-sub); }
 .org-item-ops { display: flex; flex-shrink: 0; gap: 2px; }
 @media (max-width: 760px) {
-  .stat-cards { grid-template-columns: minmax(0, 1fr); }
+
   .org-grid { grid-template-columns: 1fr; }
 }
 </style>

@@ -10,7 +10,7 @@ import AiBriefCard from '@/components/AiBriefCard.vue'
 import SectionContent from '@/components/SectionContent.vue'
 import type { DashboardScopeMeta, DashboardStats } from '@/types/api'
 import DashboardHeading from './DashboardHeading.vue'
-import MetricStrip from './MetricStrip.vue'
+import MetricStrip from '@/components/MetricStrip.vue'
 import StageDistribution from './StageDistribution.vue'
 import NoticeList from './NoticeList.vue'
 

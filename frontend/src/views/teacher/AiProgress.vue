@@ -1,20 +1,6 @@
 <template>
   <div class="ai-progress-page">
-    <!-- 统计卡 -->
-    <div class="stat-cards">
-      <div v-for="c in statCards" :key="c.label" class="stat-card">
-        <div class="stat-icon" :style="{ background: c.tileBg, color: c.iconColor }">
-          <svg viewBox="0 0 24 24" fill="currentColor" v-html="c.icon" />
-        </div>
-        <div class="stat-info">
-          <div class="stat-num">{{ c.value ?? '—' }}</div>
-          <div class="stat-label">{{ c.label }}</div>
-        </div>
-        <div v-if="c.ring !== undefined" class="stat-ring" :style="{ '--pct': c.ring, '--ring-color': c.ringColor }">
-          <span>{{ c.ring }}%</span>
-        </div>
-      </div>
-    </div>
+    <MetricStrip :items="statCards" />
 
     <!-- 第一行图表 -->
     <el-row :gutter="12" class="chart-row">
@@ -189,31 +175,27 @@
 </template>
 
 <script setup lang="ts">
+import MetricStrip from '@/components/MetricStrip.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { useProgressAnalysis } from '@/utils/useProgressAnalysis'
 import ProgressSummary from '@/components/ProgressSummary.vue'
 import ProgressReminderDialog from '@/components/ProgressReminderDialog.vue'
-import { Loading, MagicStick, Promotion } from '@element-plus/icons-vue'
+import { Loading, MagicStick, Promotion, User, CircleCheck, Clock, Warning } from '@element-plus/icons-vue'
 import { loadProgressRoster } from '@/utils/progressRoster'
 import { workflowRevision } from '@/stores/app'
 import { useAiTasksStore } from '@/stores/aiTasks'
 
-const USERS_ICON = '<path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm7 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20c0-3 3.2-5 7-5s7 2 7 5v1H2v-1zm15.5-3.6c2.1.5 4.5 1.9 4.5 3.6v1h-4.2c.1-.3.2-.7.2-1v-1c0-.9-.2-1.8-.5-2.6z"/>'
-const CHECK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L6.4 11.8l1.5-1.5 2.9 2.9 5.3-5.3 1.5 1.5-6.8 6.8z"/>'
-const CLOCK_ICON = '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 10.9V6.5h-2v6.4l5 2.9 1-1.7-4-2.3z"/>'
-const WARN_ICON = '<path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/>'
-
 const students = ref<any[]>([])
 const counts = reactive<Record<string, number | null>>({ all: null, normal: null, warning: null, high: null })
 const statCards = computed(() => [
-  { label: '指导学生总数', value: counts.all, icon: USERS_ICON, tileBg: '#f3f3ef', iconColor: '#3f3f46' },
-  { label: '进度正常', value: counts.normal, icon: CHECK_ICON, tileBg: '#edf5f1', iconColor: '#1b5e4a',
-    ring: pctOf(counts.normal, counts.all), ringColor: '#1b5e4a' },
-  { label: '进度滞后', value: counts.warning, icon: CLOCK_ICON, tileBg: '#fdf6e7', iconColor: '#925b0a',
-    ring: pctOf(counts.warning, counts.all), ringColor: '#c08a34' },
-  { label: '存在风险', value: counts.high, icon: WARN_ICON, tileBg: '#fceef0', iconColor: '#9f2831',
-    ring: pctOf(counts.high, counts.all), ringColor: '#9e474e' },
+  { label: '指导学生总数', value: counts.all, icon: User },
+  { label: '进度正常', value: counts.normal, icon: CircleCheck, tone: 'ok',
+    ratio: pctOf(counts.normal, counts.all) },
+  { label: '进度滞后', value: counts.warning, icon: Clock, tone: 'warn',
+    ratio: pctOf(counts.warning, counts.all) },
+  { label: '存在风险', value: counts.high, icon: Warning, tone: 'alert',
+    ratio: pctOf(counts.high, counts.all) },
 ])
 function pctOf(value: number | null | undefined, all: number | null | undefined) {
   return value !== null && value !== undefined && all ? Math.round((value / all) * 100) : 0
@@ -356,67 +338,11 @@ onMounted(load)
 </script>
 
 <style scoped>
-/* 统计卡 */
-.stat-cards {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
-  margin-bottom: 14px;
-}
-.stat-card {
-  position: relative;
-  background: #ffffff;
-  border: 1px solid #e6e6e1;
-  border-radius: 10px;
-  padding: 15px 16px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 88px;
-}
-.stat-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.stat-icon svg { width: 20px; height: 20px; }
-.stat-info { flex: 1; min-width: 0; padding-right: 46px; }
-.stat-num {
-  font-size: 25px;
-  font-weight: 600;
-  color: #18181b;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.15;
-}
-.stat-label { font-size: 12.5px; color: #71717a; margin-top: 3px; }
-.stat-ring {
-  --pct: 0;
-  --ring-color: #c08a34;
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background:
-    radial-gradient(closest-side, #ffffff 74%, transparent 75% 100%),
-    conic-gradient(var(--ring-color) calc(var(--pct) * 1%), #ecece6 0);
-}
-.stat-ring span { font-size: 10px; font-weight: 600; color: #18181b; font-variant-numeric: tabular-nums; }
-
 /* 图表卡 */
 .chart-row { margin-bottom: 14px; }
 .chart-card {
   background: #ffffff;
-  border: 1px solid #e6e6e1;
+  border: 1px solid var(--gx-border);
   border-radius: 10px;
   padding: 16px 18px;
   min-height: 300px;
@@ -435,12 +361,12 @@ onMounted(load)
   gap: 8px;
   font-size: 14px;
   font-weight: 600;
-  color: #18181b;
+  color: var(--gx-text-main);
 }
-.head-title i { width: 3px; height: 14px; border-radius: 2px; background: #1b5e4a; }
-.head-title i.head-ai { background: #18181b; }
-.head-title i.head-warn { background: #c08a34; }
-.head-time { margin-left: auto; font-size: 11px; color: #a1a1aa; }
+.head-title i { width: 3px; height: 14px; border-radius: 2px; background: var(--gx-primary); }
+.head-title i.head-ai { background: var(--gx-text-main); }
+.head-title i.head-warn { background: var(--gx-warning); }
+.head-time { margin-left: auto; font-size: 11px; color: var(--gx-text-muted); }
 .chart-box { flex: 1; min-height: 230px; }
 
 .donut-wrap { display: flex; align-items: center; gap: 10px; flex: 1; }
@@ -454,41 +380,41 @@ onMounted(load)
   text-align: center;
   pointer-events: none;
 }
-.donut-center b { display: block; font-size: 25px; color: #18181b; font-variant-numeric: tabular-nums; line-height: 1.1; }
-.donut-center span { font-size: 11px; color: #71717a; }
+.donut-center b { display: block; font-size: 25px; color: var(--gx-text-main); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.donut-center span { font-size: 11px; color: var(--gx-text-sub); }
 .donut-legend { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.dl-item { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #52525b; }
+.dl-item { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--gx-text-body); }
 .dl-item i { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dl-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dl-val { color: #18181b; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dl-val { color: var(--gx-text-main); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* AI 卡 */
 .ai-select-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .auto-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; color: #52665d; }
 .ai-select { flex: 1; min-width: 0; }
 .ai-conclusion {
-  background: #fafaf8;
-  border: 1px solid #e6e6e1;
+  background: var(--gx-surface-subtle);
+  border: 1px solid var(--gx-border);
   border-radius: 8px;
   padding: 12px 14px;
   font-size: 13px;
   line-height: 1.75;
-  color: #3f3f46;
+  color: var(--gx-text-body);
   flex: 1;
   overflow-y: auto;
 }
-.ai-conclusion.empty { color: #71717a; }
+.ai-conclusion.empty { color: var(--gx-text-sub); }
 .ai-risk-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 
-.muted-note { color: #71717a; }
-.gen-btn { border: 1px solid #d4d4cd; color: #3f3f46; }
+.muted-note { color: var(--gx-text-sub); }
+.gen-btn { border: 1px solid var(--gx-border-strong); color: var(--gx-text-body); }
 
 /* 学生进度明细 */
 .student-bars { flex: 1; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
 .student-bar-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
-.sb-name { width: 64px; text-align: right; color: #3f3f46; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+.sb-name { width: 64px; text-align: right; color: var(--gx-text-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
 .sb-bar { flex: 1; }
-.sb-num { width: 38px; color: #3f3f46; text-align: right; font-variant-numeric: tabular-nums; }
+.sb-num { width: 38px; color: var(--gx-text-body); text-align: right; font-variant-numeric: tabular-nums; }
 
 /* 建议列表 */
 .suggestion-list { flex: 1; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
@@ -496,13 +422,13 @@ onMounted(load)
   display: flex;
   gap: 9px;
   align-items: flex-start;
-  background: #fafaf8;
-  border: 1px solid #efefe9;
+  background: var(--gx-surface-subtle);
+  border: 1px solid var(--gx-border);
   border-radius: 8px;
   padding: 9px 12px;
   font-size: 12.5px;
   line-height: 1.6;
-  color: #3f3f46;
+  color: var(--gx-text-body);
 }
 .sg-no {
   width: 18px;
@@ -516,33 +442,33 @@ onMounted(load)
   flex-shrink: 0;
   margin-top: 2px;
 }
-.sg-0 .sg-no { background: #18181b; }
-.sg-1 .sg-no { background: #1b5e4a; }
+.sg-0 .sg-no { background: var(--gx-text-main); }
+.sg-1 .sg-no { background: var(--gx-primary); }
 .sg-2 .sg-no { background: #4a6b82; }
-.sg-3 .sg-no { background: #c08a34; }
+.sg-3 .sg-no { background: var(--gx-warning); }
 
 /* 风险学生表 */
 .risk-card {
   background: #ffffff;
-  border: 1px solid #e6e6e1;
+  border: 1px solid var(--gx-border);
   border-radius: 10px;
   padding: 16px 18px 10px;
 }
 .risk-table :deep(thead th) {
-  background: #fafaf8;
-  color: #52525b;
+  background: var(--gx-surface-subtle);
+  color: var(--gx-text-body);
   font-weight: 600;
   font-size: 12px;
   padding: 8px 0;
-  border-bottom: 1px solid #e6e6e1;
+  border-bottom: 1px solid var(--gx-border);
 }
-.risk-table :deep(td) { font-size: 12.5px; color: #3f3f46; padding: 7px 0; }
+.risk-table :deep(td) { font-size: 12.5px; color: var(--gx-text-body); padding: 7px 0; }
 .risk-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
 .risk-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .risk-table :deep(.el-button + .el-button) { margin-left: 6px; }
 .bar-cell { display: flex; align-items: center; gap: 8px; }
 .bar-cell :deep(.el-progress) { flex: 1; }
-.bar-num { font-size: 12px; color: #3f3f46; width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+.bar-num { font-size: 12px; color: var(--gx-text-body); width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* 状态标签 */
 .status-tag {
@@ -553,27 +479,23 @@ onMounted(load)
   line-height: 18px;
   font-weight: 500;
 }
-.s-passed { color: #1b5e4a; background: #edf5f1; }
-.s-warn { color: #925b0a; background: #fdf6e7; }
-.s-high { color: #9f2831; background: #fceef0; }
+.s-passed { color: var(--gx-primary); background: var(--gx-primary-light); }
+.s-warn { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.s-high { color: var(--gx-danger); background: var(--gx-danger-bg); }
 
 .streaming-box {
-  background: #f6faf8;
-  border: 1px solid #cfe3d9;
+  background: var(--gx-primary-light);
+  border: 1px solid var(--gx-primary-border);
   border-radius: 8px;
   padding: 10px 12px;
 }
-.stream-stage { font-size: 12px; font-weight: 600; color: #1b5e4a; }
-.stream-tip { font-size: 11px; color: #71717a; margin-top: 4px; }
-
+.stream-stage { font-size: 12px; font-weight: 600; color: var(--gx-primary); }
+.stream-tip { font-size: 11px; color: var(--gx-text-sub); margin-top: 4px; }
 
 @media (max-width: 900px) {
-  .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
   .donut-wrap { flex-direction: column; }
   .donut-legend { width: 100%; }
 }
-@media (max-width: 600px) {
-  .stat-cards { grid-template-columns: minmax(0, 1fr); }
-  .stat-card { min-height: 70px; align-items: center; }
-}
+
 </style>

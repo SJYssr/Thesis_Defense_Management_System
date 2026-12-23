@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import MetricStrip from '@/components/MetricStrip.vue'
+import { User, CircleCheck, Clock, Warning, Medal } from '@element-plus/icons-vue'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { usePageCharts } from '@/utils/usePageCharts'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { progressApi, materialApi, selectionApi, topicApi } from '@/api/business'
-import { STAT_ICONS } from '@/components/statIcons'
 import { downloadBlob } from '@/utils/download'
 import type { OverdueScanResult } from '@/types/api'
 
@@ -22,11 +23,11 @@ const query = reactive({ year: '', collegeId: undefined as number | undefined, m
 const applied = ref({ ...query })
 const majorOptions = computed(() => filters.value.majors.filter(m => !query.collegeId || m.college_id === query.collegeId))
 const cards = computed(() => [
-  { label: '学生总数', value: summary.value.student_total, icon: STAT_ICONS.users, color: '#2563eb', bg: '#d7f0fe' },
-  { label: '正常推进', value: summary.value.normal, icon: STAT_ICONS.case, color: '#22c55e', bg: '#ddfef0' },
-  { label: '进度滞后', value: summary.value.warning, icon: STAT_ICONS.bars, color: '#f59e0b', bg: '#fef5ea' },
-  { label: '严重滞后', value: summary.value.high, icon: STAT_ICONS.doc, color: '#ef4444', bg: '#fee7ed' },
-  { label: '已完成', value: summary.value.completed, icon: STAT_ICONS.cap, color: '#8b5cf6', bg: '#edeafd' },
+  { label: '学生总数', value: summary.value.student_total, icon: User },
+  { label: '正常推进', value: summary.value.normal, icon: CircleCheck, tone: 'ok' },
+  { label: '进度滞后', value: summary.value.warning, icon: Clock, tone: 'warn' },
+  { label: '严重滞后', value: summary.value.high, icon: Warning, tone: 'alert' },
+  { label: '已完成', value: summary.value.completed, icon: Medal, tone: 'violet' },
 ])
 const tabs = computed(() => [
   { label: '全部', value: '', count: summary.value.process_total },
@@ -239,7 +240,7 @@ onMounted(async () => {
 
 <template>
   <div class="progress-page">
-    <div class="stat-cards"><div v-for="card in cards" :key="card.label" class="stat-card"><div class="stat-icon" :style="{ background: card.bg, color: card.color }"><svg viewBox="0 0 24 24" fill="currentColor" v-html="card.icon" /></div><div><div class="stat-label">{{ card.label }}</div><div class="stat-num">{{ card.value }}</div></div></div></div>
+    <MetricStrip :items="cards" />
     <div class="chart-grid">
       <section class="chart-card"><h3>各阶段完成情况</h3><div ref="stageChartRef" class="chart-box" /></section>
       <section class="chart-card"><h3>学生进度分布</h3><div class="donut-wrap"><div class="donut-box"><div ref="distChartRef" class="chart-box" /><div class="donut-center"><strong>{{ summary.student_total }}</strong><small>学生总数</small></div></div><div class="donut-legend"><div v-for="d in distribution" :key="d.name" class="legend-row"><i :style="{ background: d.color }" /><span>{{ d.name }}</span><b>{{ d.value }}</b></div></div></div></section>
@@ -343,22 +344,22 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.progress-page { min-width:0; }.stat-cards { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; margin-bottom:12px; }
-.stat-card,.chart-card,.filter-card,.table-card { background:#fff; border-radius:8px; box-shadow:0 1px 4px rgba(15,46,93,.06); }
-.stat-card { display:flex; align-items:center; gap:12px; padding:16px; min-width:0; }.stat-icon { width:42px; height:42px; border-radius:10px; display:grid; place-items:center; flex-shrink:0; }.stat-icon svg { width:22px; height:22px; }.stat-label { color:#8a97ad; font-size:12px; }.stat-num { font-size:24px; font-weight:700; color:#1f2d3d; }
+.progress-page { min-width:0; }
+.chart-card,.filter-card,.table-card { background:#fff; border-radius:8px; box-shadow:0 1px 4px rgb(24 41 88 / 5%); }
+
 .chart-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-bottom:12px; }.chart-card { padding:16px; min-width:0; }.chart-card h3 { margin:0 0 8px; font-size:15px; }.chart-box { width:100%; height:220px; }
-.donut-wrap { display:flex; align-items:center; gap:12px; }.donut-box { width:55%; position:relative; min-width:0; }.donut-center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none; }.donut-center strong { font-size:26px; }.donut-center small { color:#8a97ad; }.donut-legend { flex:1; }.legend-row { display:flex; align-items:center; gap:6px; font-size:12px; padding:4px 0; }.legend-row i { width:8px; height:8px; border-radius:50%; }.legend-row span { flex:1; }.legend-row b { font-weight:600; }
-.filter-card { padding:18px; margin-bottom:12px; }.filter-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }.filter-grid label { display:grid; gap:7px; min-width:0; font-size:13px; color:#3b4a5f; }.filter-grid :deep(.el-select),.filter-grid :deep(.el-input) { width:100%; }.filter-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
-.table-card { padding:14px; min-width:0; }.tab-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; border-bottom:1px solid #ebeef5; }.tabs { display:flex; gap:18px; overflow-x:auto; }.tab { border:0; background:transparent; white-space:nowrap; cursor:pointer; color:#5a6b80; padding:8px 2px 10px; }.tab.active { color:#1878fd; border-bottom:2px solid #1878fd; font-weight:600; }.tab-actions { display:flex; gap:8px; }.scope-note { color:#8a97ad; font-size:12px; }.pg-table :deep(thead th) { background:#fafaf8; color:#52525b; font-size:12px; }
+.donut-wrap { display:flex; align-items:center; gap:12px; }.donut-box { width:55%; position:relative; min-width:0; }.donut-center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none; }.donut-center strong { font-size:26px; }.donut-center small { color:var(--gx-text-sub); }.donut-legend { flex:1; }.legend-row { display:flex; align-items:center; gap:6px; font-size:12px; padding:4px 0; }.legend-row i { width:8px; height:8px; border-radius:50%; }.legend-row span { flex:1; }.legend-row b { font-weight:600; }
+.filter-card { padding:18px; margin-bottom:12px; }.filter-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }.filter-grid label { display:grid; gap:7px; min-width:0; font-size:13px; color:var(--gx-text-body); }.filter-grid :deep(.el-select),.filter-grid :deep(.el-input) { width:100%; }.filter-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+.table-card { padding:14px; min-width:0; }.tab-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; border-bottom:1px solid var(--gx-border); }.tabs { display:flex; gap:18px; overflow-x:auto; }.tab { border:0; background:transparent; white-space:nowrap; cursor:pointer; color:var(--gx-text-body); padding:8px 2px 10px; }.tab.active { color:var(--gx-primary); border-bottom:2px solid var(--gx-primary); font-weight:600; }.tab-actions { display:flex; gap:8px; }.scope-note { color:var(--gx-text-sub); font-size:12px; }.pg-table :deep(thead th) { background:var(--gx-surface-subtle); color:var(--gx-text-body); font-size:12px; }
 .pg-table :deep(thead th .cell) { white-space:nowrap; padding:0 6px; }
 .pg-table :deep(td) { font-size:12px; }
 .pg-table :deep(td .cell) { white-space:normal; line-height:1.45; padding:0 6px; }
 .cell-stack { display:flex; flex-direction:column; gap:1px; }
 .cell-stack.center { align-items:center; }
-.cell-stack small { font-size:11px; color:#71717a; font-variant-numeric:tabular-nums; }
+.cell-stack small { font-size:11px; color:var(--gx-text-sub); font-variant-numeric:tabular-nums; }
 .wrap-text { word-break:break-word; }
-.status-tag { display:inline-block; padding:2px 8px; border-radius:5px; white-space:nowrap; font-size:11.5px; font-weight:500; }.s-normal { color:#1b5e4a; background:#edf5f1; }.s-pending { color:#925b0a; background:#fdf6e7; }.s-failed { color:#9f2831; background:#fceef0; }.s-done { color:#1b5e4a; background:#edf5f1; }
-.pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; padding-top:12px; font-size:12px; color:#8a97ad; }.progress-mobile-list { display:none; }.remind-content { margin-top:12px; }
-@media (max-width:1200px) { .stat-cards { grid-template-columns:repeat(2,minmax(0,1fr)); }.chart-grid { grid-template-columns:1fr; }.filter-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@media (max-width:640px) { .stat-cards,.filter-grid { grid-template-columns:1fr; }.pg-table { display:none; }.progress-mobile-list { display:grid; gap:12px; }.progress-mobile-item { padding:14px; border:1px solid #e5eaf2; border-radius:8px; min-width:0; }.mobile-top { display:flex; align-items:center; gap:8px; }.mobile-top strong { flex:1; min-width:0; overflow-wrap:anywhere; }.mobile-top small,.mobile-meta { font-size:12px; color:#8995a7; font-weight:400; }.mobile-top .status-tag { flex-shrink:0; }.progress-mobile-item p { overflow-wrap:anywhere; line-height:1.5; }.mobile-actions { display:flex; gap:12px; }.mobile-empty { padding:20px; text-align:center; color:#8995a7; }.tab-actions { width:100%; } }
+.status-tag { display:inline-block; padding:2px 8px; border-radius:5px; white-space:nowrap; font-size:11.5px; font-weight:500; }.s-normal { color:var(--gx-primary); background:var(--gx-primary-light); }.s-pending { color:var(--gx-warning); background:var(--gx-warning-bg); }.s-failed { color:var(--gx-danger); background:var(--gx-danger-bg); }.s-done { color:var(--gx-primary); background:var(--gx-primary-light); }
+.pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; padding-top:12px; font-size:12px; color:var(--gx-text-sub); }.progress-mobile-list { display:none; }.remind-content { margin-top:12px; }
+@media (max-width:1200px) { .chart-grid { grid-template-columns:1fr; }.filter-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:640px) { .filter-grid { grid-template-columns:1fr; }.pg-table { display:none; }.progress-mobile-list { display:grid; gap:12px; }.progress-mobile-item { padding:14px; border:1px solid #e5eaf2; border-radius:8px; min-width:0; }.mobile-top { display:flex; align-items:center; gap:8px; }.mobile-top strong { flex:1; min-width:0; overflow-wrap:anywhere; }.mobile-top small,.mobile-meta { font-size:12px; color:var(--gx-text-sub); font-weight:400; }.mobile-top .status-tag { flex-shrink:0; }.progress-mobile-item p { overflow-wrap:anywhere; line-height:1.5; }.mobile-actions { display:flex; gap:12px; }.mobile-empty { padding:20px; text-align:center; color:var(--gx-text-sub); }.tab-actions { width:100%; } }
 </style>

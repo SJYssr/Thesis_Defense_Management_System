@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import MetricStrip from '@/components/MetricStrip.vue'
+import { Calendar, User, DocumentChecked, Warning, Clock, FolderChecked } from '@element-plus/icons-vue'
 import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
 import { useCreateIntent } from '@/utils/useCreateIntent'
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
@@ -470,18 +472,14 @@ onMounted(async () => {
 <template>
   <div class="page-wrap">
     <!-- 统计 -->
-    <div class="stat-cards">
-      <div class="stat-card" v-for="c in [
-        { label: '有效场次', value: effectiveTotal },
-        { label: '已排学生', value: stats.assigned_total ?? '—' },
-        { label: '待评审席位', value: stats.pending_review ?? '—' },
-        { label: '未分配评委场次', value: stats.sessions_no_examiner ?? '—' },
-        { label: '延期人数', value: stats.postponed ?? '—' },
-        { label: '归档完成率', value: stats.archive_rate != null ? stats.archive_rate + '%' : '—' },
-      ]" :key="c.label">
-        <div class="stat-label">{{ c.label }}</div><div class="stat-num">{{ c.value }}</div>
-      </div>
-    </div>
+    <MetricStrip :items="[
+      { label: '有效场次', value: effectiveTotal, icon: Calendar },
+      { label: '已排学生', value: stats.assigned_total, icon: User, tone: 'ok' },
+      { label: '待评审席位', value: stats.pending_review, icon: DocumentChecked, tone: 'warn' },
+      { label: '未分配评委场次', value: stats.sessions_no_examiner, icon: Warning, tone: 'alert' },
+      { label: '延期人数', value: stats.postponed, icon: Clock, tone: 'warn' },
+      { label: '归档完成率', value: stats.archive_rate, unit: '%', icon: FolderChecked, tone: 'violet' },
+    ]" />
 
     <div class="table-card">
       <div class="tab-bar">
@@ -827,28 +825,25 @@ onMounted(async () => {
 .enroll-notice { margin: 12px 0 16px; }
 .enroll-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
 .enroll-actions .el-button { margin-left: 0; }
-.stat-cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 14px; margin-bottom: 18px; }
-.stat-card { background: #fff; border-radius: 10px; padding: 14px 18px; box-shadow: 0 1px 4px rgba(30, 60, 114, 0.06); }
-.stat-label { font-size: 12px; color: #909399; }
-.stat-num { font-size: 22px; font-weight: 600; color: #1878fd; margin-top: 4px; }
+
 .filter-row { display: flex; gap: 12px; margin-bottom: 14px; }
 .session-cards { display: flex; flex-direction: column; gap: 10px; }
-.session-item { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border: 1px solid #ebeef5; border-radius: 10px; cursor: pointer; }
-.session-item:hover { border-color: #1878fd; }
+.session-item { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border: 1px solid var(--gx-border); border-radius: 10px; cursor: pointer; }
+.session-item:hover { border-color: var(--gx-primary); }
 .session-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .session-actions .el-button + .el-button { margin-left: 0; }
-.s-date { text-align: center; color: #1878fd; min-width: 52px; }
+.s-date { text-align: center; color: var(--gx-primary); min-width: 52px; }
 .s-date .d { font-size: 16px; font-weight: 700; }
 .s-date .t { font-size: 12px; }
 .s-main { flex: 1; }
 .s-title { display: flex; gap: 8px; align-items: center; font-size: 14px; }
-.s-meta { font-size: 12px; color: #909399; margin-top: 4px; }
+.s-meta { font-size: 12px; color: var(--gx-text-sub); margin-top: 4px; }
 .s-meta .changed { color: #e6a23c; }
 .drawer-meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; margin-bottom: 8px; }
 .block-title { font-weight: 600; font-size: 14px; margin: 18px 0 10px; }
 .member-rows { font-size: 13px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .ex-item { display: inline-flex; align-items: center; gap: 4px; }
-.muted { color: #909399; font-size: 12px; }
+.muted { color: var(--gx-text-sub); font-size: 12px; }
 .person-search, .role-select { display: flex; align-items: center; gap: 10px; }
 .person-list { min-height: 78px; margin: 12px 0; }
 .person-option { display: flex; align-items: center; gap: 8px; padding: 7px 0; cursor: pointer; }
@@ -856,9 +851,9 @@ onMounted(async () => {
 .role-select { margin-top: 12px; }
 .drawer-actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 6px; }
 .elig-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-@media (max-width: 900px) { .stat-cards { grid-template-columns: repeat(3, 1fr); } }
+
 @media (max-width: 640px) {
-  .stat-cards { grid-template-columns: repeat(2, 1fr); }
+
   .session-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
   .s-title { flex-wrap: wrap; }
   .s-main { overflow-wrap: anywhere; }

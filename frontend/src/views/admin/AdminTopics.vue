@@ -7,18 +7,7 @@
       <span class="crumb current">题目信息</span>
     </div>
 
-    <!-- 统计卡 -->
-    <div class="stat-cards">
-      <div v-for="c in statCards" :key="c.label" class="stat-card">
-        <div class="stat-icon" :style="{ background: c.bg, color: c.color }">
-          <svg viewBox="0 0 24 24" fill="currentColor" v-html="c.icon" />
-        </div>
-        <div class="stat-info">
-          <div class="stat-num">{{ c.value }}</div>
-          <div class="stat-label">{{ c.label }}</div>
-        </div>
-      </div>
-    </div>
+    <MetricStrip :items="statCards" />
 
     <!-- 筛选区 -->
     <div class="filter-card">
@@ -217,10 +206,11 @@
 </template>
 
 <script setup lang="ts">
+import MetricStrip from '@/components/MetricStrip.vue'
+import { Files, CircleCheck, EditPen, User, School } from '@element-plus/icons-vue'
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { STAT_ICONS } from '@/components/statIcons'
 import { topicApi } from '@/api/business'
 import { useReviewTarget } from '@/utils/useReviewTarget'
 import { usePagedList } from '@/utils/usePagedList'
@@ -259,11 +249,11 @@ const { page, pageSize, rows, total, rowOffset, loading, load, reload, search: o
   usePagedList<TopicItem>(topicApi.adminList, filterParams, 10)
 const filteredMajors = computed(() => majorOptions.value.filter(m => !query.college_id || m.college_id === query.college_id))
 const statCards = computed(() => [
-  { label: '题目总数', value: summary.total, icon: STAT_ICONS.doc, color: '#2563eb', bg: '#d7f0fe' },
-  { label: '已发布题目', value: summary.published, icon: STAT_ICONS.doc, color: '#22c55e', bg: '#ddfef0' },
-  { label: '待发布题目', value: summary.draft, icon: STAT_ICONS.doc, color: '#f59e0b', bg: '#fef5ea' },
-  { label: '关联教师数', value: summary.teacher_count, icon: STAT_ICONS.person, color: '#ef4444', bg: '#fee7ed' },
-  { label: '涉及专业数', value: summary.major_count, icon: STAT_ICONS.doc, color: '#8b5cf6', bg: '#edeafd' },
+  { label: '题目总数', value: summary.total, icon: Files },
+  { label: '已发布题目', value: summary.published, icon: CircleCheck, tone: 'ok' },
+  { label: '待发布题目', value: summary.draft, icon: EditPen, tone: 'warn' },
+  { label: '关联教师数', value: summary.teacher_count, icon: User, tone: 'violet' },
+  { label: '涉及专业数', value: summary.major_count, icon: School },
 ])
 const statusLabels: Record<string, string> = {
   PUBLISHED: '已发布', DRAFT: '待发布', CLOSED: '已关闭', PROPOSED: '待导师审批',
@@ -432,61 +422,16 @@ onMounted(() => Promise.all([
   margin-bottom: 10px;
   font-size: 13px;
 }
-.crumb { color: #8a97ad; }
-.crumb.current { color: #3b4a5f; font-weight: 500; }
-.sep { color: #c2cbd8; }
-
-/* 统计卡 */
-.stat-cards {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.stat-card {
-  background: #fff;
-  border-radius: 8px;
-  padding: 12px 10px;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
-  min-height: 88px;
-}
-.stat-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.stat-icon svg { width: 22px; height: 22px; }
-.stat-info { flex: 1; min-width: 0; }
-.stat-num {
-  font-size: 24px;
-  font-weight: 700;
-  color: #1f2d3d;
-  font-family: 'DIN Alternate', 'Helvetica Neue', sans-serif;
-  line-height: 1.15;
-}
-.stat-label {
-  font-size: 12.5px;
-  color: #8a97ad;
-  margin-top: 2px;
-}
-.stat-trend {
-  font-size: 11.5px;
-  margin-top: 6px;
-}
+.crumb { color: var(--gx-text-sub); }
+.crumb.current { color: var(--gx-text-body); font-weight: 500; }
+.sep { color: var(--gx-border-strong); }
 
 /* 筛选区 */
 .filter-card {
   background: #fff;
   border-radius: 8px;
   padding: 12px 14px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
   margin-bottom: 12px;
 }
 .filter-row {
@@ -503,7 +448,7 @@ onMounted(() => Promise.all([
 .filter-item.grow { flex: 1; min-width: 0; }
 .filter-label {
   font-size: 13px;
-  color: #5a6b80;
+  color: var(--gx-text-body);
   white-space: nowrap;
 }
 .filter-input { width: 220px; }
@@ -517,7 +462,7 @@ onMounted(() => Promise.all([
   background: #fff;
   border-radius: 8px;
   padding: 12px 14px 8px;
-  box-shadow: 0 1px 4px rgba(15, 46, 93, 0.06);
+  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
 }
 .table-toolbar {
   display: flex;
@@ -526,10 +471,10 @@ onMounted(() => Promise.all([
   margin-bottom: 10px;
 }
 .toolbar-left { display: flex; gap: 8px; }
-.export-btn { border: 1px solid #dcdfe6; color: #5a6b80; }
+.export-btn { border: 1px solid var(--gx-border); color: var(--gx-text-body); }
 .topic-table :deep(thead th) {
-  background: #fafaf8;
-  color: #52525b;
+  background: var(--gx-surface-subtle);
+  color: var(--gx-text-body);
   font-weight: 600;
   font-size: 12px;
   padding: 8px 0;
@@ -537,20 +482,20 @@ onMounted(() => Promise.all([
 .topic-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
 .topic-table :deep(td) {
   font-size: 12.5px;
-  color: #3f3f46;
+  color: var(--gx-text-body);
   padding: 8px 0;
 }
 .topic-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
 .topic-table :deep(.el-button + .el-button) { margin-left: 6px; }
 .topic-title {
-  color: #18181b;
+  color: var(--gx-text-main);
   font-weight: 500;
   word-break: break-word;
 }
 .org-cell { display: flex; flex-direction: column; gap: 1px; }
-.org-main { color: #27272a; font-size: 12px; }
-.org-sub { color: #71717a; font-size: 11px; }
-.date-cell { font-size: 12px; color: #71717a; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.org-main { color: var(--gx-text-main); font-size: 12px; }
+.org-sub { color: var(--gx-text-sub); font-size: 11px; }
+.date-cell { font-size: 12px; color: var(--gx-text-sub); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* 类型标签 */
 .type-tag {
@@ -560,11 +505,11 @@ onMounted(() => Promise.all([
   font-size: 11px;
   line-height: 18px;
 }
-.t-blue { color: #1878fd; background: #e3effe; }
+.t-blue { color: var(--gx-primary); background: #e3effe; }
 .t-cyan { color: #0e7490; background: #dcf5fb; }
 .t-green { color: #0e9f6e; background: #def7ec; }
-.t-purple { color: #7c3aed; background: #ede9fe; }
-.t-gray { color: #64748b; background: #eef1f5; }
+.t-purple { color: var(--gx-purple); background: #ede9fe; }
+.t-gray { color: var(--gx-text-sub); background: var(--gx-border); }
 
 /* 状态标签 */
 .status-tag {
@@ -574,8 +519,8 @@ onMounted(() => Promise.all([
   font-size: 11px;
   line-height: 18px;
 }
-.s-pending { color: #e67e22; background: #fdf1e3; }
-.s-published { color: #27ae60; background: #e4f7ec; }
+.s-pending { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.s-published { color: var(--gx-success); background: var(--gx-success-bg); }
 
 /* 分页 */
 .pagination-bar {
@@ -585,7 +530,7 @@ onMounted(() => Promise.all([
 }
 .page-total {
   font-size: 12px;
-  color: #8a97a8;
+  color: var(--gx-text-sub);
   margin-right: 12px;
 }
 .page-size { width: 96px; margin-right: 12px; }
@@ -594,15 +539,15 @@ onMounted(() => Promise.all([
 .s-closed { color: #7a869a; background: #f1f3f6; }
 .detail-text {
   white-space: pre-wrap;
-  color: #606266;
-  background: #f8fafc;
+  color: var(--gx-text-body);
+  background: var(--gx-surface-subtle);
   border-radius: 6px;
   padding: 12px;
   margin: 0;
   line-height: 1.7;
 }
 @media (max-width: 900px) {
-  .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
   .filter-row { flex-wrap: wrap; }
   .filter-item { flex: 1 1 220px; min-width: 0; }
   .filter-item.grow { flex: 1 1 220px; }
@@ -611,8 +556,7 @@ onMounted(() => Promise.all([
   .toolbar-left { flex-wrap: wrap; }
 }
 @media (max-width: 600px) {
-  .stat-cards { grid-template-columns: minmax(0, 1fr); }
-  .stat-card { min-height: 70px; align-items: center; }
+
   .filter-item { flex-basis: 100%; }
   .filter-actions { margin-left: 0; }
   .table-card { overflow: hidden; }
