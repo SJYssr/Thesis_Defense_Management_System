@@ -1,8 +1,8 @@
 <template>
   <div class="material-page">
     <ReviewQueue mode="material" title="毕业材料" :items="items" :list="list"
-      :selected-count="selected.length" :batching="batching" @open="openDetail"
-      @select="onSelectionChange" @batch="batch(selected, $event)" />
+      v-model:selected="selected" :batching="batching" @open="openDetail"
+      @batch="batch(selected, $event)" />
 
     <el-dialog v-model="detailVisible" title="毕业材料详情" width="780px" append-to-body destroy-on-close class="detail-dialog review-dialog">
       <div v-if="detailFailed" role="status">详情加载失败。<el-button link type="primary" @click="retry">重试</el-button></div>
@@ -104,7 +104,6 @@ const items = computed(() => rows.value.map((row, index) => ({
 
 const selected = ref<MaterialSubmission[]>([])
 
-function onSelectionChange(sel: MaterialSubmission[]) { selected.value = sel }
 
 const { visible: detailVisible, detail: current, failed: detailFailed, openReview: openDetail,
   retry, comment, previous, reviewing, review, batching, batch } = useMaterialReview('teacher', async (id, signal) => {

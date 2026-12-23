@@ -1,8 +1,8 @@
 <template>
   <div class="stage-page">
     <ReviewQueue mode="stage" :title="STAGE_CN[stage]" :items="items" :list="list"
-      :selected-count="selected.length" :admin="isAdmin" @open="openDetail"
-      @select="onSelectionChange" @batch="onBatch">
+      v-model:selected="selected" :admin="isAdmin" :batching="batching" @open="openDetail"
+      @batch="onBatch">
       <template #actions>
         <ReportTemplateButton v-if="stage === 'opening'" kind="opening" />
       </template>
@@ -122,7 +122,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useReviewDetail } from '@/utils/useReviewDetail'
-import { useReviewList } from '@/utils/reviewList'
+import { useReviewBatch, useReviewList } from '@/utils/reviewList'
 import { stageApi, type StageDecision } from '@/api/business'
 import { legacyStageFields } from '@/utils/stageFields'
 import ReportDocument from '@/components/ReportDocument.vue'
@@ -198,7 +198,6 @@ function appendSuggestion(text: string) {
 const reviewing = ref(false)
 const selected = ref<any[]>([])
 
-function onSelectionChange(sel: any[]) { selected.value = sel }
 
 const { visible: detailVisible, detail: current, failed: detailFailed, open, retry } = useReviewDetail(async (id, signal) => {
   const res = await (isAdmin.value ? stageApi.adminDetail(stage.value, id, signal) : stageApi.teacherDetail(stage.value, id, signal))
@@ -264,7 +263,7 @@ async function review(action: StageDecision) {
   }
 }
 
-async function onBatch(approve: boolean) {
+const { batching, onBatch } = useReviewBatch(list, async (approve, isCurrent) => {
   const pending = selected.value.filter(s => s.status === 'SUBMITTED')
   if (!pending.length) { ElMessage.warning('请先勾选待审核的提交'); return }
   let commentText: string | undefined
@@ -280,18 +279,19 @@ async function onBatch(approve: boolean) {
     approve ? '批量通过' : '批量驳回',
     { type: approve ? 'success' : 'warning' },
   )
+  if (!isCurrent()) return
   const results = await Promise.allSettled(pending.map(s => (isAdmin.value
     ? (approve ? stageApi.adminApprove(stage.value, s.id, commentText, s.current_version) : stageApi.adminReject(stage.value, s.id, commentText, 'reject', s.current_version))
     : (approve ? stageApi.approve(stage.value, s.id, commentText, s.current_version) : stageApi.reject(stage.value, s.id, commentText, 'reject', s.current_version)))))
   const success = results.filter(r => r.status === 'fulfilled').length
   ElMessage[success === pending.length ? 'success' : 'warning'](
     `成功${approve ? '通过' : '驳回'} ${success}/${pending.length} 份提交`)
-  await refresh()
-}
+  if (isCurrent()) await refresh()
+})
 
 onMounted(refresh)
 
-useReviewTarget(() => detailVisible.value || reviewing.value, openDetail)
+useReviewTarget(() => detailVisible.value || reviewing.value || batching.value, openDetail)
 </script>
 
 <style scoped>

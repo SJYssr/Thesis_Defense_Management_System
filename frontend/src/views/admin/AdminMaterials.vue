@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { useReviewTarget } from '@/utils/useReviewTarget'
+import RecordTable from '@/components/RecordTable.vue'
+import PageSelection from '@/components/PageSelection.vue'
 import StatusFilters from '@/components/StatusFilters.vue'
 import ResponsiveDateRangePicker from '@/components/ResponsiveDateRangePicker.vue'
 import FileDownload from '@/components/FileDownload.vue'
@@ -25,6 +27,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
 const selected = ref<MaterialRow[]>([])
+const selectable = computed(() => rows.value.filter(row => row.status === 'SUBMITTED'))
 const stats = ref({ total: 0, approved: 0, pending: 0, rejected: 0, not_submitted: 0 })
 const filters = ref<{ years: string[]; colleges: Option[]; majors: Option[]; teachers: Option[] }>({ years: [], colleges: [], majors: [], teachers: [] })
 const query = reactive({ year: '', collegeId: undefined as number | undefined, majorId: undefined as number | undefined,
@@ -100,10 +103,6 @@ watch(pageSize, () => {
 })
 watch(page, () => { load() })
 watch(() => query.collegeId, () => { query.majorId = undefined })
-function selectMobile(row: MaterialRow, checked: boolean) {
-  selected.value = checked ? [...selected.value.filter(item => item.id !== row.id), row]
-    : selected.value.filter(item => item.id !== row.id)
-}
 function csvCell(value: unknown) { return `"${String(value ?? '').replaceAll('"', '""')}"` }
 async function exportCsv() {
   const first = await materialApi.adminList(params({ page: 1, page_size: 100 }))
@@ -155,38 +154,51 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
         <label>指导教师<el-select v-model="query.teacherId" clearable placeholder="全部教师"><el-option v-for="t in filters.teachers" :key="t.id" :label="t.name" :value="t.id" /></el-select></label>
         <label>提交时间<ResponsiveDateRangePicker v-model="query.dateRange" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" /></label>
       </div>
-      <div v-if="selected.length" class="selected-bar">
-        <span>已选 {{ selected.length }} 项</span>
-        <el-button :loading="batching" type="primary" @click="batch(selected, true)">批量通过</el-button>
+      <div v-show="selectable.length" class="selected-bar" :class="{ 'has-selection': selected.length }">
+        <PageSelection v-model="selected" :rows="selectable" label="全选本页待审核" :disabled="loading || batching" />
+        <el-button v-if="selected.length" :loading="batching" :disabled="loading"
+          type="primary" @click="batch(selected, true)">批量通过</el-button>
       </div>
-      <el-table v-loading="loading" :data="rows" class="mat-table" @selection-change="(value: MaterialRow[]) => selected = value" empty-text="暂无符合条件的材料记录">
-        <el-table-column type="selection" width="38" :selectable="(row: MaterialRow) => row.status === 'SUBMITTED' && !batching" />
-        <el-table-column type="index" label="序号" width="44" align="center" :index="(i: number) => (page - 1) * pageSize + i + 1" />
-        <el-table-column label="学生" min-width="102">
-          <template #default="{ row }"><div class="cell-stack"><strong>{{ row.student_name }}</strong><small>{{ row.student_no }}</small></div></template>
-        </el-table-column>
-        <el-table-column label="学院 / 专业" min-width="130">
-          <template #default="{ row }"><div class="cell-stack"><span>{{ row.major_name || '—' }}</span><small>{{ row.college_name || '—' }}</small></div></template>
-        </el-table-column>
-        <el-table-column label="材料类型" width="90"><template #default="{ row }">{{ row.files.map((f: MaterialFile) => f.material_type_cn).join('、') || '未上传' }}</template></el-table-column>
-        <el-table-column label="文件名称" min-width="175"><template #default="{ row }"><span class="wrap-text">{{ row.files.map((f: MaterialFile) => f.original_name).join('、') || '—' }}</span></template></el-table-column>
-        <el-table-column label="提交时间" width="102" align="center"><template #default="{ row }"><div class="cell-stack center"><span>{{ row.submitted_at?.slice(0, 10) || '—' }}</span><small>{{ row.submitted_at?.replace('T', ' ').slice(11, 16) || '' }}</small></div></template></el-table-column>
-        <el-table-column label="审核状态" width="84" align="center"><template #default="{ row }"><span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending' : (row.status === 'DRAFT' || row.status === 'NOT_SUBMITTED') ? 's-missing' : 's-failed'">{{ row.status_cn }}</span></template></el-table-column>
-        <el-table-column prop="review_comment" label="评审意见" min-width="110">
-          <template #default="{ row }"><span class="wrap-text">{{ row.review_comment || '—' }}</span></template>
-        </el-table-column>
-        <el-table-column label="操作" width="86" align="center"><template #default="{ row }"><el-button link type="primary" size="small" @click="detail = row; detailVisible = true">查看</el-button><el-button v-if="row.status === 'SUBMITTED'" link type="primary" size="small" @click="openReview(row)">审核</el-button></template></el-table-column>
-      </el-table>
-      <div class="material-mobile-list">
-        <div v-if="!rows.length" class="mobile-empty">暂无符合条件的材料记录</div>
-        <article v-for="row in rows" :key="row.id" class="material-mobile-item">
-          <div class="mobile-top"><el-checkbox :model-value="selected.some(item => item.id === row.id)" :disabled="batching || row.status !== 'SUBMITTED'" @change="(checked: string | number | boolean) => selectMobile(row, Boolean(checked))" /><strong>{{ row.student_name }} <small>{{ row.student_no }}</small></strong><span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending' : row.status === 'DRAFT' ? 's-missing' : 's-failed'">{{ row.status_cn }}</span></div>
-          <p class="mobile-meta">{{ row.college_name || '学院未设置' }} · {{ row.major_name || '专业未设置' }} · {{ row.academic_year || '学年未设置' }}</p>
-          <p class="mobile-files">{{ row.files.map(f => f.original_name).join('、') || '暂无文件' }}</p>
-          <p class="mobile-meta">提交：{{ row.submitted_at?.replace('T', ' ').slice(0, 16) || '未提交' }}</p>
-          <div class="mobile-actions"><el-button link type="primary" @click="detail = row; detailVisible = true">查看材料</el-button><el-button v-if="row.status === 'SUBMITTED'" link type="primary" @click="openReview(row)">审核</el-button></div>
-        </article>
-      </div>
+      <RecordTable label="毕业材料" :rows="rows" row-key="id" :loading="loading" empty="暂无符合条件的材料记录"
+        :columns="[
+          { field: 'student', label: '学生', width: '16%', placement: 'title' },
+          { field: 'college', label: '学院 / 专业', width: '14%' },
+          { field: 'materials', label: '材料类型 / 文件名称', placement: 'wide' },
+          { field: 'time', label: '提交时间', width: '12%' },
+          { field: 'state', label: '审核状态', placement: 'status', width: '10%' },
+          { field: 'review_comment', label: '评审意见', width: '13%' },
+          { field: 'actions', label: '操作', width: '11%', placement: 'actions' },
+        ]">
+        <template #student="{ row, index }">
+          <div class="student-name">
+            <input v-if="row.status === 'SUBMITTED'" v-model="selected" type="checkbox" :value="row"
+              :disabled="batching || loading" :aria-label="'选择' + row.student_name + '的材料'" />
+            <span v-else>{{ (page - 1) * pageSize + index + 1 }}</span>
+            <div>{{ row.student_name }}<small>{{ row.student_no }}</small></div>
+          </div>
+        </template>
+        <template #college="{ row }">
+          <div class="cell-stack">{{ row.major_name || '—' }}<small>{{ row.college_name || '—' }} · {{ row.academic_year || '—' }}</small></div>
+        </template>
+        <template #materials="{ row }">
+          <div v-for="file in row.files" :key="file.id" class="cell-stack filename">
+            <span>{{ file.original_name }}</span>
+            <small>{{ file.material_type_cn }}</small>
+          </div>
+          <span v-if="!row.files.length">暂无文件</span>
+        </template>
+        <template #time="{ row }">
+          <div class="cell-stack">{{ row.submitted_at?.slice(0, 10) || '—' }}<small>{{ row.submitted_at?.slice(11, 16) }}</small></div>
+        </template>
+        <template #state="{ row }">
+          <span class="status-tag" :class="row.status === 'APPROVED' ? 's-passed' : row.status === 'SUBMITTED' ? 's-pending'
+            : ['DRAFT', 'NOT_SUBMITTED'].includes(row.status) ? 's-missing' : 's-failed'">{{ row.status_cn }}</span>
+        </template>
+        <template #actions="{ row }">
+          <el-button link type="primary" @click="detail = row; detailVisible = true">查看</el-button>
+          <el-button v-if="row.status === 'SUBMITTED'" link type="primary" :disabled="batching || loading" @click="openReview(row)">审核</el-button>
+        </template>
+      </RecordTable>
       <div class="pagination-bar"><span>共 {{ total }} 条数据</span><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[10, 20, 50]" layout="sizes, prev, pager, next" /></div>
     </div>
     <el-dialog v-model="detailVisible" :title="`${detail?.student_name || '学生'}的毕业材料`" width="620px">
@@ -233,7 +245,7 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
 }
 .materials-top, .selected-bar { justify-content: space-between; margin-bottom: 16px; }
-.selected-bar { background: var(--gx-wash); color: var(--gx-link); padding: 10px 14px; border-radius: 10px; }
+.selected-bar.has-selection { background: var(--gx-wash); color: var(--gx-link); padding: 10px 14px; border-radius: 10px; }
 .count-note { align-self: center; margin-left: auto; padding-bottom: 8px; font-size: 13px; color: var(--gx-text-sub); }
 .filters {
   display: grid; grid-template-columns: 1.3fr 1fr 1fr minmax(250px, 1.2fr);
@@ -243,28 +255,24 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
 .filters :deep(.el-select), .filters :deep(.el-input), .filters :deep(.el-date-editor) { width: 100%; min-width: 0; }
 .filter-controls { justify-content: flex-end; }
 .filter-controls .el-button { margin-left: 0; }
-.mat-table :deep(td .cell) { white-space: normal; line-height: 1.55; padding: 0 8px; }
+.student-name { display: flex; gap: 10px; align-items: center; }
+.student-name input, .student-name > span { flex-shrink: 0; width: 16px; height: 16px; margin: 0; }
+.student-name input { accent-color: var(--gx-primary); }
+.student-name > span { font-size: 12px; line-height: 16px; text-align: center; color: var(--gx-text-sub); }
+.filename + .filename { margin-top: 8px; }
+.filename span { color: var(--gx-text-main); font-weight: 500; }
 .cell-stack { display:flex; flex-direction:column; gap:1px; }
-.cell-stack.center { align-items:center; }
-.cell-stack small { font-size:11px; color:var(--gx-text-sub); font-variant-numeric:tabular-nums; }
-.wrap-text { word-break:break-word; }
+.cell-stack small { font-size:12px; color:var(--gx-text-sub); font-variant-numeric:tabular-nums; }
 .status-tag { display:inline-block; padding:2px 8px; border-radius:5px; font-size:11.5px; font-weight:500; white-space:nowrap; }
 .s-pending { color:var(--gx-warning); background:var(--gx-warning-bg); }.s-passed { color:var(--gx-success); background:var(--gx-success-bg); }.s-failed { color:var(--gx-danger); background:var(--gx-danger-bg); }.s-missing { color:var(--gx-text-sub); background:var(--gx-page-bg); }
 .pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; padding-top:12px; color:var(--gx-text-sub); font-size:12px; flex-wrap:wrap; }
 .detail-file { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid var(--gx-border); overflow-wrap:anywhere; }
 .detail-file a { flex-shrink:0; }
-.material-mobile-list { display:none; }
 @media (max-width: 1150px) { .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width:640px) {
   .filters { grid-template-columns: minmax(0, 1fr); }
   .filter-controls { justify-content: start; gap: 6px; }
   .filter-controls .el-button { padding-inline: 10px; }
   .count-note { flex-basis: 100%; font-size: 12px; padding-bottom: 8px; }
-  .mat-table { display:none; }.material-mobile-list { display:grid; gap:12px; }
-  .material-mobile-item { border:1px solid #e5eaf2; border-radius:8px; padding:14px; min-width:0; }
-  .mobile-top { display:flex; align-items:center; gap:8px; }.mobile-top strong { flex:1; min-width:0; overflow-wrap:anywhere; }
-  .mobile-top small, .mobile-meta { color:var(--gx-text-sub); font-weight:400; font-size:12px; }
-  .mobile-top .status-tag { flex-shrink:0; }.mobile-files { overflow-wrap:anywhere; line-height:1.5; }
-  .mobile-actions { display:flex; gap:12px; }.mobile-empty { color:var(--gx-text-sub); text-align:center; padding:20px; }
 }
 </style>

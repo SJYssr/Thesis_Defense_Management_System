@@ -64,3 +64,24 @@ export function useReviewList(loader: ReviewLoader, busy: () => boolean, initial
   onScopeDispose(() => clearTimeout(timer))
   return { ...list, query, counts, search, keywordChanged, chooseStatus, reset, refresh, deferred }
 }
+
+/** 批量确认只在原列表仍生效时执行，取消对话框不提交。 */
+export function useReviewBatch(list: ReturnType<typeof useReviewList>,
+  execute: (approve: boolean, isCurrent: () => boolean) => Promise<void>) {
+  const batching = shallowRef(false)
+  let active = true
+  onScopeDispose(() => { active = false })
+  async function onBatch(approve: boolean) {
+    if (!active || batching.value || list.loading.value) return
+    const rows = list.rows.value
+    batching.value = true
+    try {
+      await execute(approve, () => active && !list.loading.value && rows === list.rows.value)
+    } catch (error) {
+      if (error !== 'cancel' && error !== 'close') throw error
+    } finally {
+      batching.value = false
+    }
+  }
+  return { batching, onBatch }
+}

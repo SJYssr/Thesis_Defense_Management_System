@@ -1,8 +1,8 @@
 <template>
   <div class="selection-page">
     <ReviewQueue mode="selection" title="选题申请" :items="items" :list="list"
-      :selected-count="selected.length" :admin="isAdmin" @open="openDetail"
-      @select="onSelectionChange" @batch="onBatch">
+      v-model:selected="selected" :admin="isAdmin" :batching="batching" @open="openDetail"
+      @batch="onBatch">
       <template #actions>
         <el-button @click="openChangeDrawer">
           换题 / 改题审批
@@ -89,7 +89,7 @@ import { useReviewTarget } from '@/utils/useReviewTarget'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { useReviewList } from '@/utils/reviewList'
+import { useReviewBatch, useReviewList } from '@/utils/reviewList'
 import { selectionApi, topicChangeApi } from '@/api/business'
 
 const changeDrawerVisible = ref(false)
@@ -166,7 +166,6 @@ const comment = ref('')
 const reviewing = ref(false)
 const selected = ref<any[]>([])
 
-function onSelectionChange(sel: any[]) { selected.value = sel }
 
 function openDetail(row: any) {
   current.value = {
@@ -223,7 +222,7 @@ async function review(approve: boolean) {
   }
 }
 
-async function onBatch(approve: boolean) {
+const { batching, onBatch } = useReviewBatch(list, async (approve, isCurrent) => {
   const pending = selected.value.filter(s => s.status === 'PENDING')
   if (!pending.length) { ElMessage.warning('请先勾选待审核的申请'); return }
   const proposed = new Map<number, number>()
@@ -250,6 +249,7 @@ async function onBatch(approve: boolean) {
     approve ? '批量通过' : '批量驳回',
     { type: approve ? 'success' : 'warning' },
   )
+  if (!isCurrent()) return
   const results = await Promise.allSettled(pending.map(s =>
     isAdmin.value
       ? (approve ? selectionApi.adminApprove(s.id, commentText) : selectionApi.adminReject(s.id, commentText))
@@ -257,10 +257,10 @@ async function onBatch(approve: boolean) {
   const success = results.filter(r => r.status === 'fulfilled').length
   ElMessage[success === pending.length ? 'success' : 'warning'](
     `成功${approve ? '通过' : '驳回'} ${success}/${pending.length} 条申请`)
-  await refresh()
-}
+  if (isCurrent()) await refresh()
+})
 
 onMounted(() => { void refresh(); void loadChanges() })
 
-useReviewTarget(() => detailVisible.value || reviewing.value, openDetail, listLoader)
+useReviewTarget(() => detailVisible.value || reviewing.value || batching.value, openDetail, listLoader)
 </script>
