@@ -111,8 +111,8 @@ defineExpose({ open })
 </script>
 
 <style scoped>
-.context { margin: 0 0 16px; padding: 12px; border-radius: 8px; background: #edf5f1; color: #235946; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.context { margin: 0 0 16px; padding: 12px; border-radius: 8px; background: var(--gx-wash); color: var(--gx-navy); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .context p { margin: 4px 0 0; max-height: 80px; overflow: auto; white-space: pre-line; }
-.context .last { color: #52645d; border-top: 1px solid #cedfd8; padding-top: 6px; margin-top: 8px; }
+.context .last { color: var(--gx-text-body); border-top: 1px solid var(--gx-primary-border); padding-top: 6px; margin-top: 8px; }
 .el-alert { margin-bottom: 16px; }
 </style>

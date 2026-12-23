@@ -2,136 +2,125 @@
   <div class="progress-page">
     <MetricStrip :items="statCards" :active="query.risk_level" @select="chooseRisk" />
 
-    <!-- 主体两栏 -->
-    <div class="review-layout">
-      <div class="review-main">
-        <!-- 筛选区 -->
-        <div class="filter-card">
-          <div class="filter-row">
-            <div class="filter-item grow">
-              <span class="filter-label">学生姓名</span>
-              <el-input v-model="query.keyword" placeholder="姓名 / 学号" clearable class="filter-input" @input="onKeyword" @keyup.enter="onSearch" />
-            </div>
-            <div class="filter-item">
-              <span class="filter-label">当前阶段</span>
-              <el-select v-model="query.stage" class="filter-select" clearable @change="onSearch" placeholder="全部阶段">
-                <el-option v-for="s in STAGE_OPTIONS" :key="s.value" :label="s.label" :value="s.value" />
-              </el-select>
-            </div>
-            <div class="filter-item">
-              <span class="filter-label">进度状态</span>
-              <el-select v-model="query.risk_level" class="filter-select" clearable @change="onSearch" placeholder="全部状态">
-                <el-option label="正常" value="NORMAL" />
-                <el-option label="进度滞后" value="WARNING" />
-                <el-option label="严重滞后" value="HIGH" />
-              </el-select>
-            </div>
-            <div class="filter-actions">
-              <el-button type="primary" @click="onSearch"><el-icon><Search /></el-icon>&nbsp;查询</el-button>
-              <el-button class="reset-btn" @click="onReset"><el-icon><Refresh /></el-icon>&nbsp;重置</el-button>
-            </div>
+    <div class="review-main">
+      <!-- 筛选区 -->
+      <div class="filter-card">
+        <div class="filter-row">
+          <div class="filter-item grow">
+            <el-input :prefix-icon="Search" aria-label="学生姓名或学号" v-model="query.keyword" placeholder="搜索学生姓名或学号" clearable class="filter-input" @input="onKeyword" @keyup.enter="onSearch" />
           </div>
-        </div>
-
-        <!-- 表格卡 -->
-        <div class="table-card">
-          <div class="legend-row">
-            <button type="button" class="queue-toggle" :aria-pressed="query.awaiting" @click="toggleQueue">
-              待我批阅 · {{ counts.awaiting ?? '—' }} 人
-            </button>
-            <span v-if="query.awaiting" class="queue-hint">材料与周报按提交时间排序</span>
-            <span><i class="lg-dot lg-done" />已完成</span>
-            <span><i class="lg-dot lg-current" />进行中</span>
-            <span><i class="lg-dot lg-todo" />未开始</span>
-            <span class="legend-risk"><i class="lg-dot lg-warn" />滞后</span>
-            <span><i class="lg-dot lg-high" />严重滞后</span>
-          </div>
-
-          <el-table v-loading="loading" :data="items" class="prog-table" :empty-text="query.awaiting ? '当前筛选下没有待批阅记录' : '暂无符合条件的学生'">
-            <el-table-column prop="index" label="序号" width="44" align="center" />
-            <el-table-column label="学生" width="102">
-              <template #default="{ row }">
-                <div class="stu-cell">
-                  <span class="stu-name">{{ row.student_name || '—' }}</span>
-                  <span class="stu-no">{{ row.student_no || '—' }}</span>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column prop="topic_title" label="题目名称" min-width="165">
-              <template #default="{ row }">
-                <span class="topic-title">{{ row.topic_title || '暂未选题' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="7 阶段流程全景" min-width="268">
-              <template #default="{ row }">
-                <div v-if="row.lifecycle_steps?.length" class="matrix-trail">
-                  <el-tooltip
-                    v-for="s in row.lifecycle_steps"
-                    :key="s.key"
-                    :content="`${s.short_label}：${s.status_cn}`"
-                    placement="top"
-                  >
-                    <span class="mx-cell" :class="cellClass(s)">{{ s.short_label }}</span>
-                  </el-tooltip>
-                </div>
-                <span v-else class="topic-title">{{ row.current_stage_cn || '—' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="下一步" min-width="128">
-              <template #default="{ row }">
-                <router-link v-if="row.review_target" class="review-target" :to="row.review_target.route">
-                  批阅{{ row.review_target.label }} →
-                  <small v-if="row.review_target.count > 1">共 {{ row.review_target.count }} 项待批阅</small>
-                </router-link>
-                <span v-else-if="row.blockers?.length" class="blocker-text">{{ row.blockers[0] }}</span>
-                <span v-else class="blocker-ok">已达成</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="总体进度" width="104" align="center">
-              <template #default="{ row }">
-                <div class="bar-cell">
-                  <el-progress
-                    :percentage="row.progress_percent || 0" :stroke-width="7" :show-text="false"
-                    :color="barColor(row.risk_level)"
-                  />
-                  <span class="bar-num">{{ row.progress_percent || 0 }}%</span>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="进度状态" width="84" align="center">
-              <template #default="{ row }">
-                <div class="status-cell">
-                  <span class="status-tag" :class="riskClass(row.risk_level)">{{ riskCn(row.risk_level) }}</span>
-                  <span v-if="row.updated_at" class="cell-subdate">{{ fmtDate(row.updated_at).slice(5) }}</span>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="84" align="center">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openDetail(row)">查看</el-button>
-                <el-button link type="warning" size="small" @click="remind(row)">提醒</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-
-          <div class="pagination-bar">
-            <span class="page-total">共 {{ total }} 条数据</span>
-            <el-select v-model="pageSize" size="small" class="page-size" @change="onSearch">
-              <el-option label="10条/页" :value="10" />
-              <el-option label="20条/页" :value="20" />
+          <div class="filter-item">
+            <span class="filter-label">当前阶段</span>
+            <el-select v-model="query.stage" class="filter-select" aria-label="当前阶段" clearable @change="onSearch" placeholder="全部阶段">
+              <el-option v-for="s in STAGE_OPTIONS" :key="s.value" :label="s.label" :value="s.value" />
             </el-select>
-            <el-pagination
-              v-model:current-page="page" :page-size="pageSize" :total="total"
-              background layout="prev, pager, next, jumper" class="pager" @current-change="load"
-            />
+          </div>
+          <div class="filter-item">
+            <span class="filter-label">进度状态</span>
+            <el-select v-model="query.risk_level" class="filter-select" aria-label="进度状态" clearable @change="onSearch" placeholder="全部状态">
+              <el-option label="正常" value="NORMAL" />
+              <el-option label="进度滞后" value="WARNING" />
+              <el-option label="严重滞后" value="HIGH" />
+            </el-select>
+          </div>
+          <div class="filter-actions">
+            <el-button type="primary" @click="onSearch"><el-icon><Search /></el-icon>&nbsp;查询</el-button>
+            <el-button class="reset-btn" @click="onReset"><el-icon><Refresh /></el-icon>&nbsp;重置</el-button>
           </div>
         </div>
       </div>
 
+      <!-- 表格卡 -->
+      <div class="table-card">
+        <div class="legend-row">
+          <button type="button" class="queue-toggle" :aria-pressed="query.awaiting" @click="toggleQueue">
+            待我批阅 · {{ counts.awaiting ?? '—' }} 人
+          </button>
+          <span v-if="query.awaiting" class="queue-hint">材料与周报按提交时间排序</span>
+          <router-link v-if="enabled" class="analysis-link" to="/teacher/ai-progress">AI 进度分析 →</router-link>
+          <div class="legend-items">
+            <span><i class="lg-dot lg-done" />已完成</span>
+            <span><i class="lg-dot lg-current" />进行中</span>
+            <span><i class="lg-dot lg-todo" />未开始</span>
+            <span><i class="lg-dot lg-warn" />待审核</span>
+            <span><i class="lg-dot lg-high" />需处理</span>
+          </div>
+        </div>
+
+        <RecordTable label="学生全流程进度" :loading="loading" :rows="items" row-key="student_id"
+          :empty="query.awaiting ? '当前筛选下没有待批阅记录' : '暂无符合条件的学生'"
+          :columns="[
+            { field: 'student', label: '学生', width: '13%', placement: 'title' },
+            { field: 'topic', label: '题目' },
+            { field: 'stages', label: '阶段进度', width: '27%', placement: 'wide' },
+            { field: 'next', label: '下一步', width: '16%' },
+            { field: 'risk', label: '进度状态', width: '12%', placement: 'status' },
+            { field: 'actions', label: '操作', width: '12%', placement: 'actions' },
+          ]">
+          <template #student="{ row }">
+            <button type="button" class="person" @click="openDetail(row)">
+              <span class="avatar" aria-hidden="true">{{ row.student_name?.[0] || '学' }}</span>
+              <span>{{ row.student_name || '—' }}<small>{{ row.student_no || '—' }}</small></span>
+            </button>
+          </template>
+          <template #topic="{ row }">
+            <span class="topic-title">{{ row.topic_title || '暂未选题' }}</span>
+          </template>
+          <template #stages="{ row }">
+            <div v-if="row.lifecycle_steps?.length" class="matrix-trail">
+              <el-tooltip
+                v-for="s in row.lifecycle_steps"
+                :key="s.key"
+                :content="`${s.short_label}：${s.status_cn}`"
+                placement="top"
+              >
+                <span class="mx-cell" :aria-label="`${s.short_label}：${s.status_cn}`" :class="cellClass(s)">{{ s.short_label }}</span>
+              </el-tooltip>
+            </div>
+            <span v-else class="topic-title">{{ row.current_stage_cn || '—' }}</span>
+            <div class="bar-cell">
+              <el-progress
+                :percentage="row.progress_percent || 0" :stroke-width="7" :show-text="false"
+                :color="barColor(row.risk_level)"
+              />
+              <span class="bar-num">{{ row.progress_percent || 0 }}%</span>
+            </div>
+          </template>
+          <template #next="{ row }">
+            <router-link v-if="row.review_target" class="review-target" :to="row.review_target.route">
+              批阅{{ row.review_target.label }} →
+              <small v-if="row.review_target.count > 1">共 {{ row.review_target.count }} 项待批阅</small>
+            </router-link>
+            <span v-else-if="row.blockers?.length" class="blocker-text">{{ row.blockers[0] }}</span>
+            <span v-else class="blocker-ok">已达成</span>
+          </template>
+          <template #risk="{ row }">
+            <div class="status-cell">
+              <span class="status-tag" :class="riskClass(row.risk_level)">{{ riskCn(row.risk_level) }}</span>
+              <span v-if="row.updated_at" class="cell-subdate">{{ fmtDate(row.updated_at).slice(5) }}</span>
+            </div>
+          </template>
+          <template #actions="{ row }">
+            <el-button link type="primary" @click="openDetail(row)">查看</el-button>
+            <el-button link type="primary" @click="remind(row)">提醒</el-button>
+          </template>
+        </RecordTable>
+
+        <div class="pagination-bar">
+          <span class="page-total">共 {{ total }} 条数据</span>
+          <el-select v-model="pageSize" size="small" class="page-size" @change="onSearch">
+            <el-option label="10条/页" :value="10" />
+            <el-option label="20条/页" :value="20" />
+          </el-select>
+          <el-pagination
+            v-model:current-page="page" :page-size="pageSize" :total="total"
+            background layout="prev, pager, next, jumper" class="pager" @current-change="load"
+          />
+        </div>
+      </div>
     </div>
 
-    <!-- 详情: 弹窗展示（不再常驻右侧占位） -->
-    <el-dialog v-model="detailVisible" title="学生详细信息" width="min(780px, 94vw)" append-to-body destroy-on-close class="detail-dialog">
+    <el-dialog v-model="detailVisible" title="学生详细信息" width="min(780px, 94vw)" append-to-body destroy-on-close class="detail-dialog" top="4vh">
       <template v-if="detail">
           <div class="panel-body">
             <div v-if="action" class="next-step">
@@ -218,6 +207,7 @@
 </template>
 
 <script setup lang="ts">
+import RecordTable from '@/components/RecordTable.vue'
 import MetricStrip from '@/components/MetricStrip.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useProgressAnalysis } from '@/utils/useProgressAnalysis'
@@ -252,7 +242,7 @@ function pct(value: number | null, all: number | null) {
   return value !== null && all ? Math.round((value / all) * 100) : 0
 }
 
-const { page, pageSize, rows, rowOffset, total, loading, load, search, reload } = usePagedList<any>(
+const { page, pageSize, rows, total, loading, load, search, reload } = usePagedList<any>(
   async (params, signal) => {
     const result = await progressApi.teacherStudents(params, signal)
     if (!signal.aborted && result.data.summary) Object.assign(counts, result.data.summary)
@@ -263,7 +253,7 @@ const { page, pageSize, rows, rowOffset, total, loading, load, search, reload } 
     awaiting_feedback: query.awaiting || undefined, include_summary: true,
   }), 10,
 )
-const items = computed(() => rows.value.map((row, i) => ({ ...row, index: rowOffset.value + i + 1 })))
+const items = rows
 let keywordTimer: ReturnType<typeof setTimeout> | undefined
 function onKeyword() {
   clearTimeout(keywordTimer)
@@ -293,9 +283,9 @@ function cellClass(step: { done: boolean; status: string; current?: boolean; ove
   return 'mx-todo'
 }
 function barColor(risk: string) {
-  if (risk === 'HIGH') return '#9e474e'
-  if (risk === 'WARNING') return '#c08a34'
-  return '#1b5e4a'
+  if (risk === 'HIGH') return 'var(--gx-danger)'
+  if (risk === 'WARNING') return '#e7964c'
+  return 'var(--gx-mint)'
 }
 function riskCn(risk: string) {
   return risk === 'HIGH' ? '严重滞后' : risk === 'WARNING' ? '进度滞后' : '正常'
@@ -345,41 +335,21 @@ onMounted(load)
 </script>
 
 <style scoped>
-/* 主体两栏 */
-.review-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
-}
-.review-main { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-
-/* 筛选区 */
-.filter-card {
-  background: #fff;
-  border-radius: 8px;
-  padding: 12px 14px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-}
-.filter-row { display: flex; align-items: center; gap: 14px; }
-.filter-item { display: flex; align-items: center; gap: 8px; }
-.filter-item.grow { flex: 1; min-width: 0; }
+.review-main { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.filter-row, .filter-item, .filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.filter-item { flex-wrap: nowrap; min-width: 0; }
+.filter-item.grow { flex: 1 1 215px; }
 .filter-label { font-size: 13px; color: var(--gx-text-body); white-space: nowrap; }
-.filter-input { width: 200px; }
 .filter-select { width: 140px; }
-.filter-actions { margin-left: auto; display: flex; gap: 8px; }
-.reset-btn { border: 1px solid var(--gx-border); color: var(--gx-text-body); }
+.filter-actions .el-button { margin: 0; }
+.analysis-link { color: var(--gx-link); font-size: 13px; text-decoration: none; margin-right: auto; }
+.analysis-link:hover { text-decoration: underline; }
 
 /* 表格卡 */
-.table-card {
-  background: #fff;
-  border-radius: 8px;
-  padding: 12px 14px 8px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-}
-.queue-toggle { cursor: pointer; background: #fff; color: var(--gx-primary); border: 1px solid #afcfc0; border-radius: 6px; padding: 6px 10px; font: inherit; font-weight: 600; }
+.table-card { padding: 18px 20px; }
+.queue-toggle { cursor: pointer; background: #fff; color: var(--gx-primary); border: 1px solid var(--gx-primary-border); border-radius: 6px; padding: 6px 10px; font: inherit; font-weight: 600; }
 .queue-toggle[aria-pressed="true"] { color: #fff; background: var(--gx-primary); border-color: var(--gx-primary); }
-.queue-hint { color: #426756; }
+.queue-hint { color: var(--gx-text-body); }
 .review-target { font-weight: 600; color: var(--gx-primary); text-underline-offset: 3px; }
 .review-target small { display: block; font-size: 12px; font-weight: 400; color: var(--gx-text-body); }
 .legend-row {
@@ -391,6 +361,7 @@ onMounted(load)
   color: var(--gx-text-body);
   margin-bottom: 8px;
 }
+.legend-items { display: flex; align-items: center; margin-left: auto; flex-wrap: wrap; gap: 6px 12px; }
 .legend-row span { display: flex; align-items: center; gap: 5px; }
 .lg-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .lg-done { background: var(--gx-success); }
@@ -399,39 +370,16 @@ onMounted(load)
 .lg-warn { background: #f59e0b; }
 .lg-high { background: var(--gx-danger); }
 
-.prog-table :deep(thead th) {
-  background: var(--gx-surface-subtle);
-  color: var(--gx-text-body);
-  font-weight: 600;
-  font-size: 12px;
-  padding: 8px 0;
-}
-.prog-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
-.prog-table :deep(td) { font-size: 12px; color: var(--gx-text-body); padding: 9px 0; }
-.prog-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
-.prog-table :deep(.el-button + .el-button) { margin-left: 6px; }
-.stu-cell { display: flex; flex-direction: column; gap: 1px; }
-.stu-name { color: var(--gx-text-main); font-weight: 600; }
-.stu-no { font-size: 11px; color: var(--gx-text-sub); font-variant-numeric: tabular-nums; }
+.person { display: flex; align-items: center; gap: 9px; color: inherit; background: none; font: inherit; padding: 0; border: 0; text-align: left; cursor: pointer; }
+.person:hover { color: var(--gx-primary); }
+.avatar { width: 34px; height: 34px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--gx-wash); color: var(--gx-link); }
+@media (min-width: 901px) and (max-width: 1230px) { .avatar { display: none; } }
 .topic-title { color: var(--gx-text-main); font-weight: 500; word-break: break-word; }
 .status-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .cell-subdate { font-size: 10.5px; color: var(--gx-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-/* 进度节点 */
-.dot-trail { display: flex; align-items: center; }
-.dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-.dot.done { background: var(--gx-success); }
-.dot.current { background: var(--gx-primary); box-shadow: 0 0 0 3px rgba(24, 120, 253, 0.18); }
-.dot.todo { background: #d5dde8; }
-.dot-line { flex: 1; height: 2px; min-width: 8px; }
-.dot-line.done { background: var(--gx-success); }
-.dot-line.current { background: var(--gx-primary); }
-.dot-line.todo { background: var(--gx-border); }
-.dot-label { font-size: 10px; color: var(--gx-text-sub); margin: 0 4px 0 2px; white-space: nowrap; }
-.dot-trail .dot-label:last-child { margin-right: 0; }
-
 /* 进度条 */
-.bar-cell { display: flex; align-items: center; gap: 8px; }
+.bar-cell { margin-top: 6px; display: flex; align-items: center; gap: 8px; }
 .bar-cell :deep(.el-progress) { flex: 1; }
 .bar-num { font-size: 12px; color: var(--gx-text-body); width: 38px; text-align: right; }
 
@@ -445,7 +393,7 @@ onMounted(load)
 }
 .s-passed { color: var(--gx-success); background: var(--gx-success-bg); }
 .s-pending { color: var(--gx-warning); background: var(--gx-warning-bg); }
-.s-warn { color: #d97706; background: var(--gx-warning-bg); }
+.s-warn { color: var(--gx-warning); background: var(--gx-warning-bg); }
 .s-high { color: var(--gx-danger); background: var(--gx-danger-bg); }
 .s-failed { color: var(--gx-danger); background: var(--gx-danger-bg); }
 .s-withdraw { color: var(--gx-text-sub); background: var(--gx-border); }
@@ -456,26 +404,7 @@ onMounted(load)
 .page-size { width: 96px; margin-right: 12px; }
 .pager { margin-left: auto; }
 
-/* 右侧详情面板 */
-.detail-panel {
-  background: #fff;
-  border-radius: 8px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-  display: flex;
-  flex-direction: column;
-  min-height: 640px;
-}
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 16px 12px;
-  border-bottom: 1px solid var(--gx-border);
-}
-.panel-head h3 { font-size: 15px; color: var(--gx-text-main); margin: 0; }
-.panel-close { color: var(--gx-text-sub); cursor: pointer; }
-.panel-close:hover { color: var(--gx-primary); }
-.panel-empty { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+/* 学生详情 */
 .panel-body { flex: 1; padding: 14px 16px; overflow-y: auto; }
 .sec-title {
   display: flex;
@@ -490,7 +419,7 @@ onMounted(load)
 .sec-icon.blue { background: var(--gx-primary); }
 .sec-icon.cyan { background: #0e7490; }
 .sec-icon.purple { background: var(--gx-purple); }
-.coach { margin: 16px 0; border-block: 1px solid #e2ebe6; padding: 12px 0; }
+.coach { margin: 16px 0; border-block: 1px solid var(--gx-border); padding: 12px 0; }
 .coach .sec-title { flex-wrap: wrap; row-gap: 6px; }
 .coach .content-block:last-child { margin-bottom: 0; }
 .sec-action { margin-left: auto; }
@@ -518,7 +447,7 @@ onMounted(load)
   top: 24px;
   bottom: -8px;
   width: 1px;
-  background: #e5eaf2;
+  background: var(--gx-border);
 }
 .stage-item:last-child::before { display: none; }
 .stage-dot { width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0; }
@@ -532,15 +461,15 @@ onMounted(load)
   flex-wrap: wrap;
 }
 .mx-cell {
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: 4px;
   font-size: 11px;
   line-height: 17px;
   white-space: nowrap;
   border: 1px solid transparent;
 }
-.mx-done { background: var(--gx-primary-light); color: var(--gx-primary); border-color: var(--gx-primary-border); font-weight: 500; }
-.mx-cur { background: var(--gx-text-main); color: #ffffff; font-weight: 500; }
+.mx-done { background: var(--gx-success-bg); color: var(--gx-success); font-weight: 500; }
+.mx-cur { background: var(--gx-primary); color: #ffffff; font-weight: 500; }
 .mx-wait { background: var(--gx-warning-bg); color: var(--gx-warning); border-color: #f0dfba; }
 .mx-err { background: var(--gx-danger-bg); color: var(--gx-danger); border-color: #f0ccd1; }
 .mx-todo { background: var(--gx-page-bg); color: var(--gx-text-muted); }
@@ -573,11 +502,11 @@ onMounted(load)
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
-  color: #5e6d82;
+  color: var(--gx-text-body);
   margin-bottom: 10px;
   flex-wrap: wrap;
 }
-.muted-note { color: #a8b3c5; }
+.muted-note { color: var(--gx-text-sub); }
 .content-block {
   background: var(--gx-surface-subtle);
   border-radius: 8px;
@@ -597,33 +526,27 @@ onMounted(load)
 .panel-footer.single { justify-content: stretch; }
 .remind-btn { width: 100%; }
 
-@media (max-width: 1200px) {
-  .review-layout { grid-template-columns: 1fr; }
-  .detail-panel { min-height: 0; }
-}
-@media (max-width: 900px) {
-
-  .filter-row { flex-wrap: wrap; }
-  .filter-item { flex: 1 1 220px; min-width: 0; }
-  .filter-item.grow { flex: 1 1 220px; }
-  .filter-item :deep(.el-input), .filter-item :deep(.el-select) { width: 100%; }
-  .filter-actions { margin-left: 0; }
-  .dot-trail .dot-label { display: none; }
-  .dot-trail .dot-line { min-width: 12px; }
-}
-@media (max-width: 600px) {
-
-  .filter-item { flex-basis: 100%; }
-  .filter-actions { flex-basis: 100%; }
+@media (max-width: 700px) {
+  .filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filter-label { display: none; }
+  .filter-select { width: 100%; }
+  .filter-actions > .el-button { flex: 1; height: 38px; }
+  .filter-item.grow, .filter-actions { grid-column: 1/-1; }
+  .table-card { padding: 14px; }
+  .legend-row { gap: 8px; font-size: 11px; }
+  .analysis-link { text-align: right; flex: 1; }
+  .legend-items { width: 100%; gap: 6px 8px; }
   .pagination-bar { flex-wrap: wrap; gap: 10px; }
   .pager { margin-left: 0; max-width: 100%; overflow-x: auto; }
+  .matrix-trail { gap: 3px; }
+  .mx-cell { padding-inline: 3px; }
 }
-
 /* 详情弹窗: 内容区自管滚动, 去掉 el-dialog 默认内边距 */
-.panel-body { max-height: 62vh; overflow-y: auto; }
+:global(.detail-dialog .el-dialog__body) { padding: 0; }
+.panel-body { max-height: 62dvh; overflow-y: auto; }
 .panel-footer { padding: 12px 16px; border-top: 1px solid var(--gx-border); }
-.next-step { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; padding: 14px; border-radius: 8px; background: var(--gx-primary-light); color: #164534; }
+.next-step { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; padding: 14px; border-radius: 8px; background: var(--gx-primary-light); color: var(--gx-navy); }
 .next-step div { flex: 1 1 230px; min-width: 0; }
 .next-step p { margin: 5px 0 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; max-height: 96px; overflow: auto; }
-.next-step a { font-weight: 600; color: #175942; text-underline-offset: 3px; }
+.next-step a { font-weight: 600; color: var(--gx-link); text-underline-offset: 3px; }
 </style>
