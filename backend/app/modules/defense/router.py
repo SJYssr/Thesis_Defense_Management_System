@@ -4,7 +4,7 @@
 """
 import io
 import json
-from datetime import datetime
+from datetime import date, datetime, time
 from typing import Literal
 from urllib.parse import quote
 
@@ -177,7 +177,9 @@ class SessionPatch(BaseModel):
 @router.get("/defense-sessions")
 def list_sessions(academic_year: str | None = None, stage: str | None = None, status: str | None = None,
                   keyword: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+                  session_date: date | None = None, include_dates: bool = False,
                   user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    """按校历本地时间筛选开场日。日历沿用相同条件，独立于选中的日期和分页。"""
     conds = []
     if academic_year:
         conds.append(DefenseSession.academic_year == academic_year)
@@ -188,12 +190,22 @@ def list_sessions(academic_year: str | None = None, stage: str | None = None, st
     if keyword and keyword.strip():
         pattern = f"%{keyword.strip()}%"
         conds.append(or_(DefenseSession.title.ilike(pattern), DefenseSession.location.ilike(pattern)))
-    rows, total = paginate(db, select(DefenseSession).order_by(DefenseSession.starts_at.desc(), DefenseSession.id.desc()),
-                           filters=conds, page=page, size=page_size)
+    calendar = {}
+    if include_dates:
+        day = func.date(DefenseSession.starts_at)
+        counts = db.execute(select(day, func.count(DefenseSession.id)).where(*conds).group_by(day).order_by(day))
+        calendar["dates"] = [{"date": str(d), "count": count} for d, count in counts]
+
+    order = (DefenseSession.starts_at.desc(), DefenseSession.id.desc())
+    if session_date:
+        conds.append(DefenseSession.starts_at.between(
+            datetime.combine(session_date, time.min), datetime.combine(session_date, time.max)))
+        order = (DefenseSession.starts_at.asc(), DefenseSession.id.asc())
+    rows, total = paginate(db, select(DefenseSession).order_by(*order), filters=conds, page=page, size=page_size)
     items = [session_item(db, s) for s in rows]
     effective_total = db.scalar(select(func.count(DefenseSession.id))
                                 .where(*conds, DefenseSession.status != SessionStatus.CANCELLED.value))
-    return ResponseUtil.success({**page_dict(items, total, page, page_size), "effective_total": effective_total})
+    return ResponseUtil.success({**page_dict(items, total, page, page_size), "effective_total": effective_total, **calendar})
 
 
 @router.post("/defense-sessions")

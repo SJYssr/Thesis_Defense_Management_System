@@ -24,6 +24,7 @@ from app.models.defense import (
 from app.models.enums import ResultStatus, ScoreStatus, SeatStatus, SessionStatus
 from app.models.system import SysFile
 from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.modules.defense.router import list_sessions
 from app.modules.defense.service import (
     assignment_item,
     compute_result,
@@ -82,6 +83,34 @@ class ConflictScheduleTest(unittest.TestCase):
 
     def tearDown(self):
         self.db.close()
+
+    def test_session_calendar_respects_filters_before_pagination(self):
+        day = self.t0.replace(hour=0)
+        _session(self.db, 1, day)
+        _session(self.db, 2, self.t0)
+        _session(self.db, 3, day + timedelta(hours=23, minutes=59, seconds=59))
+        _session(self.db, 4, day + timedelta(days=1))
+        _session(self.db, 5, day, "B103")
+        _session(self.db, 6, day).stage = "MIDTERM"
+        _session(self.db, 7, day).academic_year = "2025-2026"
+        self.db.add(DefenseSession(id=8, academic_year="2026-2027", stage="FINAL",
+                                   starts_at=day, ends_at=self.t0, location="A101", capacity=5,
+                                   status=SessionStatus.CANCELLED.value))
+        self.db.flush()
+
+        def result(**kwargs):
+            response = list_sessions(db=self.db, academic_year="2026-2027", stage="FINAL",
+                                     keyword=" A101 ", page_size=2, **kwargs)
+            return json.loads(response.body)["data"]
+
+        data = result(page=2, status="DRAFT", session_date=day.date(), include_dates=True)
+        self.assertEqual([item["id"] for item in data["items"]], [3])
+        self.assertEqual(data["total"], 3)
+        self.assertEqual(data["dates"], [{"date": "2026-10-10", "count": 3}, {"date": "2026-10-11", "count": 1}])
+        data = result(page=1, session_date=day.date())
+        self.assertEqual((data["total"], data["effective_total"]), (4, 3))
+        self.assertNotIn("dates", data)
+        self.assertEqual(result(page=1)["items"][0]["id"], 4)
 
     def test_teacher_time_conflict_rejected(self):
         """同一教师时间重叠的两个场次必须冲突(roadmap P1 验收)."""
