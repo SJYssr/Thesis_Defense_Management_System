@@ -4,12 +4,12 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.core.permissions import CurrentUser, get_current_user, require_admin
-from app.core.response import ResponseUtil
+from app.core.response import ResponseUtil, page_dict
 from app.db.session import get_db
 from app.models.business import TaskBook
 from app.models.system import Announcement, Notification
@@ -47,10 +47,22 @@ def _publisher_names(db: Session, rows: list[Announcement]) -> dict[int, str]:
     return dict(db.execute(select(SysUser.id, SysUser.real_name).where(SysUser.id.in_(ids))).all())
 
 
+def _filters(keyword: str | None, priority: str | None):
+    conditions = []
+    if priority:
+        conditions.append(Announcement.priority == priority)
+    if keyword and keyword.strip():
+        term = keyword.strip()
+        conditions.append(or_(Announcement.title.icontains(term, autoescape=True),
+                              Announcement.content.icontains(term, autoescape=True)))
+    return conditions
+
+
 @router.get("")
 def list_announcements(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+                       keyword: str | None = None, priority: str | None = None,
                        _: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows, total = paginate(db, visible_announcements(), page=page, size=page_size)
+    rows, total = paginate(db, visible_announcements(), page=page, size=page_size, filters=_filters(keyword, priority))
     names = _publisher_names(db, rows)
     return ResponseUtil.page([_item(a, names.get(a.publisher_id)) for a in rows], total, page, page_size)
 
@@ -77,14 +89,18 @@ class AnnouncementRequest(BaseModel):
 
 @admin_router.get("")
 def admin_list(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), status: str | None = None,
+               keyword: str | None = None, priority: str | None = None, include_counts: bool = False,
                _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
-    conds = []
-    if status:
-        conds.append(Announcement.status == status)
+    filters = _filters(keyword, priority)
+    conds = [*filters, Announcement.status == status] if status else filters
     rows, total = paginate(db, select(Announcement).order_by(Announcement.id.desc()),
                            page=page, size=page_size, filters=conds)
     names = _publisher_names(db, rows)
-    return ResponseUtil.page([_item(a, names.get(a.publisher_id)) for a in rows], total, page, page_size)
+    data = page_dict([_item(a, names.get(a.publisher_id)) for a in rows], total, page, page_size)
+    if include_counts:
+        data["status_counts"] = dict(db.execute(
+            select(Announcement.status, func.count()).where(*filters).group_by(Announcement.status)).all())
+    return ResponseUtil.success(data)
 
 
 @admin_router.post("")

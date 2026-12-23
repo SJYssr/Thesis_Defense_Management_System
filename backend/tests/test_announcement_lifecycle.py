@@ -13,6 +13,7 @@ from app.models import all as _all_models  # noqa: F401
 from app.models.system import Announcement, Notification, OperationLog
 from app.modules.announcement.router import (
     AnnouncementRequest,
+    admin_list,
     create_announcement,
     delete_announcement,
     get_announcement,
@@ -55,6 +56,30 @@ class AnnouncementLifecycleTest(unittest.TestCase):
     def _reload(self, announcement_id: int) -> Announcement:
         self.db.expire_all()
         return self.db.get(Announcement, announcement_id)
+
+    def test_search_applies_priority_and_visibility_before_pagination(self):
+        first = self._create("查重 15% 截止时间")
+        self._create("查重 15% 新安排")
+        self._create("查重 15% 已过期", expire_time=datetime.now() - timedelta(days=1))
+        self._create("查重 15% 草稿", status="DRAFT")
+        self._create("查重 150 人")
+        create_announcement(AnnouncementRequest(title="补充说明", content="查重 15% 例外情况", priority="URGENT"),
+                            user=ADMIN, db=self.db)
+
+        def search(**kwargs):
+            return json.loads(list_announcements(db=self.db, _=READER, page_size=1, **kwargs).body)["data"]
+
+        data = search(keyword=" 15% ", priority="NORMAL", page=2)
+        self.assertEqual(data["total"], 2)
+        self.assertEqual(data["items"][0]["id"], first)
+        self.assertEqual(search(keyword="15%", priority="URGENT", page=1)["items"][0]["title"], "补充说明")
+        self.assertEqual(search(keyword="_", page=1)["total"], 0)
+        response = admin_list(db=self.db, _=ADMIN, page=1, page_size=1, keyword="15%", status="DRAFT",
+                              priority="NORMAL", include_counts=True)
+        admin = json.loads(response.body)["data"]
+        self.assertEqual(admin["total"], 1)
+        self.assertEqual(admin["status_counts"], {"DRAFT": 1, "PUBLISHED": 3})
+        self.assertNotIn("status_counts", search(page=1))
 
     def test_draft_publish_offline_goes_through_state_machine(self):
         ann_id = self._create("草稿公告", status="DRAFT")
