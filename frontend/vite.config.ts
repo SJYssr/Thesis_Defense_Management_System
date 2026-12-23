@@ -1,12 +1,24 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 
+const elementComponents = new URL('./node_modules/element-plus/es/components/', import.meta.url)
+
 export default defineConfig({
   build: { license: { fileName: 'licenses.txt' } },
+  // 组件样式由模板转换时注入。预先发现这些入口，避免首次登录加载工作台时
+  // Vite 反复重建依赖缓存，令正在加载的路由分包收到 504。
+  optimizeDeps: {
+    include: [
+      'element-plus/es',
+      ...readdirSync(elementComponents)
+        .filter(name => existsSync(new URL(name + '/style/css.mjs', elementComponents)))
+        .map(name => 'element-plus/es/components/' + name + '/style/css'),
+    ],
+  },
   plugins: [
     {
       name: 'office-worker-notices',

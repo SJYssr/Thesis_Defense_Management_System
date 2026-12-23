@@ -95,6 +95,9 @@ jobs:
       - name: 401 恢复路径验证
         run: npm run verify:401
 
+      - name: 验证登录入口和首次路由加载
+        run: CHROMIUM_BINARY="$(command -v google-chrome)" node scripts/verify-login-browser.mjs
+
       - name: 验证进度 CSV 导出
         run: node scripts/verify-admin-progress-csv.mjs
 
