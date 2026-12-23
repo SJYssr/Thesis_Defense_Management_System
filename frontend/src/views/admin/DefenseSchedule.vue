@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
+import { useCreateIntent } from '@/utils/useCreateIntent'
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { useReviewTarget } from '@/utils/useReviewTarget'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -7,6 +8,7 @@ import { defenseApi, deferralApi } from '@/api/defense'
 import { academicYearApi, userAdminApi } from '@/api/common'
 import { progressApi } from '@/api/business'
 
+const createFromHome = useCreateIntent()
 const sessions = ref<any[]>([])
 const page = ref(1)
 const pageSize = 20
@@ -461,6 +463,7 @@ onMounted(async () => {
   activeYear.value = data.active_year
   if (!query.academic_year) query.academic_year = data.active_year
   await Promise.all([load(), loadStats(), loadDeferrals()])
+  if (!scheduleBusy()) createFromHome(openCreate)
 })
 </script>
 

@@ -1,139 +1,92 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onScopeDispose, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { usePageCharts } from '@/utils/usePageCharts'
-import { STAT_ICONS } from '@/components/statIcons'
+import { Calendar, Collection, DocumentChecked, Files, Flag, FolderOpened, Management, Medal, Notebook, User } from '@element-plus/icons-vue'
 import { dashboardApi } from '@/api/common'
 import { scopeLabel, scopeLabelWithYear } from '@/utils/dashboardScope'
-import { systemName, workflowRevision } from '@/stores/app'
+import { usePageSection } from '@/utils/usePageSection'
+import { aiEnabled, workflowRevision } from '@/stores/app'
 import AiBriefCard from '@/components/AiBriefCard.vue'
-import type { DashboardScopeMeta, DashboardStats, PassCountRow } from '@/types/api'
+import SectionContent from '@/components/SectionContent.vue'
+import type { DashboardScopeMeta, DashboardStats } from '@/types/api'
+import DashboardHeading from './DashboardHeading.vue'
+import MetricStrip from './MetricStrip.vue'
+import StageDistribution from './StageDistribution.vue'
+import NoticeList from './NoticeList.vue'
 
 const router = useRouter()
-
-/* ================= 实时业务数据 ================= */
-interface NamedValue { name: string; value: number }
-interface Todo { text: string; cat: string; date: string; kind: string; path: string; dot: string }
+interface Todo { text: string; cat: string; date: string; kind: string; path: string }
 interface Submission { name: string; content: string; time: string; status: string }
-const cards = reactive({ student_count: 0, teacher_count: 0, topic_count: 0,
-  selected_count: 0, completed_count: 0, pending_count: 0 })
-const stageDistribution = ref<NamedValue[]>([])
-/** 阶段通过率(P7-B): 优先用 stats.pass_counts 的 {name,value,total} 自算, 缺数据时回退 analytics.pass_rates */
-const passCounts = ref<PassCountRow[]>([])
-const passRates = ref<NamedValue[]>([])
-/** GET /dashboard/stats 汇总(P7-B 起返回, 之前算而未用; P8 起口径由 statsMeta 声明) */
-const yearTotals = reactive({ student_total: 0, selected_total: 0 })
-/** P8: dashboard 响应的口径声明, 卡片角标与图表标题的「当前学年/全部学年」全部读它 */
-const analyticsMeta = ref<DashboardScopeMeta>({})
-const statsMeta = ref<DashboardScopeMeta>({})
-/** 图表口径同样读 scope_map(stats 接口), 后端把字段放开/收窄时文案自动跟随 */
-const chartScope = computed(() => ({
-  stage: scopeLabel(statsMeta.value, 'stage_distribution'),
-  pass: scopeLabel(statsMeta.value, 'pass_counts'),
-  selected: scopeLabelWithYear(statsMeta.value, 'selected_total'),
+interface FocusSession {
+  id: number
+  title: string | null
+  stage: 'OPENING' | 'MIDTERM' | 'FINAL'
+  status: 'IN_PROGRESS' | 'PUBLISHED'
+  starts_at: string
+  ends_at: string
+  location: string
+  attended: number
+}
+interface Analytics extends DashboardScopeMeta {
+  cards: { student_count: number; selected_count: number; teacher_count: number; topic_count: number; completed_count: number }
+  pass_rates: { name: string; value: number }[]
+}
+const statistics = usePageSection(async () => {
+  const [analytics, stats] = await Promise.all([dashboardApi.analytics(), dashboardApi.stats()])
+  return { analytics: analytics.data as Analytics, stats: stats.data as DashboardStats }
+})
+const analytics = computed(() => statistics.data?.analytics)
+const stats = computed(() => statistics.data?.stats)
+const yearTotals = computed(() => ({
+  student_total: stats.value?.student_total ?? analytics.value?.cards.student_count,
+  selected_total: stats.value?.selected_total ?? analytics.value?.cards.selected_count,
 }))
-const announcements = ref<{ tag: string; title: string; date: string }[]>([])
+const rates = computed(() => {
+  const counts = stats.value?.pass_counts
+  return counts?.length
+    ? counts.map(row => ({
+      name: row.name,
+      value: row.total ? Math.round(row.value / row.total * 1000) / 10 : null,
+      raw: `${row.value} / ${row.total}`,
+    }))
+    : (analytics.value?.pass_rates || []).map(row => ({ ...row, raw: '' }))
+})
+const stageLabels = { OPENING: '开题答辩', MIDTERM: '中期答辩', FINAL: '终期答辩' }
+const focusSession = ref<FocusSession | null>(null)
+const focusDate = computed(() => {
+  if (!focusSession.value) return null
+  const day = new Date(focusSession.value.starts_at)
+  return { month: day.getMonth() + 1, day: focusSession.value.starts_at.slice(8, 10),
+    weekday: day.toLocaleDateString('zh-CN', { weekday: 'long' }) }
+})
 const todos = ref<Todo[]>([])
 const submissions = ref<Submission[]>([])
 const pendingCounts = ref<{ kind: string; label: string; count: number }[]>([])
-const palette = ['#a1a1aa', '#1b5e4a', '#4a6b82', '#c08a34', '#9e474e', '#71717a']
-const dotColors: Record<string, string> = {
-  选题审核: '#c08a34', 开题审核: '#4a6b82', 中期审核: '#1b5e4a',
-  终期审核: '#71717a', 毕业材料: '#9e474e', 题目审核: '#1b5e4a', 归档审核: '#3b5e73', 成绩核对: '#925b0a',
-}
-function pct(value: number, total: number) { return total ? Math.round(value / total * 100) : 0 }
-/**
- * P8: 口径标注不再写死 —— /dashboard/analytics 的 scope_map 逐字段声明「当前学年 / 全部学年」,
- * 卡片角标由它决定(completed_count=current_year, student_count/teacher_count/topic_count=all_years)。
- */
-const statCards = computed(() => [
-  { label: '学生总数', value: cards.student_count, icon: 'users', color: '#1b5e4a', bg: '#edf5f1',
-    scope: scopeLabel(analyticsMeta.value, 'cards.student_count') },
-  { label: '教师总数', value: cards.teacher_count, icon: 'person', color: '#3f3f46', bg: '#f3f3ef',
-    scope: scopeLabel(analyticsMeta.value, 'cards.teacher_count') },
-  { label: '题目总数', value: cards.topic_count, icon: 'doc', color: '#3b5e73', bg: '#eef2f4',
-    scope: scopeLabel(analyticsMeta.value, 'cards.topic_count') },
-  { label: '已选题人数', value: cards.selected_count, icon: 'case', color: '#925b0a', bg: '#fdf6e7',
-    ring: pct(cards.selected_count, cards.student_count), ringColor: '#c08a34',
-    scope: scopeLabel(analyticsMeta.value, 'cards.selected_count') },
-  { label: '已完成', value: cards.completed_count, icon: 'cap', color: '#1b5e4a', bg: '#edf5f1',
-    ring: pct(cards.completed_count, cards.student_count), ringColor: '#1b5e4a',
-    scope: scopeLabel(analyticsMeta.value, 'cards.completed_count') },
-  { label: '待处理事项', value: pendingCounts.value.length ? todoChips.value[0].count : cards.pending_count, icon: 'bars', color: '#9f2831', bg: '#fceef0',
-    scope: scopeLabel(analyticsMeta.value, 'cards.pending_count') },
+const queueTotal = computed(() => pendingCounts.value.reduce((sum, item) => sum + item.count, 0))
+const queueCount = (kind: string) => todoFailed.value ? undefined : pendingCounts.value.find(row => row.kind === kind)?.count
+const metrics = computed(() => [
+  { key: '/admin/users?role=STUDENT', label: '学生总数', unit: '人', value: yearTotals.value.student_total, icon: User,
+    caption: scopeLabel(stats.value, 'student_total', 'all_years') },
+  { key: '/admin/selections', label: '已完成选题', unit: '人', value: yearTotals.value.selected_total, icon: DocumentChecked,
+    tone: 'ok', caption: scopeLabel(stats.value, 'selected_total') },
+  { key: '/admin/defense-schedule', label: '待核对排期', unit: '人', value: queueCount('schedule'), icon: Calendar,
+    tone: 'warn', caption: scopeLabel(analytics.value, 'cards.pending_count', 'all_years') },
+  { key: '/admin/score-review', label: '待复核成绩', unit: '份', value: queueCount('score'), icon: Notebook,
+    tone: 'violet', caption: scopeLabel(analytics.value, 'cards.pending_count', 'all_years') },
 ])
-const barRef = ref<HTMLElement>()
-const lineRef = ref<HTMLElement>()
-const pieRef = ref<HTMLElement>()
-const renderCharts = usePageCharts(makeChart => {
-  const names = stageDistribution.value.map(item => item.name)
-  const values = stageDistribution.value.map(item => item.value)
-  makeChart(barRef.value)?.setOption({
-    grid: { left: 36, right: 14, top: 26, bottom: 52 }, tooltip: { trigger: 'axis' },
-    xAxis: {
-      type: 'category',
-      data: names,
-      axisLabel: {
-        interval: 0,
-        rotate: names.length > 5 ? 24 : 0,
-        fontSize: 10.5,
-        lineHeight: 14,
-        formatter: (val: string) => (val.length > 4 ? `${val.slice(0, 4)}\n${val.slice(4)}` : val),
-      },
-    },
-    yAxis: { type: 'value', minInterval: 1 },
-    series: [{ type: 'bar', barMaxWidth: 26, data: values.map((value, i) => ({ value,
-      itemStyle: { color: palette[i % palette.length], borderRadius: [4, 4, 0, 0] } })) }],
-  })
-  // P7-B: pass_counts 每行是 {name,value,total}, 后端不再直接给百分比, 这里用 value/total 自算
-  const rateSource = passCounts.value.length
-    ? passCounts.value.map(row => ({
-      name: row.name,
-      value: row.total ? Math.round(row.value / row.total * 1000) / 10 : 0,
-      raw: `${row.value}/${row.total}`,
-    }))
-    : passRates.value.map(row => ({ name: row.name, value: row.value, raw: '' }))
-  makeChart(lineRef.value)?.setOption({
-    grid: { left: 45, right: 18, top: 35, bottom: 38 }, tooltip: { trigger: 'axis',
-      formatter: (params: any) => {
-        const item = Array.isArray(params) ? params[0] : params
-        const raw = rateSource[item?.dataIndex ?? 0]?.raw
-        return `${item?.name ?? ''}<br/>通过率 ${item?.value ?? 0}%${raw ? ` (${raw})` : ''}`
-      } },
-    xAxis: { type: 'category', data: rateSource.map(item => item.name) },
-    yAxis: { type: 'value', max: 100, axisLabel: { formatter: '{value}%' } },
-    series: [{ type: 'line', smooth: true, data: rateSource.map(item => item.value),
-      itemStyle: { color: '#1b5e4a' }, lineStyle: { width: 2.2 }, label: { show: true, position: 'top', formatter: '{c}%', color: '#52525b' } }],
-  })
-  makeChart(pieRef.value)?.setOption({
-    title: { text: String(cards.student_count), subtext: '学生总数', left: 'center', top: '32%',
-      textStyle: { fontSize: 28, fontWeight: 700 }, subTextStyle: { fontSize: 12 } },
-    tooltip: { trigger: 'item' },
-    legend: { bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8,
-      textStyle: { fontSize: 10 }, formatter: (name: string) => {
-        const item = stageDistribution.value.find(entry => entry.name === name)
-        return `${name} ${item?.value || 0} (${pct(item?.value || 0, cards.student_count)}%)`
-      } },
-    series: [{ type: 'pie', radius: ['52%', '72%'], center: ['50%', '42%'], label: { show: false },
-      data: stageDistribution.value.map((item, i) => ({ ...item,
-        itemStyle: { color: palette[i % palette.length] } })) }],
-  })
-})
-
-const ANN_TAG: Record<string, { label: string; color: string; bg: string }> = {
-  IMPORTANT: { label: '重要', color: '#9f2831', bg: '#fceef0' },
-  NOTICE: { label: '通知', color: '#1b5e4a', bg: '#edf5f1' },
-  NORMAL: { label: '一般', color: '#925b0a', bg: '#fdf6e7' },
-  URGENT: { label: '紧急', color: '#9f2831', bg: '#fceef0' },
+const supplemental = computed(() => [
+  { path: '/admin/users?role=TEACHER', label: '教师总数', value: analytics.value?.cards.teacher_count,
+    scope: scopeLabel(analytics.value, 'cards.teacher_count', 'all_years') },
+  { path: '/admin/topics', label: '题目总数', value: analytics.value?.cards.topic_count,
+    scope: scopeLabel(analytics.value, 'cards.topic_count', 'all_years') },
+  { path: '/admin/progress', label: '已完成', value: analytics.value?.cards.completed_count,
+    scope: scopeLabel(analytics.value, 'cards.completed_count') },
+])
+const todoIcons: Record<string, typeof Files> = {
+  topic: Collection, selection: Flag, opening: Notebook, midterm: Files, final: Files, material: FolderOpened,
+  schedule: Calendar, score: DocumentChecked, archive: Management, excellence: Medal,
 }
-const STATUS_PILL: Record<string, { color: string; bg: string }> = {
-  待审核: { color: '#925b0a', bg: '#fdf6e7' },
-  审核中: { color: '#3b5e73', bg: '#eef2f4' },
-  已通过: { color: '#1b5e4a', bg: '#edf5f1' },
-  已退回: { color: '#9f2831', bg: '#fceef0' },
-}
-const todoChips = computed(() => [{ kind: '', label: '全部', count: pendingCounts.value.reduce((sum, item) => sum + item.count, 0) },
-  ...pendingCounts.value])
+const todoTones: Record<string, string> = { schedule: 'warn', selection: 'violet', excellence: 'ok', topic: 'warn' }
 const activeChip = ref('')
 const todoPage = ref(1)
 const todoSize = 6
@@ -145,31 +98,6 @@ function pickChip(kind: string) {
   if (activeChip.value === kind && !todoFailed.value) return
   activeChip.value = kind
   void loadActivity(1, true)
-}
-
-async function loadStatistics() {
-  const [analytics, distribution] = await Promise.all([dashboardApi.analytics(), dashboardApi.stats()])
-  Object.assign(cards, analytics.data.cards)
-  passRates.value = analytics.data.pass_rates
-  analyticsMeta.value = (analytics.data || {}) as DashboardScopeMeta
-  statsMeta.value = (distribution.data || {}) as DashboardScopeMeta
-  const statsData = (distribution.data || {}) as DashboardStats
-  passCounts.value = statsData.pass_counts ?? []
-  stageDistribution.value = statsData.stage_distribution ?? []
-  // student_total / selected_total 是 P7-B 才返回的字段, 本地缺失时回退 analytics 同名口径
-  yearTotals.student_total = statsData.student_total ?? cards.student_count
-  yearTotals.selected_total = statsData.selected_total ?? cards.selected_count
-  if (statsData.student_total != null) cards.student_count = statsData.student_total
-  if (statsData.selected_total != null) cards.selected_count = statsData.selected_total
-  await nextTick()
-  await renderCharts()
-}
-
-async function loadAnnouncements() {
-  const home = await dashboardApi.home()
-  announcements.value = home.data.announcements.map((item: any) => ({
-    tag: item.priority || 'NORMAL', title: item.title, date: item.publish_time?.slice(0, 10) || '',
-  }))
 }
 
 async function loadActivity(page = todoPage.value, reset = false) {
@@ -195,7 +123,8 @@ async function loadActivity(page = todoPage.value, reset = false) {
     }
     pendingCounts.value = data.counts
     todoTotal.value = data.total
-    todos.value = data.todos.map((item: Todo) => ({ ...item, dot: dotColors[item.cat] || '#8b5cf6' }))
+    todos.value = data.todos
+    focusSession.value = data.focus_session ?? null
     submissions.value = data.submissions
   } catch {
     if (!request.signal.aborted) todoFailed.value = true
@@ -205,611 +134,208 @@ async function loadActivity(page = todoPage.value, reset = false) {
 }
 onScopeDispose(() => activityRequest?.abort())
 
-onMounted(() => Promise.allSettled([loadStatistics(), loadAnnouncements(), loadActivity()]))
-watch(workflowRevision, () => { void Promise.allSettled([loadStatistics(), loadActivity()]) })
+onMounted(() => loadActivity())
+watch(workflowRevision, () => { void Promise.allSettled([statistics.load(), loadActivity()]) })
 </script>
 
 <template>
-  <div class="admin-home">
-    <!-- ===== 顶部简洁文档式页眉 ===== -->
-    <header class="editorial-head">
-      <div>
-        <h1>{{ systemName }}</h1>
-        <p>统筹全院毕业设计选题、过程审核、答辩排期与教学数据统计。</p>
-      </div>
-      <div class="head-actions">
-        <el-button type="primary" @click="router.push('/admin/ai-assistant')">智能运维助手</el-button>
-        <el-button @click="router.push('/admin/defense-schedule')">答辩排期</el-button>
-        <el-button @click="router.push('/admin/settings')">系统设置</el-button>
-      </div>
-    </header>
+  <div class="dashboard admin-home">
+    <DashboardHeading>
+      <el-button @click="router.push('/admin/statistics')">数据统计</el-button>
+      <el-button type="primary" @click="router.push('/admin/defense-schedule?create=1')">新建答辩场次</el-button>
+    </DashboardHeading>
 
-    <!-- ===== 统计卡片 ===== -->
-    <el-row :gutter="16" class="stat-row">
-      <el-col v-for="c in statCards" :key="c.label" :span="4">
-        <div class="stat-card">
-          <div class="stat-icon" :style="{ background: c.bg, color: c.color }">
-            <svg viewBox="0 0 24 24" fill="currentColor" v-html="STAT_ICONS[c.icon]" />
+    <MetricStrip :items="metrics" @select="path => router.push(path)" />
+    <div class="dash-grid">
+      <div class="dash-stack">
+        <section v-if="focusSession && focusDate && !todoFailed" class="session-focus">
+          <time class="date-sheet" :datetime="focusSession.starts_at">
+            <span>{{ focusDate.month }} 月</span>
+            <b>{{ focusDate.day }}</b>
+            <small>{{ focusDate.weekday }}</small>
+          </time>
+          <div class="focus-info">
+            <span v-if="focusSession.status === 'IN_PROGRESS'">答辩进行中 · {{ focusSession.attended }} 人已到场</span>
+            <span v-else>已发布 · {{ stageLabels[focusSession.stage] }}</span>
+            <h2>{{ focusSession.title || stageLabels[focusSession.stage] }}</h2>
+            <p>{{ focusSession.starts_at.slice(11, 16) }} – {{ focusSession.ends_at.slice(11, 16) }}　/　{{ focusSession.location }}</p>
           </div>
-          <div class="stat-info">
-            <div class="value">{{ c.value }}</div>
-            <div class="label">{{ c.label }}<span class="scope-tag">{{ c.scope }}</span></div>
-          </div>
-          <div v-if="c.ring !== undefined" class="ring" :style="{ '--pct': c.ring, '--ring-color': c.ringColor }">
-            <span>{{ c.ring }}%</span>
-          </div>
-        </div>
-      </el-col>
-    </el-row>
+          <RouterLink :to="{ path: '/admin/defense-schedule', query: { review: focusSession.id } }" class="focus-cta">
+            {{ focusSession.status === 'IN_PROGRESS' ? '登记出席' : '查看场次' }}
+          </RouterLink>
+        </section>
+        <section v-else-if="!todoLoading && !todoFailed" class="session-focus">
+          <span class="calendar-icon"><Calendar /></span>
+          <div class="focus-info"><h2>答辩安排</h2><p>本学年暂无进行中或即将开始的场次。</p></div>
+          <RouterLink to="/admin/defense-schedule" class="focus-cta">答辩排期</RouterLink>
+        </section>
 
-    <!-- ===== AI 今日行动简报 ===== -->
-    <AiBriefCard />
-
-    <!-- ===== 图表区 ===== -->
-    <el-row :gutter="16" class="chart-row">
-      <el-col :span="8">
-        <div class="page-card chart-card">
-          <div class="card-head">
-            <div class="card-title"><i />各阶段学生人数统计</div>
-            <span class="batch-select">{{ chartScope.stage }}</span>
+        <section class="dash-panel todo-panel">
+          <header class="panel-head">
+            <h2>待我处理<small v-if="!todoLoading && !todoFailed">共 {{ todoTotal }} 项</small></h2>
+            <RouterLink class="dash-link" to="/admin/progress">查看毕设进度 <el-icon><ArrowRight /></el-icon></RouterLink>
+          </header>
+          <el-select v-if="pendingCounts.length" class="todo-picker" :empty-values="[null, undefined]" aria-label="按待办类型筛选"
+            :model-value="activeChip" @change="pickChip">
+            <el-option :label="`全部待办（${queueTotal}）`" value="" />
+            <el-option v-for="item in pendingCounts" :key="item.kind" :label="`${item.label}（${item.count}）`" :value="item.kind" />
+          </el-select>
+          <div v-if="todoFailed" class="dash-empty" role="status">
+            待办和场次读取失败。<el-button link type="primary" @click="loadActivity()">重试</el-button>
           </div>
-          <div ref="barRef" class="chart-box" />
-        </div>
-      </el-col>
-      <el-col :span="8">
-        <div class="page-card chart-card">
-          <div class="card-head">
-            <div class="card-title"><i />各阶段通过率</div>
-            <span class="batch-select" :title="`${chartScope.selected} · 已选题 ${yearTotals.selected_total}/${yearTotals.student_total}`">已选题 {{ yearTotals.selected_total }}/{{ yearTotals.student_total }}</span>
-          </div>
-          <div ref="lineRef" class="chart-box" />
-        </div>
-      </el-col>
-      <el-col :span="8">
-        <div class="page-card chart-card">
-          <div class="card-head">
-            <div class="card-title"><i />学生进度分布</div>
-            <span class="batch-select">{{ chartScope.stage }}</span>
-          </div>
-          <div ref="pieRef" class="chart-box" />
-        </div>
-      </el-col>
-    </el-row>
-
-    <!-- ===== 列表区 ===== -->
-    <el-row :gutter="16" class="list-row">
-      <!-- 系统公告 -->
-      <el-col :span="8">
-        <div class="page-card list-card">
-          <div class="card-head">
-            <div class="card-title">
-              <svg viewBox="0 0 24 24" fill="currentColor" class="title-icon">
-                <path d="M20.5 4.6c0-.9-1-1.5-1.8-1L8.9 8.2H5.2A2.7 2.7 0 0 0 2.5 11v2.3a2.7 2.7 0 0 0 2.7 2.7h.9l1.1 4.4a1 1 0 0 0 1 .7h1a1 1 0 0 0 .96-1.24L9.4 16l9.3 4.7c.8.4 1.8-.1 1.8-1V4.6z" />
-              </svg>
-              系统公告
-            </div>
-            <a class="more" @click="router.push('/announcements')">更多 ></a>
-          </div>
-          <div v-for="(a, i) in announcements" :key="i" class="ann-item" @click="router.push('/announcements')">
-            <span class="ann-tag" :style="{ color: (ANN_TAG[a.tag] || ANN_TAG.NORMAL).color, background: (ANN_TAG[a.tag] || ANN_TAG.NORMAL).bg }">{{ (ANN_TAG[a.tag] || ANN_TAG.NORMAL).label }}</span>
-            <span class="ann-title">{{ a.title }}</span>
-            <span class="ann-date">{{ a.date }}</span>
-          </div>
-          <el-empty v-if="!announcements.length" description="暂无公告" :image-size="60" />
-        </div>
-      </el-col>
-
-      <!-- 待办事项 -->
-      <el-col :span="8">
-        <div class="page-card list-card">
-          <div class="card-head">
-            <div class="card-title">
-              <svg viewBox="0 0 24 24" fill="currentColor" class="title-icon">
-                <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.1 14.2-3.9-3.9 1.5-1.5 2.4 2.4 5.2-5.2 1.5 1.5-6.7 6.7z" />
-              </svg>
-              待办事项
-            </div>
-            <small v-if="!todoFailed && !todoLoading" class="todo-count">共 {{ todoTotal }} 条</small>
-          </div>
-          <div class="todo-chips" role="group" aria-label="按待办类型筛选">
-            <button
-              v-for="chip in todoChips"
-              :key="chip.kind"
-              type="button"
-              class="chip"
-              :aria-pressed="activeChip === chip.kind"
-              :class="{ active: activeChip === chip.kind }"
-              @click="pickChip(chip.kind)"
-            >
-              {{ chip.label }} ({{ chip.count }})
-            </button>
-          </div>
-          <div v-loading="todoLoading" class="todo-list" :aria-busy="todoLoading">
-            <div v-if="todoFailed" role="status">
-              待办加载失败
-              <el-button link type="primary" @click="loadActivity()">重试</el-button>
-            </div>
-            <template v-else>
-              <router-link v-for="t in todos" :key="t.path" :to="t.path" class="todo-item">
-                <div class="todo-main">
-                  <span class="todo-dot" :style="{ background: t.dot }" />
-                  <span class="todo-text">{{ t.text }}</span>
-                </div>
-                <div class="todo-meta">
-                  <span class="todo-cat">{{ t.cat }}</span>
-                  <span class="todo-date">{{ t.date }}</span>
-                </div>
-              </router-link>
-              <el-empty v-if="!todoLoading && !todos.length" description="暂无待办" :image-size="60" />
-            </template>
-          </div>
-          <el-pagination v-if="todoTotal > todoSize" :page-size="todoSize" :total="todoTotal"
-            :current-page="todoPage" :pager-count="5" layout="prev, pager, next" size="small"
-            @current-change="loadActivity($event)" />
-        </div>
-      </el-col>
-
-      <!-- 最新提交记录 -->
-      <el-col :span="8">
-        <div class="page-card list-card">
-          <div class="card-head">
-            <div class="card-title">
-              <svg viewBox="0 0 24 24" fill="currentColor" class="title-icon">
-                <path d="M6.5 2h7.1l5.9 5.9V20a2 2 0 0 1-2 2H6.5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm6.6 1.8V9h5.2L13.1 3.8zM7.8 12.2h8.4a1 1 0 1 1 0 2H7.8a1 1 0 1 1 0-2zm0 4h8.4a1 1 0 1 1 0 2H7.8a1 1 0 1 1 0-2z" />
-              </svg>
-              最新提交记录
-            </div>
-            <a class="more" @click="router.push('/admin/progress')">更多 ></a>
-          </div>
-          <div class="mini-table">
-            <div class="mini-thead">
-              <span class="col-name">学生姓名</span>
-              <span class="col-content">提交内容</span>
-              <span class="col-time">提交时间</span>
-              <span class="col-status">状态</span>
-            </div>
-            <div v-for="(r, i) in submissions" :key="i" class="mini-tr">
-              <span class="col-name">{{ r.name }}</span>
-              <span class="col-content">{{ r.content }}</span>
-              <span class="col-time" :title="r.time">{{ r.time ? r.time.slice(5, 16) : '—' }}</span>
-              <span class="col-status">
-                <span class="status-pill" :style="{ color: (STATUS_PILL[r.status] || { color: '#52525b', bg: '#f3f3ef' }).color, background: (STATUS_PILL[r.status] || { color: '#52525b', bg: '#f3f3ef' }).bg }">{{ r.status }}</span>
+          <el-skeleton v-else-if="todoLoading" :rows="3" aria-busy="true" />
+          <template v-else>
+            <RouterLink v-for="todo in todos" :key="todo.path" class="dash-row todo-row" :to="todo.path">
+              <span class="dash-icon" :class="todoTones[todo.kind]"><component :is="todoIcons[todo.kind] || Files" /></span>
+              <span class="row-text">
+                <span class="row-label">{{ todo.text }}</span>
+                <small>{{ todo.date }}</small>
               </span>
-            </div>
+              <span class="dash-flag" :class="todoTones[todo.kind]">{{ todo.cat }}</span>
+              <el-icon class="dash-chevron"><ArrowRight /></el-icon>
+            </RouterLink>
+            <p v-if="!todos.length" class="dash-empty">暂无需要处理的事项</p>
+            <el-pagination v-if="todoTotal > todoSize" class="todo-pagination" small layout="prev, pager, next"
+              :current-page="todoPage" :page-size="todoSize" :total="todoTotal" :pager-count="5"
+              @current-change="loadActivity" />
+          </template>
+        </section>
+        <section v-if="!todoFailed" class="dash-panel recent-panel">
+          <header class="panel-head">
+            <h2>最近提交</h2>
+            <RouterLink to="/admin/progress" class="dash-link">查看进度 <el-icon><ArrowRight /></el-icon></RouterLink>
+          </header>
+          <div v-for="(item, i) in submissions" :key="i" class="submission">
+            <span>{{ item.name }}</span><span>{{ item.content }}</span>
+            <time>{{ item.time.slice(5, 16) }}</time>
+            <span class="dash-flag" :class="{
+              ok: ['已通过', '已归档'].includes(item.status),
+              warn: item.status.startsWith('待'),
+              alert: ['已退回', '未通过'].includes(item.status),
+            }">{{ item.status }}</span>
           </div>
-          <el-empty v-if="!submissions.length" description="暂无提交记录" :image-size="60" />
-        </div>
-      </el-col>
-    </el-row>
+          <p v-if="!submissions.length && !todoLoading" class="dash-empty">暂无提交记录</p>
+        </section>
+      </div>
+
+      <div class="dash-stack">
+        <section class="dash-panel pass-panel">
+          <header class="panel-head">
+            <h2>各阶段通过率</h2>
+            <RouterLink class="dash-link" to="/admin/statistics">查看统计 <el-icon><ArrowRight /></el-icon></RouterLink>
+          </header>
+          <SectionContent :status="statistics.status" label="统计" @retry="statistics.load">
+            <p class="dash-muted">{{ scopeLabelWithYear(stats, 'pass_counts') }} · 通过数 / 统计总数</p>
+            <div v-for="item in rates" :key="item.name" class="rate">
+              <span>{{ item.name }}</span>
+              <span v-if="item.raw" class="raw-rate">{{ item.raw }}</span>
+              <span class="track"><i :style="{ width: (item.value ?? 0) + '%' }" /></span>
+              <b>{{ item.value == null ? '—' : item.value + '%' }}</b>
+            </div>
+            <p v-if="!rates.length" class="dash-empty">暂无可统计的审核记录</p>
+          </SectionContent>
+        </section>
+        <NoticeList admin />
+        <section v-if="statistics.data" class="dash-panel school-panel">
+          <header class="panel-head">
+            <h2>学生阶段分布</h2>
+            <RouterLink class="dash-link" to="/admin/progress">毕设进度 <el-icon><ArrowRight /></el-icon></RouterLink>
+          </header>
+          <span class="dash-muted">{{ scopeLabelWithYear(stats, 'stage_distribution') }}</span>
+          <StageDistribution :stages="stats?.stage_distribution || []" label="阶段人数" />
+          <div class="totals">
+            <div><span>学生总数 · {{ scopeLabel(stats, 'student_total') }}</span><b>{{ yearTotals.student_total }}</b></div>
+            <div><span>已选题 · {{ scopeLabel(stats, 'selected_total') }}</span><b>{{ yearTotals.selected_total }}</b></div>
+            <RouterLink v-for="item in supplemental" :key="item.path" :to="item.path">
+              <span>{{ item.label }} · {{ item.scope }}</span><b>{{ item.value }}</b>
+            </RouterLink>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <AiBriefCard />
+    <nav class="admin-shortcuts" aria-label="管理设置">
+      <RouterLink class="dash-link" to="/admin/settings">系统设置</RouterLink>
+      <RouterLink class="dash-link" to="/admin/academic-schedule">学年与阶段</RouterLink>
+      <RouterLink v-if="aiEnabled" class="dash-link" to="/admin/ai-assistant">智能运维助手</RouterLink>
+    </nav>
   </div>
 </template>
 
 <style scoped>
-.admin-home {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+.admin-home .dash-grid { grid-template-columns: minmax(0, 1.68fr) minmax(345px, 1fr); }
+.session-focus {
+  display: flex; gap: 18px; align-items: center;
+  min-height: 154px; background: var(--gx-navy); color: white;
+  border-radius: var(--gx-radius-lg); padding: 24px;
 }
-
-/* ---------- 顶部文档式页眉 ---------- */
-.editorial-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #e6e6e1;
+.date-sheet, .calendar-icon {
+  flex: none; width: 80px; min-height: 84px; display: grid; place-items: center; line-height: 1.25;
+  background: white; padding-block: 6px; color: var(--gx-link); border-radius: 14px; font-size: 13px;
 }
-
-.editorial-head h1 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 600;
-  color: #18181b;
-  letter-spacing: -0.02em;
+.date-sheet b { font-size: 30px; color: var(--gx-navy); }
+.date-sheet small { color: var(--gx-text-sub); font-size: 12px; }
+.calendar-icon svg { width: 36px; height: 36px; }
+.focus-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.focus-info span { font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.focus-info span::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--gx-mint); }
+.focus-info h2 { margin: 6px 0; font-size: 20px; }
+.focus-info p { margin: 0; color: var(--gx-cloud); }
+.focus-cta {
+  display: inline-flex; align-items: center; justify-content: center; color: var(--gx-navy);
+  font-weight: 550; min-height: 40px; background: white; padding: 8px 24px;
+  border-radius: 10px; text-decoration: none;
 }
-
-.editorial-head p {
-  margin: 5px 0 0;
-  font-size: 13.5px;
-  color: #71717a;
+.focus-cta:hover { background: var(--gx-cloud); }
+.focus-cta:focus-visible { outline-color: white; }
+.todo-picker { width: 182px; margin: 6px 0; }
+.todo-pagination { justify-content: flex-end; margin-top: 8px; }
+.submission {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) 1fr 90px;
+  align-items: center; gap: 10px; padding: 12px 0; color: var(--gx-text-body);
 }
-
-.head-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+.submission + .submission { border-top: 1px solid var(--gx-border); }
+.submission .dash-flag { justify-self: end; }
+.submission time { color: var(--gx-text-sub); font-size: 13px; }
+.pass-panel { padding-bottom: 26px; }
+.rate {
+  display: grid; grid-template-columns: 56px max-content 1fr 48px;
+  align-items: center; gap: 8px; min-height: 39px; font-size: 13px; color: var(--gx-text-body);
 }
-
-/* ---------- 统计卡片 ---------- */
-.stat-card {
-  position: relative;
-  background: #ffffff;
-  border: 1px solid #e6e6e1;
-  border-radius: 10px;
-  padding: 15px 14px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  transition: border-color 0.16s ease, background-color 0.16s ease;
-  min-height: 98px;
+.rate b { text-align: right; font-weight: 500; color: var(--gx-text-main); }
+.raw-rate { font-size: 12px; color: var(--gx-text-sub); }
+.track { grid-column: 3; background: var(--gx-page-bg); border-radius: 10px; overflow: hidden; }
+.track i { display: block; height: 10px; border-radius: 10px; background: var(--gx-primary); }
+.rate:nth-last-child(-n+3) .track i { background: #8794ff; }
+.rate:last-child .track i { background: var(--gx-mint); }
+.admin-home :deep(.notice) { min-height: 48px; }
+.totals { margin-top: 14px; border-top: 1px solid var(--gx-border); padding-top: 12px; }
+.totals > * { color: var(--gx-text-sub); display: flex; justify-content: space-between; font-size: 13px; padding-block: 5px; text-decoration: none; }
+.totals b { color: var(--gx-text-main); }
+.totals a:hover, .totals a:hover b { color: var(--gx-primary); }
+.admin-shortcuts { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; }
+@media (max-width: 1160px) {
+  .admin-home .dash-grid { grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); }
+  .session-focus { padding: 18px; gap: 14px; }
+  .date-sheet, .calendar-icon { width: 62px; min-height: 74px; }
+  .focus-cta { padding-inline: 12px; }
+  .focus-info h2 { font-size: 18px; }
+  .rate { grid-template-columns: 42px max-content 1fr 44px; }
 }
-
-.stat-card:hover {
-  border-color: #d4d4cd;
-  background: #fafaf8;
+@media (max-width: 1040px) and (min-width: 901px), (max-width: 760px) {
+  .admin-home .dash-grid { grid-template-columns: minmax(0, 1fr); }
+  .dash-stack { display: contents; }
+  .session-focus { order: -3; }
+  .todo-panel { order: -2; }
+  .pass-panel { order: -1; }
 }
-
-.stat-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.stat-icon svg {
-  width: 20px;
-  height: 20px;
-}
-
-.stat-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.stat-info .value {
-  font-size: 24px;
-  font-weight: 600;
-  color: #18181b;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.18;
-  margin-top: 3px;
-}
-
-.stat-info .label {
-  order: -1;
-  font-size: 12.5px;
-  color: #71717a;
-}
-
-/* P8: 口径角标(当前学年/全部学年), 由 scope_map 决定 */
-.stat-info .scope-tag {
-  margin-left: 5px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  color: #71717a;
-  background: #f3f3ef;
-}
-
-.ring {
-  --pct: 0;
-  --ring-color: #c08a34;
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background:
-    radial-gradient(closest-side, #ffffff 74%, transparent 75% 100%),
-    conic-gradient(var(--ring-color) calc(var(--pct) * 1%), #ecece6 0);
-}
-
-.ring span {
-  font-size: 10.5px;
-  font-weight: 600;
-  color: #18181b;
-  font-variant-numeric: tabular-nums;
-}
-
-/* ---------- 卡片通用头 ---------- */
-.card-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  margin-bottom: 12px;
-}
-
-.card-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14.5px;
-  font-weight: 600;
-  color: #18181b;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.card-title i {
-  width: 3px;
-  height: 14px;
-  border-radius: 2px;
-  background: #1b5e4a;
-}
-
-.title-icon {
-  width: 16px;
-  height: 16px;
-  color: #52525b;
-}
-
-.more {
-  font-size: 12.5px;
-  color: #1b5e4a;
-  cursor: pointer;
-  text-decoration: none;
-}
-
-.more:hover {
-  opacity: 0.78;
-}
-
-/* ---------- 图表卡片 ---------- */
-.chart-row :deep(.el-col) {
-  display: flex;
-}
-.chart-card {
-  width: 100%;
-  padding: 16px 18px 10px;
-  display: flex;
-  flex-direction: column;
-}
-
-.chart-box {
-  height: 244px;
-}
-
-.batch-select {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  color: #71717a;
-  border: 1px solid #e6e6e1;
-  border-radius: 6px;
-  padding: 2px 8px;
-  cursor: default;
-  background: #fafaf8;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-/* ---------- 列表卡片 ---------- */
-.list-row :deep(.el-col) {
-  display: flex;
-}
-.list-card {
-  width: 100%;
-  padding: 16px 18px 12px;
-  min-height: 250px;
-}
-
-.ann-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 9px 2px;
-  border-bottom: 1px solid #efefe9;
-  cursor: pointer;
-}
-
-.ann-item:last-of-type {
-  border-bottom: none;
-}
-
-.ann-tag {
-  flex-shrink: 0;
-  margin-top: 2px;
-  font-size: 11px;
-  line-height: 1;
-  padding: 4px 7px;
-  border-radius: 5px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.ann-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: #27272a;
-  word-break: break-word;
-}
-
-.ann-item:hover .ann-title {
-  color: #1b5e4a;
-}
-
-.ann-date {
-  flex-shrink: 0;
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: #71717a;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-/* 待办 */
-.todo-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-.chip {
-  border: 0;
-  font-size: 11.5px;
-  line-height: 1;
-  padding: 5px 10px;
-  border-radius: 6px;
-  background: #f3f3ef;
-  color: #52525b;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.chip:hover {
-  color: #18181b;
-}
-
-.chip.active {
-  background: #18181b;
-  color: #ffffff;
-}
-
-.todo-count { font-size: 12px; color: #71717a; }
-.todo-list { min-height: 76px; }
-.todo-item:hover .todo-text { color: #1b5e4a; text-decoration: underline; }
-.todo-item {
-  text-decoration: none;
-  color: inherit;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 9px 2px;
-  border-bottom: 1px solid #efefe9;
-}
-
-.todo-item:last-of-type {
-  border-bottom: none;
-}
-
-.todo-main {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.todo-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  margin-top: 6px;
-}
-
-.todo-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: #27272a;
-  word-break: break-word;
-}
-
-.todo-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-left: 14px;
-}
-
-.todo-cat {
-  flex-shrink: 0;
-  font-size: 11.5px;
-  color: #71717a;
-  white-space: nowrap;
-}
-
-.todo-date {
-  flex-shrink: 0;
-  font-size: 11.5px;
-  color: #a1a1aa;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-/* 提交记录: 紧凑对齐, 状态标签与时间不折行 */
-.mini-table { overflow-x: auto; }
-.mini-thead,
-.mini-tr {
-  display: grid;
-  grid-template-columns: minmax(48px, 0.8fr) minmax(56px, 1fr) minmax(74px, 1.05fr) auto;
-  align-items: center;
-  gap: 6px;
-  padding: 0 6px;
-}
-
-.mini-thead {
-  height: 32px;
-  background: #fafaf8;
-  border: 1px solid #efefe9;
-  border-radius: 6px;
-  font-size: 12px;
-  color: #52525b;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.mini-tr {
-  min-height: 38px;
-  padding-block: 7px;
-  border-bottom: 1px solid #efefe9;
-  font-size: 12.5px;
-  color: #3f3f46;
-}
-
-.mini-tr:last-of-type {
-  border-bottom: none;
-}
-
-.col-name,
-.col-content {
-  min-width: 0;
-  word-break: break-word;
-  line-height: 1.4;
-}
-
-.col-time {
-  color: #71717a;
-  font-size: 11.5px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.col-status {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.status-pill {
-  display: inline-block;
-  font-size: 11.5px;
-  line-height: 1;
-  padding: 4px 7px;
-  border-radius: 5px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-@media (max-width: 1450px) {
-  .stat-row :deep(.el-col) { max-width: 33.333%; flex: 0 0 33.333%; margin-bottom: 12px; }
-  .stat-card:has(.ring) .stat-info { padding-right: 50px; }
-}
-@media (max-width: 900px) {
-  .chart-row :deep(.el-col), .list-row :deep(.el-col) { max-width: 100%; flex: 0 0 100%; margin-bottom: 12px; }
-}
-@media (max-width: 600px) {
-  .stat-row :deep(.el-col) { max-width: 100%; flex: 0 0 100%; }
-  .stat-card:has(.ring) .stat-info { padding-right: 0; }
-  .ring { top: auto; bottom: 12px; transform: none; }
+@media (max-width: 580px) {
+  .session-focus { flex-wrap: wrap; }
+  .focus-cta { width: 100%; }
+  .focus-info p, .focus-info span { font-size: 12px; }
+  .submission { grid-template-columns: 1fr 1.2fr auto; font-size: 13px; row-gap: 4px; }
+  .submission time { grid-area: 2 / 1 / 3 / 3; font-size: 12px; }
+  .submission .dash-flag { grid-area: 1 / 3 / 3 / 4; }
 }
 </style>
