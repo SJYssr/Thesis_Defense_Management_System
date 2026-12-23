@@ -1,16 +1,18 @@
 """Read-only audit trail for administrators: 操作日志 + AI 调用日志(roadmap 七十七章)."""
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.permissions import CurrentUser, require_admin
-from app.core.response import ResponseUtil
+from app.core.response import ResponseUtil, page_dict
 from app.db.session import get_db
 from app.models.ai import AIUsageLog
 from app.models.system import OperationLog
 from app.models.user import SysUser
+from app.shared.query import paginate
 
 router = APIRouter(prefix="/admin/operation-logs", tags=["Audit"])
 ai_router = APIRouter(prefix="/admin/ai-usage-logs", tags=["Audit-AI"])
@@ -124,31 +126,37 @@ def list_operation_logs(
     to_date: date | None = None,
     _: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
+    result: Literal["SUCCESS", "FAIL", "UNKNOWN"] | None = None,
 ):
     conditions = []
+    if result:
+        conditions.append(func.coalesce(func.nullif(OperationLog.result, ""), "UNKNOWN") == result)
     if module:
         conditions.append(OperationLog.module == module)
     if action:
         conditions.append(OperationLog.action == action)
     if keyword:
-        conditions.append(or_(OperationLog.username.icontains(keyword), SysUser.username.icontains(keyword),
-                              SysUser.real_name.icontains(keyword), OperationLog.detail.icontains(keyword)))
+        matched = [code for code, label in OP_ACTION_LABELS.items() if keyword in label]
+        conditions.append(or_(OperationLog.username.icontains(keyword, autoescape=True),
+                              SysUser.username.icontains(keyword, autoescape=True),
+                              SysUser.real_name.icontains(keyword, autoescape=True),
+                              OperationLog.action.icontains(keyword, autoescape=True),
+                              OperationLog.action.in_(matched), OperationLog.detail.icontains(keyword, autoescape=True)))
     if from_date:
         conditions.append(OperationLog.created_at >= datetime.combine(from_date, time.min))
     if to_date:
-        conditions.append(OperationLog.created_at < datetime.combine(to_date + timedelta(days=1), time.min))
+        conditions.append(OperationLog.created_at <= datetime.combine(to_date, time.max))
 
-    source = select(OperationLog).outerjoin(SysUser, SysUser.id == OperationLog.user_id).where(*conditions)
-    total = db.execute(select(func.count()).select_from(source.subquery())).scalar_one()
-    rows = db.execute(source.order_by(OperationLog.id.desc()).offset((page - 1) * page_size)
-                      .limit(page_size)).scalars().all()
+    source = select(OperationLog).outerjoin(SysUser, SysUser.id == OperationLog.user_id)
+    rows, total = paginate(db, source.order_by(OperationLog.id.desc()), filters=conditions, page=page, size=page_size)
     users = {u.id: u for u in db.execute(select(SysUser).where(SysUser.id.in_(
         [row.user_id for row in rows if row.user_id is not None]))).scalars().all()} if rows else {}
-    return ResponseUtil.page([{
+    data = page_dict([{
         "id": row.id,
         "user_id": row.user_id,
         "username": row.username or (users[row.user_id].username if row.user_id in users else None),
         "real_name": users[row.user_id].real_name if row.user_id in users else None,
+        "current_role": users[row.user_id].role if row.user_id in users else None,
         "module": row.module,
         "module_label": OP_MODULE_LABELS.get(row.module or "", row.module or "其他模块"),
         "action": row.action,
@@ -161,6 +169,7 @@ def list_operation_logs(
         "result": row.result or "UNKNOWN",
         "created_at": row.created_at.isoformat(timespec="seconds") if row.created_at else None,
     } for row in rows], total, page, page_size)
+    return ResponseUtil.success({**data, "module_labels": OP_MODULE_LABELS})
 
 
 def _ai_usage_conditions(scene: str | None, keyword: str | None, from_date: date | None, to_date: date | None):
@@ -168,12 +177,13 @@ def _ai_usage_conditions(scene: str | None, keyword: str | None, from_date: date
     if scene:
         conditions.append(AIUsageLog.scene == scene)
     if keyword:
-        conditions.append(or_(SysUser.username.icontains(keyword), SysUser.real_name.icontains(keyword),
-                              AIUsageLog.model.icontains(keyword)))
+        conditions.append(or_(SysUser.username.icontains(keyword, autoescape=True),
+                              SysUser.real_name.icontains(keyword, autoescape=True),
+                              AIUsageLog.model.icontains(keyword, autoescape=True)))
     if from_date:
         conditions.append(AIUsageLog.created_at >= datetime.combine(from_date, time.min))
     if to_date:
-        conditions.append(AIUsageLog.created_at < datetime.combine(to_date + timedelta(days=1), time.min))
+        conditions.append(AIUsageLog.created_at <= datetime.combine(to_date, time.max))
     return conditions
 
 
@@ -190,10 +200,8 @@ def list_ai_usage_logs(
 ):
     """AI 调用明细分页查询 + 汇总(调用次数/Token/耗时), 供管理端"AI调用日志"页使用."""
     conditions = _ai_usage_conditions(scene, keyword, from_date, to_date)
-    source = select(AIUsageLog).outerjoin(SysUser, SysUser.id == AIUsageLog.user_id).where(*conditions)
-    total = db.execute(select(func.count()).select_from(source.subquery())).scalar_one()
-    rows = db.execute(source.order_by(AIUsageLog.id.desc()).offset((page - 1) * page_size)
-                      .limit(page_size)).scalars().all()
+    source = select(AIUsageLog).outerjoin(SysUser, SysUser.id == AIUsageLog.user_id)
+    rows, total = paginate(db, source.order_by(AIUsageLog.id.desc()), filters=conditions, page=page, size=page_size)
     users = {u.id: u for u in db.execute(select(SysUser).where(SysUser.id.in_(
         [row.user_id for row in rows if row.user_id is not None]))).scalars().all()} if rows else {}
 
@@ -209,6 +217,7 @@ def list_ai_usage_logs(
         AIUsageLog.created_at >= today_start)).scalar_one()
 
     return ResponseUtil.success({
+        "scene_labels": AI_SCENE_LABELS,
         "list": [{
             "id": row.id,
             "user_id": row.user_id,

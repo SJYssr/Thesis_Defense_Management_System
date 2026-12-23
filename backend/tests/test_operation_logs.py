@@ -1,16 +1,17 @@
 """Operation-log listing filters must not leak unrelated records."""
 import json
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
+from app.models.ai import AIUsageLog
 from app.models.system import OperationLog
 from app.models.user import SysUser
-from app.modules.audit.router import list_operation_logs
+from app.modules.audit.router import list_ai_usage_logs, list_operation_logs
 
 
 class OperationLogListTest(unittest.TestCase):
@@ -35,3 +36,39 @@ class OperationLogListTest(unittest.TestCase):
             self.assertEqual(data["items"][0]["action"], "PUBLISH_RESULT")
             self.assertEqual(data["items"][0]["real_name"], "管理员甲")
         engine.dispose()
+
+    def test_result_and_action_label_before_pagination(self):
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            for index, result in enumerate(["FAIL", "FAIL", "SUCCESS", None, ""], 1):
+                db.add(OperationLog(id=index, module="ARCHIVE", action="CREATE_PACKAGE", result=result))
+            db.add(OperationLog(id=6, module="ARCHIVE", action="RETURN_PACKAGE", result="FAIL"))
+            db.commit()
+
+            def records(result):
+                return json.loads(list_operation_logs(page=2, page_size=1, keyword="创建归档包",
+                                                       result=result, db=db, _=None).body)["data"]
+
+            data = records("FAIL")
+            self.assertEqual((data["total"], data["items"][0]["id"]), (2, 1))
+            self.assertEqual(data["module_labels"]["ARCHIVE"], "成果归档")
+            self.assertEqual(records("UNKNOWN")["total"], 2)
+            self.assertEqual(records("UNKNOWN")["items"][0]["result"], "UNKNOWN")
+
+    def test_ai_usage_aggregates_include_all_filtered_pages(self):
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            for index, scene in enumerate(["FOLLOW_UP", "FOLLOW_UP", "QA"], 1):
+                db.add(AIUsageLog(id=index, scene=scene, input_tokens=4, output_tokens=3, latency_ms=index * 100,
+                                  created_at=datetime(2026, 10, 1, 23, 59, 59)))
+            db.commit()
+            data = json.loads(list_ai_usage_logs(page=2, page_size=1, scene="FOLLOW_UP", db=db, _=None,
+                                                 from_date=date(2026, 10, 1), to_date=date(2026, 10, 1)).body)["data"]
+            self.assertEqual(data["scene_labels"]["FOLLOW_UP"], "动态追问")
+            self.assertEqual((data["total"], data["list"][0]["id"]), (2, 1))
+            self.assertEqual(data["summary"]["input_tokens"], 8)
+            self.assertEqual(data["summary"]["avg_latency_ms"], 150)
