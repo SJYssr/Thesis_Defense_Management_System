@@ -11,7 +11,7 @@ const router = useRouter()
 const userStore = useUserStore()
 
 const loading = ref(false)
-const collapsed = ref(false)
+const collapsed = ref(true)
 const stageMsg = ref('')
 const brief = ref<DashboardBriefResult | null>(null)
 const errorMsg = ref('')
@@ -41,7 +41,7 @@ async function loadBrief(force = false) {
     })
     if (active() && !brief.value && !errorMsg.value) errorMsg.value = '简报未完整返回，请重试'
   } catch (e: any) {
-    if (active() && e?.name !== 'AbortError') errorMsg.value = '简报暂不可用，仍可使用下方工作台。'
+    if (active() && e?.name !== 'AbortError') errorMsg.value = '简报暂不可用，可继续处理工作台中的待办。'
   } finally {
     if (active()) {
       loading.value = false
@@ -76,12 +76,12 @@ onBeforeUnmount(() => abortCtrl?.abort())
   <section v-if="aiEnabled && publicConfigLoaded" class="ai-brief-card">
     <div class="brief-head">
       <div class="head-left">
-        <span class="brief-tag">AI 今日行动简报</span>
+        <span class="brief-tag"><img src="/art/spark.svg" alt="" />今日行动简报</span>
         <span v-if="loading" role="status" class="brief-time">
           <el-icon class="is-loading"><Loading /></el-icon> {{ stageMsg }}
         </span>
         <span v-else-if="brief" class="brief-time">
-          {{ brief.degraded || errorMsg ? '模型暂不可用，显示实时待办' : brief.source === 'mock' ? '演示数据' : brief.cached ? '已核对待办 · 复用建议' : '已核对待办' }}
+          {{ brief.degraded || errorMsg ? '模型暂不可用，显示实时待办' : brief.source === 'mock' ? '测试模式 · 模拟建议' : brief.cached ? '已核对待办 · 复用建议' : '已核对待办' }}
           · {{ brief.generated_at.slice(11, 19) }}
         </span>
       </div>
@@ -94,21 +94,21 @@ onBeforeUnmount(() => abortCtrl?.abort())
           @click="sendToAnnouncementDraft"
         >转为公告草稿</el-button>
         <el-button link size="small" :disabled="loading" @click="loadBrief(true)">
-          <el-icon><Refresh /></el-icon>&nbsp;刷新诊断
+          <el-icon><Refresh /></el-icon>&nbsp;刷新
         </el-button>
-        <el-button link size="small" @click="collapsed = !collapsed">
-          {{ collapsed ? '展开' : '收起' }}
+        <el-button link size="small" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
+          {{ collapsed ? '查看建议' : '收起建议' }}
         </el-button>
       </div>
     </div>
 
-    <div v-if="!collapsed" class="brief-body">
+    <p v-if="brief" class="brief-summary">{{ brief.summary }}</p>
+    <div v-if="!collapsed || errorMsg && !brief" class="brief-body">
       <div v-if="errorMsg && !brief" class="brief-error">
         <span>{{ errorMsg }}</span>
         <el-button link type="primary" size="small" @click="loadBrief(true)">重试</el-button>
       </div>
       <template v-else-if="brief">
-        <p class="brief-summary">{{ brief.summary }}</p>
         <p v-if="brief.advice" class="brief-advice"><strong>AI 建议</strong> {{ brief.advice }}</p>
         <div v-if="brief.actions?.length" class="action-grid">
           <button
@@ -135,68 +135,39 @@ onBeforeUnmount(() => abortCtrl?.abort())
 
 <style scoped>
 .ai-brief-card {
-  background: #fff;
-  border: 1px solid #e6e6e1;
-  border-left: 3px solid #1b5e4a;
-  border-radius: 10px;
-  padding: 14px 18px;
-  margin-bottom: 16px;
+  padding: 22px 24px; min-width: 0; overflow-wrap: anywhere;
+  background: var(--gx-navy); color: white; border-radius: var(--gx-radius-lg);
 }
-.brief-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+.brief-head, .head-left, .head-actions, .brief-tag, .brief-time, .brief-error {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
 }
-.head-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.brief-tag {
-  font-size: 13px;
-  font-weight: 600;
-  color: #1b5e4a;
-  letter-spacing: .01em;
-}
-.brief-time {
-  font-size: 12px;
-  color: #71717a;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.head-actions { display: flex; align-items: center; gap: 6px; }
-.brief-body { margin-top: 10px; }
-.brief-advice { margin: -2px 0 12px; font-size: 13px; line-height: 1.7; color: #27594e; }
-.action-item { font: inherit; text-align: left; overflow-wrap: anywhere; min-width: 0; }
-.brief-summary {
-  margin: 0 0 12px;
-  font-size: 13.5px;
-  line-height: 1.65;
-  color: #27272a;
-}
-.action-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 10px;
-}
+.brief-head { justify-content: space-between; }
+.brief-tag { font-size: 16px; font-weight: 600; gap: 8px; }
+.brief-tag img { width: 18px; height: 18px; filter: brightness(0) invert(1); }
+.brief-time { font-size: 12px; color: var(--gx-lavender); gap: 4px; }
+.ai-brief-card .el-button { margin: 0; padding: 6px 0; color: var(--gx-cloud); font-size: 13px; }
+.ai-brief-card .el-button:hover { color: white; text-decoration: underline; text-underline-offset: 4px; }
+.ai-brief-card .el-button:focus-visible, .action-item:focus-visible { outline-color: white; }
+.brief-body { margin-top: 12px; }
+.brief-advice, .brief-summary { margin: 10px 0 0; line-height: 1.7; color: var(--gx-cloud); }
+.brief-advice { margin-bottom: 14px; font-size: 13px; }
+.brief-advice strong { color: white; margin-right: 6px; }
+.action-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 10px; }
 .action-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid #ecece6;
-  background: #fafaf8;
-  cursor: pointer;
-  transition: border-color .15s, background .15s;
+  display: flex; align-items: center; justify-content: space-between; min-width: 0;
+  gap: 10px; padding: 14px; border-radius: 10px; text-align: left;
+  border: 1px solid transparent; background: var(--gx-slate); cursor: pointer; font: inherit; color: white;
 }
-.action-item:hover { border-color: #1b5e4a; background: #f4faf7; }
-.action-item.lv-high { border-color: #f3d6c8; background: #fff9f6; }
-.action-item.lv-high:hover { border-color: #c2410c; }
-.act-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.act-title { font-size: 13px; color: #18181b; }
-.act-detail { font-size: 12px; color: #52525b; line-height: 1.45; }
-.act-cta { flex: none; font-size: 12px; font-weight: 600; color: #1b5e4a; white-space: nowrap; }
-.brief-error { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #71717a; }
-.brief-streaming { font-size: 13px; color: #52525b; line-height: 1.6; }
+.action-item:hover { border-color: var(--gx-lavender); }
+.action-item.lv-high .act-title { color: var(--gx-butter); }
+.act-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.act-title, .act-cta { font-size: 13px; }
+.act-detail { font-size: 12px; color: var(--gx-cloud); }
+.act-cta { flex: none; font-weight: 500; }
+.brief-error { font-size: 13px; }
+@media (max-width: 700px) {
+  .ai-brief-card { padding: 16px; }
+  .head-left { flex-direction: column; align-items: start; }
+  .action-item { flex-wrap: wrap; }
+}
 </style>

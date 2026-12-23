@@ -1,19 +1,22 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { usePageSection } from '@/utils/usePageSection'
-import { useRouter } from 'vue-router'
-import { dashboardApi, announcementApi } from '@/api/common'
+import { User, Calendar, DocumentChecked, EditPen, Bell, Mic, ChatDotRound, Histogram, Reading, ArrowRight } from '@element-plus/icons-vue'
+import { dashboardApi } from '@/api/common'
 import { progressApi } from '@/api/business'
 import { useUserStore } from '@/stores/user'
 import { aiEnabled, workflowRevision } from '@/stores/app'
-import ProcessTimeline from '@/components/ProcessTimeline.vue'
+import CampusArt from '@/components/CampusArt.vue'
+import DashboardHeading from './DashboardHeading.vue'
+import NoticeList from './NoticeList.vue'
+import SectionContent from '@/components/SectionContent.vue'
+import ProcessTimeline, { type LifecycleStep } from '@/components/ProcessTimeline.vue'
 import AiBriefCard from '@/components/AiBriefCard.vue'
 
-const router = useRouter()
 const userStore = useUserStore()
 const home = usePageSection(async () => (await dashboardApi.home()).data)
 const progress = usePageSection(async () => (await progressApi.mine()).data)
-const announcements = usePageSection(async () => (await announcementApi.list({ page: 1, page_size: 5 })).data.items)
+
 const topic = computed(() => progress.data?.selection?.topic_title || progress.data?.topic_title)
 const stage = computed(() => home.data?.cards?.current_stage_cn || progress.data?.current_stage_cn)
 const deadline = computed(() => home.data?.deadline_info?.deadline || progress.data?.deadline_info?.deadline)
@@ -25,8 +28,9 @@ const todoItems = computed<{ text: string; path: string; level?: string }[]>(() 
   if (Array.isArray(items) && items.length) return items
   return (home.data?.todos || []).map((text: string) => ({ text, path: '/student/my-tasks', level: 'info' }))
 })
-const taskBookCn = computed(() => home.data?.cards?.task_book_status_cn || '待导师下发')
+const taskBookCn = computed(() => home.data?.cards?.task_book_status_cn || '—')
 const guidanceText = computed(() => {
+  if (!home.data) return '—'
   const confirmed = home.data?.cards?.guidance_confirmed ?? 0
   const minReq = home.data?.cards?.guidance_min_required ?? 0
   const pending = home.data?.cards?.guidance_pending ?? 0
@@ -34,510 +38,275 @@ const guidanceText = computed(() => {
   return pending ? `${progress} · ${pending} 次待批阅` : progress
 })
 const plagiarismText = computed(() => {
+  if (!home.data) return '—'
   const rate = home.data?.cards?.plagiarism_rate
   if (rate == null) return '未登记'
   return `${Number(rate).toFixed(1)}%${home.data?.cards?.plagiarism_passed === false ? '（超标）' : '（达标）'}`
 })
 watch(workflowRevision, () => { void Promise.all([home.load(), progress.load()]) })
+
+const steps = computed<LifecycleStep[]>(() => progress.data?.full_lifecycle || [])
+const current = computed(() => steps.value.find(step => step.current))
+const statusCn = computed(() => home.data?.action_context?.status || current.value?.status_cn)
+const detail = computed(() => {
+  const grade = progress.data?.grade || userStore.user?.grade
+  return [grade && `${grade}级`, progress.data?.major_name].filter(Boolean).join(' ')
+})
+const deadlineLabel = computed(() => {
+  if (!deadline.value) return ''
+  const [, month, day] = deadline.value.slice(0, 10).split('-')
+  return `${Number(month)} 月 ${Number(day)} 日 ${deadline.value.slice(11, 16)} 截止`
+})
+const statusTone = computed(() => {
+  if (home.data?.action_context?.completed || progress.data?.completed) return 'ok'
+  if (home.data?.action_context?.waiting) return 'warn'
+  return nextAction.value?.urgency === 'danger' ? 'alert' : ''
+})
+
+function todoMeta(path: string) {
+  if (path === '/student/guidance') return { icon: Calendar, detail: '过程指导周报', label: '待提交', tone: 'warn' }
+  if (path === '/student/task-book') return { icon: DocumentChecked, detail: '任务书签收', label: '待签收', tone: 'warn' }
+  if (path === '/student/progress') return { icon: Bell, detail: '查阅阶段要求与时间安排', label: '需关注', tone: 'alert' }
+  if (path === nextAction.value?.route) {
+    return { icon: EditPen, detail: deadlineLabel.value || stage.value, label: statusCn.value || '待处理', tone: statusTone.value }
+  }
+  return { icon: EditPen, detail: '查看任务要求', label: '待处理', tone: '' }
+}
+const todos = computed(() => todoItems.value.map(item => ({ ...item, ...todoMeta(item.path) })))
+const tools = [
+  { name: '知识问答', icon: ChatDotRound, path: '/student/ai-chat' },
+  { name: '知识准备', icon: Reading, path: '/student/ai-knowledge' },
+  { name: '模拟答辩', icon: Mic, path: '/student/ai-defense' },
+  { name: '练习报告', icon: Histogram, path: '/student/ai-report' },
+]
 </script>
 
 <template>
-  <div class="student-home">
-    <!-- 简洁文档式页面页眉（无暗色发光块） -->
-    <header class="editorial-head">
-      <div>
-        <h1>你好，{{ userStore.user?.real_name || '同学' }}</h1>
-        <p>按阶段节点推进毕业设计材料提交与答辩准备。</p>
+  <div class="dashboard student-home">
+    <DashboardHeading :detail="detail">
+      <RouterLink class="all-tasks" to="/student/my-tasks">查看全部任务</RouterLink>
+    </DashboardHeading>
+
+    <section v-if="nextAction" class="next-card" aria-labelledby="next-action">
+      <CampusArt class="hero-art" />
+      <div class="next-copy">
+        <div class="eyebrow">
+          <span>{{ stage || '下一步' }}</span>
+          <span v-if="deadlineLabel">{{ deadlineLabel }}</span>
+        </div>
+        <h2 id="next-action">{{ nextAction.title }}</h2>
+        <p>{{ nextAction.description }}</p>
+        <div class="hero-links">
+          <RouterLink :to="nextAction.route" class="hero-cta">{{ nextAction.cta_label }}</RouterLink>
+          <RouterLink v-if="nextAction.route !== '/student/progress'" to="/student/progress">
+            全流程档案 <el-icon><ArrowRight /></el-icon>
+          </RouterLink>
+        </div>
       </div>
-      <div class="head-actions">
-        <el-button v-if="nextAction" type="primary" @click="router.push(nextAction.route)">{{ nextAction.cta_label }} →</el-button>
-        <el-button v-else-if="!topic" type="primary" @click="router.push('/student/topics')">前往题目中心</el-button>
-        <el-button v-else type="primary" @click="router.push('/student/my-tasks')">查看我的任务</el-button>
-        <el-button @click="router.push('/student/progress')">全流程档案</el-button>
-        <el-button v-if="aiEnabled" @click="router.push('/student/ai-chat')">知识问答</el-button>
-      </div>
-    </header>
-
-    <!-- 课题与进度总览卡片 -->
-    <AiBriefCard />
-    <section class="page-card overview-card">
-      <div v-if="progress.status === 'loading'" aria-label="正在加载课题" aria-busy="true">
-        <el-skeleton :rows="2" />
-      </div>
-      <div v-else-if="progress.status === 'error'" class="load-error" role="status">
-        课题和流程节点读取失败。<el-button link type="primary" @click="progress.load">重试</el-button>
-      </div>
-      <template v-else>
-        <div class="topic-header">
-          <div>
-            <div class="topic-kicker">当前课题</div>
-            <h2>{{ topic || '尚未选择毕业设计题目' }}</h2>
-          </div>
-          <el-tag v-if="stage" type="primary" effect="light">{{ stage }}</el-tag>
-        </div>
-
-        <div class="meta-strip">
-          <div class="meta-cell">
-            <span>指导教师</span>
-            <strong>{{ progress.data?.teacher_name || '待确认' }}</strong>
-          </div>
-          <div class="meta-cell">
-            <span>当前阶段</span>
-            <strong>{{ stage || '待开始' }}</strong>
-          </div>
-          <div class="meta-cell">
-            <span>下一节点</span>
-            <strong>{{ deadline ? deadline.slice(0, 10) : '以学院通知为准' }}</strong>
-          </div>
-          <div class="meta-cell">
-            <span>总体完成度</span>
-            <strong>{{ percent != null ? `${percent}%` : '—' }}</strong>
-          </div>
-          <div class="meta-cell clickable" @click="router.push('/student/task-book')">
-            <span>任务书状态</span>
-            <strong>{{ taskBookCn }}</strong>
-          </div>
-          <div class="meta-cell clickable" @click="router.push('/student/guidance')">
-            <span>过程指导周报</span>
-            <strong>{{ guidanceText }}</strong>
-          </div>
-          <div class="meta-cell clickable" @click="router.push('/student/material')">
-            <span>查重状态</span>
-            <strong>{{ plagiarismText }}</strong>
-          </div>
-        </div>
-
-        <div v-if="nextAction" class="next-strip" :class="`u-${nextAction.urgency}`">
-          <div>
-            <strong>{{ nextAction.title }}</strong>
-            <span>{{ nextAction.description }}</span>
-          </div>
-          <el-button size="small" type="primary" plain @click="router.push(nextAction.route)">{{ nextAction.cta_label }}</el-button>
-        </div>
-
-        <div class="timeline-wrap">
-          <ProcessTimeline
-            v-if="progress.data?.full_lifecycle?.length || progress.data?.timeline?.length"
-            :steps="progress.data?.full_lifecycle"
-            :timeline="progress.data?.timeline"
-          />
-          <el-empty v-else description="选题通过后展示各阶段流程节点" :image-size="44" />
-        </div>
-
-        <div v-if="blockers.length" class="blocker-bar">
-          <span>距离毕业尚需达成：</span>
-          <span v-for="b in blockers" :key="b" class="b-chip">{{ b }}</span>
-        </div>
-      </template>
     </section>
+    <div v-else-if="home.status === 'loading' || progress.status === 'loading'" class="dash-panel next-loading" aria-busy="true">
+      <el-skeleton :rows="4" />
+    </div>
 
-    <!-- 底部平铺网格 -->
-    <div class="home-grid" :class="{ 'no-ai': !aiEnabled }">
-      <section class="page-card">
-        <div class="card-head-row">
-          <h3 class="block-title">当前待办</h3>
-          <el-button link type="primary" @click="router.push('/student/my-tasks')">全部任务</el-button>
-        </div>
-        <el-skeleton v-if="home.status === 'loading'" :rows="2" aria-label="正在加载待办" aria-busy="true" />
-        <div v-else-if="home.status === 'error'" class="load-error" role="status">
-          待办读取失败。<el-button link type="primary" @click="home.load">重试</el-button>
-        </div>
-        <div v-else-if="todoItems.length" class="todo-list">
-          <div
-            v-for="(t, i) in todoItems"
-            :key="i"
-            class="home-todo clickable"
-            @click="router.push(t.path)"
-          >
-            <span class="todo-dot" :class="{ warn: t.level === 'warn' }" />
-            <span style="flex: 1">{{ t.text }}</span>
-            <span class="tool-go">前往 →</span>
+    <div class="dash-grid student-grid">
+      <section class="dash-panel todos">
+        <header class="panel-head">
+          <h2>我的待办<small v-if="home.status === 'ready'">{{ todoItems.length }} 项</small></h2>
+          <RouterLink class="dash-link" to="/student/my-tasks">全部任务 <el-icon><ArrowRight /></el-icon></RouterLink>
+        </header>
+        <SectionContent :status="home.status" label="待办" @retry="home.load">
+          <template v-if="todoItems.length">
+            <RouterLink v-for="item in todos" :key="item.path + item.text" class="dash-row" :to="item.path">
+              <span class="dash-icon" :class="item.tone"><component :is="item.icon" /></span>
+              <span class="row-text">
+                <span class="row-label">{{ item.text }}</span>
+                <small>{{ item.detail }}</small>
+              </span>
+              <span class="dash-flag" :class="item.tone">{{ item.label }}</span>
+              <el-icon class="dash-chevron"><ArrowRight /></el-icon>
+            </RouterLink>
+          </template>
+          <div v-else class="clear-tasks">
+            <span class="dash-icon ok"><DocumentChecked /></span>
+            <strong>当前暂无待办事项</strong>
+            <span class="dash-muted">{{ home.data?.action_context?.waiting ? '等待审核期间无需重复提交。' : '可在全部任务中查看导师下发的要求。' }}</span>
           </div>
-        </div>
-        <el-empty v-else description="当前暂无待办事项" :image-size="52" />
+        </SectionContent>
       </section>
 
-      <section class="page-card home-progress">
-        <div class="card-head-row">
-          <h3 class="block-title">进度概览</h3>
-          <el-button link type="primary" @click="router.push('/student/progress')">查看详情</el-button>
-        </div>
-        <div class="progress-body">
-          <el-progress
-            v-if="percent != null"
-            type="circle"
-            :percentage="percent"
-            :stroke-width="10"
-            :width="148"
-            color="#1b5e4a"
-          />
-          <el-skeleton-item
-            v-else-if="home.status === 'loading' || progress.status === 'loading'"
-            variant="circle"
-            class="progress-placeholder"
-            aria-label="正在加载进度"
-            aria-busy="true"
-          />
-          <div v-else class="load-error">暂时无法读取进度</div>
-        </div>
+      <section class="dash-panel progress-card">
+        <header class="panel-head">
+          <h2>毕业进度</h2>
+          <RouterLink class="dash-link" to="/student/progress">查看进度 <el-icon><ArrowRight /></el-icon></RouterLink>
+        </header>
+        <RouterLink v-if="percent != null" class="progress-summary" to="/student/progress">
+          <div class="completion" :style="{ '--portion': percent + '%' }">
+            <strong>{{ percent }}%</strong><small>完成度</small>
+          </div>
+          <div class="stage-summary">
+            <span v-if="current && steps.length" class="dash-muted">第 {{ current.step_no }} 阶段 / 共 {{ steps.length }} 阶段</span>
+            <strong>{{ stage }}</strong>
+            <span v-if="statusCn && statusCn !== stage" class="dash-flag" :class="statusTone">{{ statusCn }}</span>
+          </div>
+        </RouterLink>
+        <el-skeleton v-else-if="home.status === 'loading' || progress.status === 'loading'" :rows="3" />
+        <p v-else class="dash-empty">暂时无法读取进度</p>
+        <RouterLink to="/student/guidance" class="guidance">
+          <span>指导周报</span><b>{{ guidanceText }}</b>
+        </RouterLink>
       </section>
 
-      <section v-if="aiEnabled" class="page-card">
-        <div class="card-head-row">
-          <h3 class="block-title">辅助工具</h3>
-          <el-button link type="primary" @click="router.push('/student/ai-knowledge')">知识库管理</el-button>
-        </div>
-        <div class="tool-list">
-          <div class="tool-row" @click="router.push('/student/ai-chat')">
-            <div>
-              <h4>知识问答</h4>
-              <p>检索个人论文、报告与学院答辩规范</p>
-            </div>
-            <span class="tool-go">进入 →</span>
+      <NoticeList />
+      <section class="dash-panel topic-panel">
+        <header class="panel-head">
+          <h2>我的课题</h2>
+          <RouterLink class="dash-link" :to="topic ? '/student/selection' : '/student/topics'">
+            {{ topic ? '查看详情' : '题目中心' }} <el-icon><ArrowRight /></el-icon>
+          </RouterLink>
+        </header>
+        <SectionContent :status="progress.status" label="课题" :rows="2" @retry="progress.load">
+          <p class="topic-name">{{ topic || '尚未确定毕业设计题目' }}</p>
+          <div class="teacher">
+            <span class="dash-icon ok">
+              <template v-if="progress.data?.teacher_name">{{ progress.data.teacher_name.slice(0, 1) }}</template>
+              <User v-else />
+            </span>
+            <div><strong>{{ progress.data?.teacher_name || '待确认' }}</strong><span class="dash-muted">指导教师</span></div>
           </div>
-          <div class="tool-row" @click="router.push('/student/ai-defense')">
-            <div>
-              <h4>模拟答辩练习</h4>
-              <p>严格基于本人已索引材料进行答辩模拟并生成改进建议</p>
-            </div>
-            <span class="tool-go">进入 →</span>
-          </div>
-          <div class="tool-row" @click="router.push('/student/ai-report')">
-            <div>
-              <h4>模拟答辩报告</h4>
-              <p>回看历次模拟答辩评分、逐题反馈与薄弱点复盘</p>
-            </div>
-            <span class="tool-go">进入 →</span>
-          </div>
-        </div>
-      </section>
-
-      <section class="page-card">
-        <div class="card-head-row">
-          <h3 class="block-title">系统公告</h3>
-          <el-button link type="primary" @click="router.push('/announcements')">查看全部</el-button>
-        </div>
-        <el-skeleton v-if="announcements.status === 'loading'" :rows="3" aria-label="正在加载公告" aria-busy="true" />
-        <div v-else-if="announcements.status === 'error'" class="load-error" role="status">
-          公告读取失败。<el-button link type="primary" @click="announcements.load">重试</el-button>
-        </div>
-        <div v-else-if="announcements.data?.length" class="ann-list">
-          <div v-for="a in announcements.data" :key="a.id" class="ann-row" @click="router.push('/announcements')">
-            <span class="ann-title" :title="a.title">{{ a.title }}</span>
-            <span class="ann-date">{{ (a.publish_time || '').slice(5, 10) }}</span>
-          </div>
-        </div>
-        <el-empty v-else description="暂无系统公告" :image-size="52" />
+        </SectionContent>
       </section>
     </div>
+
+    <section class="dash-panel pathway">
+      <header class="panel-head">
+        <h2>全流程档案</h2>
+        <RouterLink class="dash-link" to="/student/progress">查看详情 <el-icon><ArrowRight /></el-icon></RouterLink>
+      </header>
+      <SectionContent :status="progress.status" label="流程节点" @retry="progress.load">
+        <ProcessTimeline v-if="steps.length || progress.data?.timeline?.length" :steps="steps" :timeline="progress.data?.timeline" />
+        <p v-else class="dash-empty">选题通过后展示各阶段流程节点</p>
+        <div class="records">
+          <RouterLink to="/student/task-book">任务书状态 <strong>{{ taskBookCn }}</strong></RouterLink>
+          <RouterLink to="/student/guidance">过程指导周报 <strong>{{ guidanceText }}</strong></RouterLink>
+          <RouterLink to="/student/material">查重状态 <strong>{{ plagiarismText }}</strong></RouterLink>
+        </div>
+        <div v-if="blockers.length" class="blockers">
+          <span>待完成条件</span><span v-for="b in blockers" :key="b">{{ b }}</span>
+        </div>
+      </SectionContent>
+    </section>
+    <nav v-if="aiEnabled" class="dash-panel study-tools" aria-label="AI 学习工具">
+      <RouterLink v-for="tool in tools" :key="tool.path" :to="tool.path">
+        <span class="dash-icon"><component :is="tool.icon" /></span>
+        {{ tool.name }} <el-icon class="dash-chevron"><ArrowRight /></el-icon>
+      </RouterLink>
+    </nav>
+    <AiBriefCard />
   </div>
 </template>
 
 <style scoped>
-.student-home {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+.student-home a { text-decoration: none; }
+.all-tasks, .hero-links a {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px;
+  font-weight: 500; border-radius: var(--gx-radius-md);
 }
-
-.editorial-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  padding-bottom: 4px;
+.all-tasks { padding-inline: 18px; color: var(--gx-text-body); background: white; border: 1px solid var(--gx-border-strong); }
+.all-tasks:hover { border-color: var(--gx-primary); color: var(--gx-primary); }
+.next-card, .next-loading { min-height: 220px; }
+.next-card {
+  position: relative; isolation: isolate; overflow: hidden;
+  border-radius: 18px; background: var(--gx-navy); color: white;
+  display: flex; align-items: center; padding: 26px 32px;
 }
-
-.editorial-head h1 {
-  margin: 0 0 4px;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  color: #18181b;
+.hero-art { position: absolute; width: min(41%, 436px); right: 18px; bottom: -12px; z-index: -1; }
+.next-copy { width: 58%; overflow-wrap: anywhere; }
+.eyebrow, .hero-links { display: flex; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.eyebrow { gap: 8px; font-weight: 500; }
+.eyebrow::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--gx-apricot); }
+.eyebrow span + span::before { content: '/'; margin-right: 8px; color: var(--gx-lavender); }
+.next-card h2 { margin: 14px 0 12px; font-size: 26px; line-height: 1.45; }
+.next-card p { margin: 0; font-size: 14px; color: var(--gx-cloud); }
+.hero-links { gap: 8px 22px; margin-top: 16px; }
+.hero-links a { color: var(--gx-cloud); }
+.hero-links .hero-cta { padding-inline: 24px; background: white; color: var(--gx-navy); font-size: 14px; }
+.hero-links .hero-cta:hover { background: var(--gx-cloud); }
+.hero-links a:not(.hero-cta):hover { color: white; text-decoration: underline; }
+.hero-links a:focus-visible { outline-color: white; }
+.clear-tasks { display: grid; justify-items: center; text-align: center; gap: 6px; padding: 32px 0; }
+.clear-tasks strong { margin-top: 5px; font-size: 15px; }
+.student-grid { grid-template-areas: "todo progress" "notice topic"; }
+.todos { grid-area: todo; }
+.progress-card { grid-area: progress; }
+.topic-panel { grid-area: topic; }
+.student-grid .notice-panel { grid-area: notice; }
+.progress-card, .todos { min-height: 294px; padding-bottom: 14px; }
+.progress-summary, .guidance, .teacher {
+  display: flex; align-items: center; gap: clamp(12px, 1.7vw, 24px); color: var(--gx-text-body);
 }
-
-.editorial-head p {
-  margin: 0;
-  font-size: 13.5px;
-  color: #71717a;
+.progress-summary { padding-block: 12px 16px; }
+.completion {
+  --size: 124px;
+  position: relative; isolation: isolate; flex: none; width: var(--size); height: var(--size);
+  border-radius: 50%; display: grid; align-content: center; justify-items: center;
+  background: conic-gradient(var(--gx-iris) var(--portion), var(--gx-wash) 0);
 }
-
-.head-actions {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
+.completion::before {
+  content: ''; position: absolute; inset: 6%; z-index: -1; border-radius: 50%; background: white;
 }
-
-.overview-card {
-  padding: 24px 26px;
+.completion strong { font-size: calc(var(--size) * .235); line-height: 1.4; color: var(--gx-text-main); }
+.completion small { font-weight: 500; color: var(--gx-text-sub); }
+.stage-summary { display: grid; gap: 8px; }
+.stage-summary strong { color: var(--gx-text-main); font-size: 16px; }
+.progress-summary:hover .stage-summary strong { color: var(--gx-link); }
+.guidance { justify-content: space-between; flex-wrap: wrap; gap: 6px; padding-top: 17px; border-top: 1px solid var(--gx-border); }
+.guidance b { color: var(--gx-link); }
+.guidance:hover b { text-decoration: underline; }
+.topic-panel { min-height: 202px; }
+.topic-name { margin: 14px 0; color: var(--gx-text-body); font-weight: 500; }
+.teacher { padding-top: 14px; border-top: 1px solid var(--gx-border); gap: 12px; }
+.teacher .dash-icon { border-radius: 50%; font-size: 14px; font-weight: 600; }
+.teacher strong { font-weight: 550; color: var(--gx-text-main); }
+.records, .blockers, .study-tools { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+.records { border-block: 1px solid var(--gx-border); padding: 16px 0; }
+.records a { color: var(--gx-text-sub); margin-right: auto; }
+.records a:hover strong, .study-tools a:hover { color: var(--gx-link); }
+.records strong { margin-left: 8px; font-weight: 550; color: var(--gx-text-main); }
+.blockers { margin-top: 14px; gap: 8px; align-items: center; font-size: 13px; color: var(--gx-text-sub); }
+.blockers span + span { background: var(--gx-page-bg); border-radius: 6px; color: var(--gx-text-body); padding: 3px 8px; }
+.study-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.study-tools a { display: flex; gap: 12px; align-items: center; color: var(--gx-text-main); font-weight: 500; }
+@media (max-width: 1160px) {
+  .completion { --size: 98px; }
+  .next-copy { width: 65%; }
+  .hero-art { width: 35%; right: 5px; bottom: 6px; }
+  .next-card h2 { font-size: 23px; }
+  .next-card { padding: 22px 24px; }
+  .progress-card, .todos { min-height: 0; }
 }
-
-.topic-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  margin-bottom: 18px;
+@media (max-width: 1040px) and (min-width: 901px), (max-width: 760px) {
+  .student-grid { grid-template-areas: "progress" "todo" "notice" "topic"; }
+  .topic-panel { min-height: 0; }
+  .study-tools { grid-template-columns: 1fr 1fr; gap: 16px; }
 }
-
-.topic-kicker {
-  font-size: 12px;
-  color: #71717a;
-  margin-bottom: 4px;
-}
-
-.topic-header h2 {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: #18181b;
-  line-height: 1.4;
-}
-
-.meta-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
-  border-top: 1px solid #ededeb;
-  border-bottom: 1px solid #ededeb;
-  padding: 14px 0;
-  gap: 14px;
-}
-
-.meta-cell.clickable {
-  cursor: pointer;
-  border-radius: 6px;
-  padding: 4px 6px;
-  margin: -4px -6px;
-  transition: background-color 0.15s ease;
-}
-
-.meta-cell.clickable:hover {
-  background: #f5f5f1;
-}
-
-.home-todo.clickable {
-  cursor: pointer;
-}
-
-.home-todo.clickable:hover {
-  background: #f5f5f1;
-}
-
-.todo-dot.warn {
-  background: #c08a34;
-}
-
-.meta-cell span {
-  display: block;
-  font-size: 12px;
-  color: #71717a;
-  margin-bottom: 3px;
-}
-
-.meta-cell strong {
-  font-size: 14px;
-  font-weight: 600;
-  color: #18181b;
-}
-
-.timeline-wrap {
-  padding-top: 22px;
-}
-
-.next-strip {
-  margin-top: 14px;
-  padding: 12px 15px;
-  border-radius: 8px;
-  border: 1px solid #e6e6e1;
-  border-left: 3px solid #18181b;
-  background: #fafaf8;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.next-strip.u-done { border-left-color: #1b5e4a; background: #f4faf7; }
-.next-strip.u-warning { border-left-color: #c08a34; }
-.next-strip.u-danger { border-left-color: #b43c44; background: #fdf7f7; }
-.next-strip strong { display: block; font-size: 13.5px; color: #18181b; }
-.next-strip span { display: block; margin-top: 2px; font-size: 12.5px; color: #52525b; }
-
-.blocker-bar {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid #efefe9;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: #71717a;
-}
-.b-chip {
-  padding: 2px 8px;
-  border-radius: 5px;
-  background: #f3f3ef;
-  color: #52525b;
-}
-
-.card-head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.card-head-row .block-title {
-  margin-bottom: 0;
-}
-
-.home-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-}
-
-.home-grid > section {
-  display: flex;
-  flex-direction: column;
-  min-height: 256px;
-}
-
-.load-error { font-size: 13.5px; color: #71717a; }
-
-.todo-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.home-todo {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 11px 13px;
-  background: #fafaf8;
-  border: 1px solid #ededeb;
-  border-radius: 6px;
-  font-size: 13.5px;
-  color: #3f3f46;
-  line-height: 1.5;
-}
-
-.todo-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #1b5e4a;
-  margin-top: 7px;
-  flex-shrink: 0;
-}
-
-.progress-body {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.progress-placeholder {
-  display: block;
-  width: 148px;
-  height: 148px;
-}
-
-.tool-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.tool-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 6px;
-  border-bottom: 1px solid #efefea;
-  cursor: pointer;
-  transition: background-color 0.14s ease;
-}
-
-.tool-row:last-child {
-  border-bottom: 0;
-}
-
-.tool-row:hover {
-  background: #fafaf8;
-}
-
-.tool-row h4 {
-  margin: 0 0 2px;
-  font-size: 14px;
-  font-weight: 600;
-  color: #18181b;
-}
-
-.tool-row p {
-  margin: 0;
-  font-size: 12.5px;
-  color: #71717a;
-}
-
-.tool-go {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: #1b5e4a;
-  white-space: nowrap;
-}
-
-.ann-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.ann-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 11px 6px;
-  border-bottom: 1px solid #efefea;
-  font-size: 13.5px;
-  cursor: pointer;
-  transition: background-color 0.14s ease;
-}
-
-.ann-row:last-child {
-  border-bottom: 0;
-}
-
-.ann-row:hover {
-  background: #fafaf8;
-}
-
-.ann-title {
-  flex: 1;
-  min-width: 0;
-  line-height: 1.5;
-  word-break: break-word;
-  color: #27272a;
-}
-
-.ann-date {
-  flex-shrink: 0;
-  margin-top: 2px;
-  font-size: 12px;
-  white-space: nowrap;
-  color: #a1a1aa;
-}
-
-@media (max-width: 960px) {
-  .meta-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .home-grid { grid-template-columns: 1fr; }
-  .home-grid > section { min-height: 0; }
+@media (max-width: 700px) {
+  .next-card, .next-loading { min-height: 192px; }
+  .next-card { border-radius: 16px; padding: 18px; }
+  .next-card h2 { font-size: 20px; margin: 10px 0; }
+  .next-card p { font-size: 13px; }
+  .next-copy { width: 100%; }
+  .hero-art, .all-tasks, .student-home :deep(.dash-actions), .hero-links a:not(.hero-cta) { display: none; }
+  .hero-links { margin-top: 12px; }
+  .completion { --size: 76px; }
+  .completion small, .progress-card .panel-head, .guidance { display: none; }
+  .progress-summary { padding: 0; gap: 18px; }
+  .stage-summary { grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; flex: 1; }
+  .stage-summary .dash-muted { grid-column: 1 / -1; }
+  .stage-summary strong { font-size: 15px; }
+  .stage-summary .dash-flag { font-size: 11px; padding: 2px 6px; }
+  .study-tools a { font-size: 13px; gap: 8px; }
+  .study-tools .dash-chevron { display: none; }
+  .study-tools .dash-icon { width: 32px; height: 32px; }
+  .clear-tasks { padding: 10px 0; }
 }
 </style>
