@@ -48,7 +48,7 @@ function cellValue(row: T, field: string) {
 </template>
 
 <style scoped>
-.record-table { container: records / inline-size; min-width: 0; color: var(--gx-text-body); }
+.record-table { position: relative; container: records / inline-size; min-width: 0; color: var(--gx-text-body); }
 table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; font-size: 13px; line-height: 1.65; }
 th { background: var(--gx-surface-subtle); font-weight: 550; color: var(--gx-text-sub); padding: 11px 8px; }
 th:first-child { border-radius: 10px 0 0 10px; }

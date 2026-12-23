@@ -99,8 +99,7 @@ export const navigation: Record<string, Section[]> = {
     ] },
     { title: '答辩与成绩', items: [
       { title: '答辩排期', path: '/admin/defense-schedule', icon: Calendar, mobile: '答辩排期' },
-      { title: '成绩复核', path: '/admin/score-review', icon: DocumentChecked, mobile: '成绩复核',
-        description: '按场次和席位核对出席、评分完整性和计分结果。' },
+      { title: '成绩复核', path: '/admin/score-review', icon: DocumentChecked, mobile: '成绩复核' },
       { title: '优秀论文评选', path: '/admin/excellence', icon: Medal,
         description: '按已发布的终期结论核实资格，评定优秀论文。' },
     ] },
