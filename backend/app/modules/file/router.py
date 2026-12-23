@@ -30,6 +30,7 @@ from app.shared.upload_policy import (
     max_upload_size_mb,
     normalize_business,
     upload_policy,
+    user_import_policy,
 )
 
 log = logging.getLogger("app.file")
@@ -46,7 +47,10 @@ def get_upload_policy(user: CurrentUser = Depends(get_current_user), db: Session
     单一来源: 白名单来自 shared/storage.ALLOWED_EXTENSIONS, 上限来自系统配置。
     前端不再自行维护扩展名清单, 避免"accept 里有 .mp4 但后端拒收"这类错配。
     """
-    return ResponseUtil.success(upload_policy(db))
+    policy = upload_policy(db)
+    if user.role == "ADMIN":
+        policy["user_import"] = user_import_policy(policy["max_upload_size_mb"])
+    return ResponseUtil.success(policy)
 
 
 @router.post("/files/upload")

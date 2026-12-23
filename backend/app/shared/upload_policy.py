@@ -29,6 +29,9 @@ UPLOAD_QUOTA_EXCEEDED = 40013
 DEFAULT_MAX_FILE_MB = 50
 DEFAULT_DAILY_MB = 200
 MAX_SOURCE_ARCHIVE_MB = 32
+MAX_USER_IMPORT_MB = 5
+MAX_USER_IMPORT_ROWS = 1000
+USER_IMPORT_EXTENSIONS = DOCUMENT_EXTENSIONS.intersection({".xlsx"})
 MAX_RECORDING_MB = 3
 RECORDING_SAMPLE_RATE = 16000
 MAX_RECORDING_SECONDS = 90
@@ -45,6 +48,15 @@ def max_upload_size_mb(db: Session) -> int:
     from app.shared.sysconfig import get_int
 
     return get_int(db, "max_upload_size_mb", DEFAULT_MAX_FILE_MB)
+
+
+def user_import_policy(configured_mb: int) -> dict:
+    """账号模板需由 Excel 解析器读取，且不能超出学校单文件上限。"""
+    return {
+        "extensions": sorted(USER_IMPORT_EXTENSIONS),
+        "max_size_mb": min(MAX_USER_IMPORT_MB, configured_mb) if configured_mb > 0 else MAX_USER_IMPORT_MB,
+        "max_rows": MAX_USER_IMPORT_ROWS,
+    }
 
 
 def practice_upload_limits(configured_mb: int) -> dict[str, int]:

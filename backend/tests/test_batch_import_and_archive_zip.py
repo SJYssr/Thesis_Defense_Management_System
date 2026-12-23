@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
+from app.core.exceptions import BusinessException, FileException
 from app.core.permissions import CurrentUser
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
@@ -28,6 +29,7 @@ from app.models.defense import ArchiveDownloadLog, ArchiveFile, ArchivePackage
 from app.models.system import OperationLog, SysFile
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.modules.archive.router import export_archive_package_zip
+from app.modules.file.router import get_upload_policy
 from app.modules.user.router import batch_import_users, download_import_template
 
 ADMIN = CurrentUser(id=99, username="admin", real_name="教务管理员", role="ADMIN", profile_id=None)
@@ -70,6 +72,26 @@ class BatchImportAndArchiveZipTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
+
+    def test_import_policy_applies_to_preview_and_creation(self):
+        with mock.patch("app.shared.sysconfig.get_int", return_value=1):
+            data = json.loads(get_upload_policy(user=ADMIN, db=self.db).body)["data"]["user_import"]
+            self.assertEqual(data, {"extensions": [".xlsx"], "max_size_mb": 1, "max_rows": 1000})
+            for dry_run in (True, False):
+                upload = UploadFile(filename="students.XLSX", file=io.BytesIO(b"x" * (1024 * 1024 + 1)))
+                with self.assertRaises(FileException):
+                    batch_import_users(upload, request=None, role="STUDENT", dry_run=dry_run, current=ADMIN, db=self.db)
+        with mock.patch("app.shared.sysconfig.get_int", return_value=10):
+            data = json.loads(get_upload_policy(user=ADMIN, db=self.db).body)["data"]["user_import"]
+            self.assertEqual(data["max_size_mb"], 5)
+            upload = UploadFile(filename="teachers.xls", file=io.BytesIO(b"x"))
+            with self.assertRaises(BusinessException):
+                batch_import_users(upload, request=None, role="TEACHER", dry_run=True, current=ADMIN, db=self.db)
+            with mock.patch("app.shared.upload_policy.used_today", return_value=10 * 1024 * 1024):
+                upload = UploadFile(filename="teachers.xlsx", file=io.BytesIO(b"x"))
+                with self.assertRaises(FileException) as error:
+                    batch_import_users(upload, request=None, role="TEACHER", dry_run=True, current=ADMIN, db=self.db)
+                self.assertEqual(error.exception.code, 40013)
 
     async def test_excel_template_and_batch_import(self):
         # 1. 下载模板

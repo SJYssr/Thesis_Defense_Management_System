@@ -6,6 +6,7 @@ D25: 删除死代码 _user_list_query, 列表 items 与 total 复用同一个条
 """
 import io
 from datetime import datetime
+from itertools import islice
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request, UploadFile
@@ -23,6 +24,8 @@ from app.core.security import hash_password
 from app.db.session import get_db
 from app.models.user import AdminProfile, ClassInfo, College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import audit
+from app.shared.storage import pathlib_suffix, read_upload
+from app.shared.upload_policy import ensure_daily_quota, max_upload_size_mb, user_import_policy
 
 router = APIRouter(prefix="/admin/users", tags=["User-Admin"])
 org_router = APIRouter(prefix="/org", tags=["Org"])
@@ -171,21 +174,21 @@ def batch_import_users(
     传 `false` 会重新校验并创建合格行对应的账号，跳过异常行。已有账号不会被更新。
     `preview` 最多返回 20 条，`errors` 最多返回 100 条。实际创建数见 `created_count`。
     """
-    raw_name = (file.filename or "").lower()
-    if not raw_name.endswith(".xlsx"):
-        raise BusinessException("请上传 .xlsx 格式的 Excel 模板文件")
-    raw_bytes = file.file.read(5 * 1024 * 1024 + 1)
-    if len(raw_bytes) > 5 * 1024 * 1024:
-        raise BusinessException("导入文件不能超过 5MB")
+    policy = user_import_policy(max_upload_size_mb(db))
+    if pathlib_suffix(file.filename or "") not in policy["extensions"]:
+        raise BusinessException("请使用下载的 Excel 模板文件")
+    raw_bytes, _, _, size, _ = read_upload(file, policy["max_size_mb"])
+    ensure_daily_quota(db, current.id, size)
     try:
         wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            rows = list(islice(wb.active.iter_rows(min_row=2, values_only=True), policy["max_rows"] + 1))
+        finally:
+            wb.close()
     except Exception as exc:  # noqa: BLE001
-        raise BusinessException(f"无法解析 Excel 文件: {exc}") from exc
-
-    ws = wb.active
-    rows = list(ws.iter_rows(min_row=2, values_only=True))
-    if len(rows) > 1000:
-        raise BusinessException("单次批量导入最多支持 1000 行")
+        raise BusinessException("无法解析 Excel 文件，请核对模板和活动工作表") from exc
+    if len(rows) > policy["max_rows"]:
+        raise BusinessException(f"单次批量导入最多支持 {policy['max_rows']} 行")
 
     existing_usernames = set(db.scalars(select(SysUser.username)).all())
     existing_stu_nos = set(db.scalars(select(StudentProfile.student_no)).all())
