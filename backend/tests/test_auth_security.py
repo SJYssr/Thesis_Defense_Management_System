@@ -23,7 +23,7 @@ from app.core.security import (
 from app.db.base import Base
 from app.db.redis import RedisKeys
 from app.models import all as _all_models  # noqa: F401
-from app.models.user import SysUser
+from app.models.user import AdminProfile, ClassInfo, College, Major, StudentProfile, SysUser, TeacherProfile
 from app.modules.auth import router as auth_router
 from app.modules.auth.router import ChangePasswordRequest, change_password, logout
 
@@ -225,6 +225,29 @@ class LogoutRevocationTest(_DbCase):
 
 
 class SelfProfileTest(_DbCase):
+    def test_organization_is_read_only_and_not_in_login_payload(self):
+        self.db.add_all([
+            College(id=1, name="信息学院"), Major(id=2, name="软件工程", college_id=1),
+            ClassInfo(id=3, name="软件一班", major_id=2),
+            StudentProfile(user_id=self.user.id, student_no="S01", college_id=1, major_id=2, class_id=3),
+            TeacherProfile(user_id=self.user.id, teacher_no="T01", title="讲师", department="信息学院"),
+            AdminProfile(user_id=self.user.id, admin_no="A01", department="教务处"),
+        ])
+        self.db.commit()
+        for role, org in [
+            ("STUDENT", {"department": "信息学院", "major": "软件工程", "class_name": "软件一班"}),
+            ("TEACHER", {"department": "信息学院", "teacher_no": "T01", "title": "讲师"}),
+            ("ADMIN", {"department": "教务处", "admin_no": "A01"}),
+        ]:
+            with self.subTest(role=role):
+                self.user.role = role
+                current = CurrentUser(id=self.user.id, username=self.user.username, real_name=self.user.real_name,
+                                      role=role, profile_id=None)
+                self.assertNotIn("organization", auth_router._profile_payload(self.db, self.user))
+                body = auth_router.UpdateProfileRequest.model_validate({"organization": {"department": "其他单位"}})
+                profile = json.loads(auth_router.update_profile(body, current, self.db).body)["data"]
+                self.assertEqual(profile["organization"], org)
+
     def test_contacts_round_trip_and_name_only_edit(self):
         current = CurrentUser(id=self.user.id, username=self.user.username, real_name=self.user.real_name,
                               role=self.user.role, profile_id=None)

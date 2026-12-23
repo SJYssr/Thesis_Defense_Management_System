@@ -61,12 +61,15 @@ export const useUserStore = defineStore('user', {
       const res = await authApi.getProfile()
       this.applyProfile(res.data as UserInfo)
     },
-    logout() {
-      if (!isCurrentSession()) return
-      const token = getAccessToken()
+    clearLocalSession() {
+      if (!isCurrentSession()) return false
       clearLoginSession()
-      if (token) void authApi.logout(token).catch(() => undefined)
       this.user = null
+      return true
+    },
+    logout() {
+      const token = getAccessToken()
+      if (this.clearLocalSession() && token) void authApi.logout(token).catch(() => undefined)
     },
   },
 })

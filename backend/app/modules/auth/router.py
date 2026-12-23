@@ -21,7 +21,7 @@ from app.core.security import create_access_token, create_refresh_token, decode_
 from app.db.redis import RedisKeys, redis_client
 from app.db.session import get_db
 from app.models.system import LoginLog
-from app.models.user import StudentProfile, SysUser, TeacherProfile
+from app.models.user import AdminProfile, ClassInfo, College, Major, StudentProfile, SysUser, TeacherProfile
 
 logger = logging.getLogger("app")
 
@@ -57,12 +57,29 @@ def _profile_payload(db: Session, user: SysUser, *, with_contacts: bool = False)
             data["profile_id"] = tp.id
             data["title"] = tp.title
             data["department"] = tp.department
+            if with_contacts:
+                data["organization"] = {"department": tp.department, "teacher_no": tp.teacher_no, "title": tp.title}
     elif user.role == "STUDENT":
         sp = db.execute(select(StudentProfile).where(StudentProfile.user_id == user.id)).scalar_one_or_none()
         if sp:
             data["profile_id"] = sp.id
             data["student_no"] = sp.student_no
             data["grade"] = sp.grade
+            if with_contacts:
+                # 班级、专业、学院均可空，缺项不应让个人中心整行消失。
+                org = db.execute(
+                    select(College.name.label("department"), Major.name.label("major"), ClassInfo.name.label("class_name"))
+                    .select_from(StudentProfile)
+                    .outerjoin(College, StudentProfile.college_id == College.id)
+                    .outerjoin(Major, StudentProfile.major_id == Major.id)
+                    .outerjoin(ClassInfo, StudentProfile.class_id == ClassInfo.id)
+                    .where(StudentProfile.id == sp.id)
+                ).mappings().one()
+                data["organization"] = dict(org)
+    elif user.role == "ADMIN" and with_contacts:
+        admin = db.scalar(select(AdminProfile).where(AdminProfile.user_id == user.id))
+        if admin:
+            data["organization"] = {"department": admin.department, "admin_no": admin.admin_no}
     return data
 
 
