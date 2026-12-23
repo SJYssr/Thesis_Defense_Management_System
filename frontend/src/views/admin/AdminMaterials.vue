@@ -7,7 +7,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import SubmissionChanged from '@/components/SubmissionChanged.vue'
 import { useMaterialReview, type MaterialSubmission } from '@/utils/useMaterialReview'
 import { materialApi } from '@/api/business'
-import { STAT_ICONS } from '@/components/statIcons'
+import ReviewStages from '@/components/ReviewStages.vue'
 
 interface MaterialFile { id: number; file_id: number; material_type: string; material_type_cn: string; original_name: string; size: number; url: string }
 interface MaterialRow extends MaterialSubmission {
@@ -36,13 +36,8 @@ const tabs = computed(() => [
   { label: '未通过', value: 'REJECTED,RESUBMIT_REQUIRED', count: stats.value.rejected },
   { label: '未提交', value: 'NOT_SUBMITTED,DRAFT', count: stats.value.not_submitted },
 ])
-const statCards = computed(() => [
-  { label: '材料提交总数', value: stats.value.total, icon: STAT_ICONS.doc, color: '#2563eb', bg: '#d7f0fe' },
-  { label: '已通过', value: stats.value.approved, icon: STAT_ICONS.case, color: '#22c55e', bg: '#ddfef0' },
-  { label: '审核中', value: stats.value.pending, icon: STAT_ICONS.bars, color: '#f59e0b', bg: '#fef5ea' },
-  { label: '未通过', value: stats.value.rejected, icon: STAT_ICONS.doc, color: '#ef4444', bg: '#fee7ed' },
-  { label: '未提交（已建档）', value: stats.value.not_submitted, icon: STAT_ICONS.cap, color: '#8b5cf6', bg: '#edeafd' },
-])
+const moreFilters = ref(false)
+const extraCount = computed(() => [query.collegeId, query.majorId, query.teacherId, query.dateRange?.length].filter(Boolean).length)
 const majorOptions = computed(() => filters.value.majors.filter(m => !query.collegeId || m.college_id === query.collegeId))
 const detailVisible = ref(false)
 const detail = ref<MaterialRow | null>(null)
@@ -73,7 +68,7 @@ async function load() {
   } finally { loading.value = false }
 }
 async function loadStats() {
-  const res = await materialApi.adminStats(query.year || undefined)
+  const res = await materialApi.adminStats(applied.value.year || undefined)
   stats.value = res.data
 }
 async function loadFilters() {
@@ -81,7 +76,7 @@ async function loadFilters() {
   filters.value = res.data
 }
 async function search() {
-  applied.value = { ...query, dateRange: [...query.dateRange] }
+  applied.value = { ...query, dateRange: [...(query.dateRange || [])] }
   if (page.value !== 1) {
     page.value = 1
     await loadStats()
@@ -133,27 +128,42 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
 
 <template>
   <div class="materials-page">
-    <div class="stat-cards">
-      <div v-for="card in statCards" :key="card.label" class="stat-card">
-        <div class="stat-icon" :style="{ background: card.bg, color: card.color }"><svg viewBox="0 0 24 24" fill="currentColor" v-html="card.icon" /></div>
-        <div class="stat-info"><div class="stat-label">{{ card.label }}</div><div class="stat-num">{{ card.value }}</div></div>
-      </div>
+    <div class="materials-top">
+      <ReviewStages admin />
+      <el-button @click="exportCsv">导出数据</el-button>
     </div>
-    <div class="filter-card">
-      <div class="filter-grid">
+    <div class="table-card">
+      <div class="tab-bar">
+        <div class="tabs" role="group" aria-label="按提交状态筛选">
+          <button v-for="tab in tabs" :key="tab.label" type="button" class="tab" :aria-pressed="applied.status === tab.value"
+            :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">
+            {{ tab.label }} {{ tab.count }}
+          </button>
+        </div>
+        <span class="count-note">{{ applied.year || '全部学年' }} · 已提交 {{ stats.total }} 份</span>
+      </div>
+      <div class="filters">
+        <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" @keyup.enter="search" /></label>
         <label>学年<el-select v-model="query.year" clearable placeholder="全部学年"><el-option v-for="year in filters.years" :key="year" :label="year" :value="year" /></el-select></label>
+        <label>材料类型<el-select v-model="query.materialType" clearable placeholder="全部类型"><el-option label="毕业论文" value="THESIS" /><el-option label="毕业设计" value="DESIGN" /><el-option label="源代码" value="SOURCE_CODE" /><el-option label="说明文档" value="MANUAL" /><el-option label="演示视频" value="VIDEO" /><el-option label="其他" value="OTHER" /></el-select></label>
+        <div class="filter-controls">
+          <el-button text type="primary" :aria-expanded="moreFilters" @click="moreFilters = !moreFilters">
+            {{ moreFilters ? '收起筛选' : '更多筛选' }}{{ extraCount ? ' (' + extraCount + ')' : '' }}
+          </el-button>
+          <el-button type="primary" @click="search">查询</el-button>
+          <el-button @click="reset">重置</el-button>
+        </div>
+      </div>
+      <div v-show="moreFilters" class="filters extra">
         <label>学院<el-select v-model="query.collegeId" clearable placeholder="全部学院"><el-option v-for="c in filters.colleges" :key="c.id" :label="c.name" :value="c.id" /></el-select></label>
         <label>专业<el-select v-model="query.majorId" clearable placeholder="全部专业"><el-option v-for="m in majorOptions" :key="m.id" :label="m.name" :value="m.id" /></el-select></label>
-        <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" @keyup.enter="search" /></label>
-        <label>材料类型<el-select v-model="query.materialType" clearable placeholder="全部类型"><el-option label="毕业论文" value="THESIS" /><el-option label="毕业设计" value="DESIGN" /><el-option label="源代码" value="SOURCE_CODE" /><el-option label="说明文档" value="MANUAL" /><el-option label="演示视频" value="VIDEO" /><el-option label="其他" value="OTHER" /></el-select></label>
-        <label>提交状态<el-select v-model="query.status" clearable placeholder="全部状态"><el-option v-for="tab in tabs.slice(1)" :key="tab.value" :label="tab.label" :value="tab.value" /></el-select></label>
         <label>指导教师<el-select v-model="query.teacherId" clearable placeholder="全部教师"><el-option v-for="t in filters.teachers" :key="t.id" :label="t.name" :value="t.id" /></el-select></label>
         <label>提交时间<ResponsiveDateRangePicker v-model="query.dateRange" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" /></label>
       </div>
-      <div class="filter-actions"><el-button type="primary" @click="search">查询</el-button><el-button @click="reset">重置</el-button></div>
-    </div>
-    <div class="table-card">
-      <div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button @click="exportCsv">导出数据</el-button><el-button :loading="batching" @click="batch(selected, true)">批量通过</el-button></div></div>
+      <div v-if="selected.length" class="selected-bar">
+        <span>已选 {{ selected.length }} 项</span>
+        <el-button :loading="batching" type="primary" @click="batch(selected, true)">批量通过</el-button>
+      </div>
       <el-table v-loading="loading" :data="rows" class="mat-table" @selection-change="(value: MaterialRow[]) => selected = value" empty-text="暂无符合条件的材料记录">
         <el-table-column type="selection" width="38" :selectable="(row: MaterialRow) => row.status === 'SUBMITTED' && !batching" />
         <el-table-column type="index" label="序号" width="44" align="center" :index="(i: number) => (page - 1) * pageSize + i + 1" />
@@ -224,47 +234,42 @@ useReviewTarget(() => detailVisible.value || reviewVisible.value || reviewing.va
 
 <style scoped>
 .materials-page { min-width: 0; }
-.stat-cards { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; margin-bottom:12px; }
-.stat-card, .filter-card, .table-card { background:#fff; border-radius:8px; box-shadow:0 1px 4px rgba(15,46,93,.06); }
-.stat-card { display:flex; align-items:center; gap:12px; min-width:0; padding:16px; }
-.stat-icon { width:42px; height:42px; border-radius:10px; flex-shrink:0; display:grid; place-items:center; }
-.stat-icon svg { width:22px; height:22px; }
-.stat-label { color:#8a97ad; font-size:12px; }
-.stat-num { font-size:24px; font-weight:700; color:#1f2d3d; }
-.filter-card { padding:18px; margin-bottom:12px; }
-.filter-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }
-.filter-grid label { display:grid; gap:7px; min-width:0; font-size:13px; color:#3b4a5f; }
-.filter-grid :deep(.el-select), .filter-grid :deep(.el-input), .filter-grid :deep(.el-date-editor) { width:100%; min-width:0; }
-.filter-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
-.table-card { padding:14px; min-width:0; }
-.tab-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; border-bottom:1px solid #ebeef5; margin-bottom:8px; flex-wrap:wrap; }
-.tabs { display:flex; gap:18px; overflow-x:auto; }
-.tab { border:0; background:transparent; white-space:nowrap; cursor:pointer; color:#5a6b80; padding:8px 2px 10px; }
-.tab.active { color:#1878fd; border-bottom:2px solid #1878fd; font-weight:600; }
-.tab-actions { display:flex; gap:8px; }
-.mat-table :deep(thead th) { background:#fafaf8; color:#52525b; font-size:12px; }
-.mat-table :deep(thead th .cell) { white-space:nowrap; padding:0 6px; }
-.mat-table :deep(td) { font-size:12px; }
-.mat-table :deep(td .cell) { white-space:normal; line-height:1.45; padding:0 6px; }
+.materials-top, .selected-bar, .filter-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+}
+.materials-top, .selected-bar { justify-content: space-between; margin-bottom: 16px; }
+.selected-bar { background: var(--gx-wash); color: var(--gx-link); padding: 10px 14px; border-radius: 10px; }
+.count-note { padding-bottom: 6px; font-size: 13px; color: var(--gx-text-sub); }
+.filters {
+  display: grid; grid-template-columns: 1.3fr 1fr 1fr minmax(250px, 1.2fr);
+  align-items: end; gap: 14px; margin-bottom: 18px;
+}
+.filters label { display: grid; gap: 7px; min-width: 0; font-size: 13px; color: var(--gx-text-body); }
+.filters :deep(.el-select), .filters :deep(.el-input), .filters :deep(.el-date-editor) { width: 100%; min-width: 0; }
+.filter-controls { justify-content: flex-end; }
+.filter-controls .el-button { margin-left: 0; }
+.mat-table :deep(td .cell) { white-space: normal; line-height: 1.55; padding: 0 8px; }
 .cell-stack { display:flex; flex-direction:column; gap:1px; }
 .cell-stack.center { align-items:center; }
-.cell-stack small { font-size:11px; color:#71717a; font-variant-numeric:tabular-nums; }
+.cell-stack small { font-size:11px; color:var(--gx-text-sub); font-variant-numeric:tabular-nums; }
 .wrap-text { word-break:break-word; }
 .status-tag { display:inline-block; padding:2px 8px; border-radius:5px; font-size:11.5px; font-weight:500; white-space:nowrap; }
-.s-pending { color:#925b0a; background:#fdf6e7; }.s-passed { color:#1b5e4a; background:#edf5f1; }.s-failed { color:#9f2831; background:#fceef0; }.s-missing { color:#71717a; background:#f3f3ef; }
-.pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; padding-top:12px; color:#8a97a8; font-size:12px; flex-wrap:wrap; }
-.detail-file { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid #eef1f6; overflow-wrap:anywhere; }
+.s-pending { color:var(--gx-warning); background:var(--gx-warning-bg); }.s-passed { color:var(--gx-success); background:var(--gx-success-bg); }.s-failed { color:var(--gx-danger); background:var(--gx-danger-bg); }.s-missing { color:var(--gx-text-sub); background:var(--gx-page-bg); }
+.pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; padding-top:12px; color:var(--gx-text-sub); font-size:12px; flex-wrap:wrap; }
+.detail-file { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid var(--gx-border); overflow-wrap:anywhere; }
 .detail-file a { flex-shrink:0; }
 .material-mobile-list { display:none; }
-@media (max-width:1100px) { .stat-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } .filter-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width: 1150px) { .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width:640px) {
-  .stat-cards, .filter-grid { grid-template-columns:minmax(0,1fr); }
-  .tab-actions { width:100%; }.filter-actions { flex-wrap:wrap; }
+  .filters { grid-template-columns: minmax(0, 1fr); }
+  .filter-controls { justify-content: start; gap: 6px; }
+  .filter-controls .el-button { padding-inline: 10px; }
+  .tabs { max-width: 100%; }
   .mat-table { display:none; }.material-mobile-list { display:grid; gap:12px; }
   .material-mobile-item { border:1px solid #e5eaf2; border-radius:8px; padding:14px; min-width:0; }
   .mobile-top { display:flex; align-items:center; gap:8px; }.mobile-top strong { flex:1; min-width:0; overflow-wrap:anywhere; }
-  .mobile-top small, .mobile-meta { color:#8995a7; font-weight:400; font-size:12px; }
+  .mobile-top small, .mobile-meta { color:var(--gx-text-sub); font-weight:400; font-size:12px; }
   .mobile-top .status-tag { flex-shrink:0; }.mobile-files { overflow-wrap:anywhere; line-height:1.5; }
-  .mobile-actions { display:flex; gap:12px; }.mobile-empty { color:#8995a7; text-align:center; padding:20px; }
+  .mobile-actions { display:flex; gap:12px; }.mobile-empty { color:var(--gx-text-sub); text-align:center; padding:20px; }
 }
 </style>

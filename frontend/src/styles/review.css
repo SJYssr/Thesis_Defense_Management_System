@@ -1,0 +1,45 @@
+/* 队列和弹窗的状态词相同，除颜色外保留文字。 */
+:is(.review-queue, .review-dialog) .status-tag {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; min-height: 26px;
+  border-radius: 8px; background: var(--gx-page-bg); color: var(--gx-text-body);
+  font-size: 12px; font-weight: 500; white-space: nowrap; line-height: 20px;
+}
+:is(.review-queue, .review-dialog) .status-tag::before {
+  content: ''; width: 6px; height: 6px; background: currentColor; border-radius: 50%;
+}
+:is(.review-queue, .review-dialog) .s-passed { color: var(--gx-success); background: var(--gx-success-bg); }
+:is(.review-queue, .review-dialog) .s-pending { color: var(--gx-warning); background: var(--gx-warning-bg); }
+:is(.review-queue, .review-dialog) :is(.s-failed, .s-resubmit) { color: var(--gx-danger); background: var(--gx-danger-bg); }
+.el-dialog.review-dialog {
+  margin-block: 5dvh; padding: 0; border-radius: 18px; overflow: hidden;
+  box-shadow: 0 24px 80px rgb(17 30 67 / 16%);
+}
+.review-dialog .el-dialog__header { padding: 20px 24px; margin: 0; border-bottom: 1px solid var(--gx-border); }
+.review-dialog .el-dialog__headerbtn { top: 9px; right: 10px; }
+.review-dialog .el-dialog__body { padding: 0; }
+.review-dialog .el-dialog__body > [role="status"] { padding: 24px; }
+.review-dialog .panel-body { padding: 20px 24px; max-height: 64dvh; overflow-y: auto; overscroll-behavior: contain; }
+.review-dialog .sec-title { font-size: 16px; font-weight: 600; margin-bottom: 12px; color: var(--gx-text-main); }
+.review-dialog .sec-icon { display: none; }
+.review-dialog .info-rows {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px; background: var(--gx-surface-subtle);
+  padding: 16px; margin-bottom: 20px; border-radius: 12px;
+}
+.review-dialog .info-row { display: flex; min-width: 0; gap: 12px; font-size: 13px; line-height: 1.7; }
+.review-dialog .info-row .k { width: 68px; flex: none; color: var(--gx-text-sub); }
+.review-dialog .info-row .v { min-width: 0; color: var(--gx-text-main); overflow-wrap: anywhere; }
+.review-dialog .content-block {
+  padding: 14px 16px; margin: 0 0 18px; border-radius: 10px; background: var(--gx-surface-subtle);
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; color: var(--gx-text-body); line-height: 1.85;
+}
+.review-dialog .el-alert { margin-block: 12px; }
+.review-dialog .panel-footer { padding: 14px 24px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--gx-border); }
+.review-dialog .panel-footer .el-button { margin: 0; }
+@media (max-width: 700px) {
+  .el-dialog.review-dialog { margin-block: 2dvh; max-height: 96dvh; overflow-y: auto; }
+  .review-dialog .el-dialog__header { padding: 16px; }
+  .review-dialog .el-dialog__headerbtn { top: 4px; right: 6px; }
+  .review-dialog .info-rows { grid-template-columns: 1fr; padding: 12px; gap: 8px; }
+  .review-dialog .panel-body { padding: 14px; max-height: calc(95dvh - 178px); }
+  .review-dialog .panel-footer { padding: 12px 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+}
