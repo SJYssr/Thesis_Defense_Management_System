@@ -23,7 +23,8 @@ from app.models.business import (
     TaskBook,
     TopicSelection,
 )
-from app.models.defense import ArchivePackage, DefenseExaminer, DefenseSession
+from app.models.defense import ArchivePackage, DefenseAssignment, DefenseExaminer, DefenseSession
+from app.models.enums import SeatStatus, SessionStatus
 from app.models.system import Notification, ReviewRecord
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
 from app.shared import sysconfig
@@ -418,6 +419,32 @@ def admin_analytics(user: CurrentUser = Depends(get_current_user), db: Session =
     })
 
 
+def _focus_session(db: Session) -> dict | None:
+    """教务首页只读当前学年的答辩摘要，不加载席位身份和会议链接。"""
+    year = academic_year_for(db)
+    running = DefenseSession.status == SessionStatus.IN_PROGRESS.value
+    upcoming = (DefenseSession.status == SessionStatus.PUBLISHED.value) & (DefenseSession.ends_at > datetime.now())
+    session = db.scalar(
+        select(DefenseSession)
+        .where(DefenseSession.academic_year == year, running | upcoming)
+        .order_by(running.desc(), DefenseSession.starts_at, DefenseSession.id)
+        .limit(1)
+    )
+    if session is None:
+        return None
+    attended = db.scalar(
+        select(func.count(DefenseAssignment.id)).where(
+            DefenseAssignment.session_id == session.id,
+            DefenseAssignment.seat_status == SeatStatus.ATTENDED.value,
+        )
+    )
+    return {
+        "id": session.id, "title": session.title, "stage": session.stage, "status": session.status,
+        "starts_at": session.starts_at.isoformat(), "ends_at": session.ends_at.isoformat(),
+        "location": session.location or ("线上答辩" if session.online_link else "待定"), "attended": attended,
+    }
+
+
 @router.get("/admin-activity")
 def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db),
                    kind: str | None = None, page: Annotated[int, Query(ge=1)] = 1,
@@ -468,7 +495,7 @@ def admin_activity(user: CurrentUser = Depends(get_current_user), db: Session = 
         "status": "名额已满" if action == "RELEASE" else status_cn.get(state, "已处理"),
     } for record, state, action in recent]
     return ResponseUtil.success({"counts": counts, "todos": todos, "total": total, "page": page,
-                                 "page_size": page_size, "submissions": submissions})
+                                 "page_size": page_size, "submissions": submissions, "focus_session": _focus_session(db)})
 
 
 @router.get("/home")

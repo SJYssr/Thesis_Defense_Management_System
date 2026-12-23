@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.ai.workflow_assist import DashboardBriefService
 from app.core.permissions import CurrentUser
 from app.models.business import GraduationCycle, GraduationSchedule, GuidanceRecord, OpeningReport
+from app.models.defense import DefenseAssignment, DefenseSession
 from app.models.system import Notification
 from app.modules.announcement.router import my_notifications
 from app.modules.dashboard.router import admin_activity, teacher_activity
@@ -43,6 +44,40 @@ class WorkflowBriefTest(unittest.TestCase):
         result = {e["event"]: e["data"] for e in events}
         self.assertEqual(result["meta"]["actions"], result["result"]["actions"])
         return result["result"]
+
+    def test_admin_home_shows_current_year_running_session_then_next_published(self):
+        now = datetime.now()
+
+        def add_session(sid, offset, status, year="2026-2027"):
+            starts = now + timedelta(hours=offset)
+            self.db.add(DefenseSession(
+                id=sid, academic_year=year, stage="FINAL", title=f"答辩场次{sid}",
+                starts_at=starts, ends_at=starts + timedelta(hours=1), status=status,
+                online_link="https://example.org/private",
+            ))
+
+        def focus():
+            return json.loads(admin_activity(ADMIN, self.db).body)["data"]["focus_session"]
+
+        add_session(1, -2, "PUBLISHED")
+        add_session(2, 1, "DRAFT")
+        add_session(3, 1, "CANCELLED")
+        add_session(4, 1, "IN_PROGRESS", "2025-2026")
+        self.db.commit()
+        self.assertIsNone(focus())
+        add_session(5, 4, "PUBLISHED")
+        add_session(6, 2, "PUBLISHED")
+        self.db.commit()
+        self.assertEqual(focus()["id"], 6)
+        add_session(7, -0.5, "IN_PROGRESS")
+        self.db.flush()
+        self.db.add(DefenseAssignment(session_id=7, cycle_id=1, seat_status="ATTENDED"))
+        self.db.commit()
+        active = focus()
+        self.assertEqual((active["id"], active["attended"]), (7, 1))
+        self.assertEqual(active["location"], "线上答辩")
+        self.assertNotIn("online_link", active)
+        self.assertNotIn("assignments", active)
 
     def test_same_user_cache_expires_on_submission_and_never_controls_navigation(self):
         store = {}
