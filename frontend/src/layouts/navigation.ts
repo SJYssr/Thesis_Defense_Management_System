@@ -82,8 +82,7 @@ export const navigation: Record<string, Section[]> = {
         description: '按阶段查看进度，筛选需要跟进的学生。' },
     ] },
     { title: '毕设管理', items: [
-      { title: '题目信息', path: '/admin/topics', icon: Collection,
-        description: '查看各专业出题情况、指导教师与选题名额。' },
+      { title: '题目信息', path: '/admin/topics', icon: Collection },
       { title: '选题审核', path: '/admin/selections', icon: Flag,
         description: '处理选题、改题和换题申请。' },
       { title: '开题报告', path: '/admin/opening', icon: Notebook, heading: '开题报告管理',
