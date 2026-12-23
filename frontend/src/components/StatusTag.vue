@@ -39,5 +39,10 @@ const conf = computed(() => (props.map || DEFAULT_MAP)[props.status] || { label:
 </script>
 
 <template>
-  <el-tag size="small" :type="conf.type as any">{{ conf.label }}</el-tag>
+  <el-tag size="small" class="state-label" :disable-transitions="true" :type="conf.type as any">{{ conf.label }}</el-tag>
 </template>
+
+<style scoped>
+.state-label.el-tag { border: none; border-radius: 8px; height: auto; padding: 4px 9px; min-height: 25px; font-size: 12px; font-weight: 500; }
+.state-label.el-tag::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 6px; }
+</style>

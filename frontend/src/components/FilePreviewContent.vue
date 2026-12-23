@@ -107,23 +107,23 @@ watch(() => [props.fileId, props.archive, reload.value] as const, async ([id, ar
 </template>
 
 <style scoped>
-.preview-body { display: flex; flex-direction: column; min-width: 0; min-height: 220px; flex: 1; overflow: auto; border: 1px solid #e3e7e4; border-radius: 8px; background: #fff; }
+.preview-body { display: flex; flex-direction: column; min-width: 0; min-height: 220px; flex: 1; overflow: auto; border: 1px solid var(--gx-border); border-radius: 8px; background: #fff; }
 .preview-body.embedded { max-height: min(58vh, 720px); flex: none; }
-.preview-message { color: #925b0a; font-size: 13px; padding: 14px; margin: 0; background: #fff9ed; }
+.preview-message { color: var(--gx-warning); font-size: 13px; padding: 14px; margin: 0; background: var(--gx-warning-bg); }
 .pdf-frame { border: none; width: 100%; flex: 1; min-height: 68vh; }
 .embedded .pdf-frame { min-height: 50vh; }
-.img-wrap { display: grid; place-items: center; flex: 1; padding: 12px; background: #fafaf8; }
+.img-wrap { display: grid; place-items: center; flex: 1; padding: 12px; background: var(--gx-surface-subtle); }
 .img-wrap img { display: block; max-width: 100%; max-height: 75vh; margin: 12px auto; }
-.document { width: 100%; box-sizing: border-box; margin: 0 auto; max-width: 920px; padding: clamp(16px, 3vw, 38px); line-height: 1.8; font-size: 14px; color: #27272a; white-space: pre-wrap; overflow-wrap: anywhere; }
+.document { width: 100%; box-sizing: border-box; margin: 0 auto; max-width: 920px; padding: clamp(16px, 3vw, 38px); line-height: 1.8; font-size: 14px; color: var(--gx-text-main); white-space: pre-wrap; overflow-wrap: anywhere; }
 .office p { margin: 0 0 12px; }
-.office .office-note { color: #71717a; font-size: 12px; margin-bottom: 20px; }
-.office h4 { font-size: 17px; line-height: 1.5; margin: 12px 0; color: #182b24; }
+.office .office-note { color: var(--gx-text-sub); font-size: 12px; margin-bottom: 20px; }
+.office h4 { font-size: 17px; line-height: 1.5; margin: 12px 0; color: var(--gx-text-main); }
 .sheet { overflow-x: auto; margin-bottom: 16px; }
 .sheet table { border-collapse: collapse; min-width: 100%; }
-.sheet td { min-width: 68px; max-width: 42em; padding: 8px 10px; border: 1px solid #c8d2cd; vertical-align: top; }
-.sheet td:first-child { background: #f6f9f7; }
+.sheet td { min-width: 68px; max-width: 42em; padding: 8px 10px; border: 1px solid var(--gx-border-strong); vertical-align: top; }
+.sheet td:first-child { background: var(--gx-surface-subtle); }
 .markdown { white-space: normal; }
-.markdown :deep(pre) { padding: 12px; background: #f4f4f1; overflow-x: auto; }
+.markdown :deep(pre) { padding: 12px; background: var(--gx-surface-subtle); overflow-x: auto; }
 .markdown :deep(table) { display: block; overflow-x: auto; }
-.plain { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.plain { font-family: var(--gx-mono); font-size: 13px; }
 </style>

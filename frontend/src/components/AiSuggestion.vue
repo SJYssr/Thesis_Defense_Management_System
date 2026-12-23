@@ -70,7 +70,7 @@ const { state, result, meta, run, apply } = useAutoSuggestion({
       <span v-else-if="state === 'stale'">记录已变化，已停止生成。请重新打开记录，核对最新内容。</span>
       <span v-else-if="state === 'failed'">暂时未能生成建议，可继续操作或稍后重试。</span>
       <span v-else-if="state === 'applied'">已采用，请核对后再提交。</span>
-      <span v-else-if="result">{{ result.degraded ? '本地规则检查' : result.demo ? '演示数据，仅供测试' : '建议仅供参考' }}</span>
+      <span v-else-if="result">{{ result.degraded ? '本地规则检查' : result.demo ? '测试模式 · 模拟建议' : '建议仅供参考' }}</span>
       <span v-else-if="!preferences.automatic">表单自动提示已暂停</span>
       <span v-else-if="state === 'waiting'">即将分析当前内容</span>
       <span v-else>{{ hint || '内容足够后将自动分析' }}</span>
@@ -84,23 +84,20 @@ const { state, result, meta, run, apply } = useAutoSuggestion({
 
 <style scoped>
 .ai-suggestion {
-  --el-color-primary: #1b5e4a;
-  --el-color-primary-light-9: #edf5f1;
-  --el-color-primary-light-5: #97bead;
   margin: 12px 0;
   padding: 12px 14px;
-  background: #f5faf8;
-  border: 1px solid #d7e7df;
+  background: #f5f6ff;
+  border: 1px solid var(--gx-cloud);
   border-radius: 8px;
   font-size: 13px;
   line-height: 1.6;
-  color: #253c36;
+  color: var(--gx-text-body);
   overflow-wrap: anywhere;
 }
 .ai-head, .ai-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.ai-head { justify-content: space-between; row-gap: 2px; color: #1b5e4a; }
+.ai-head { justify-content: space-between; row-gap: 2px; color: var(--gx-primary); }
 .ai-controls :deep(.el-switch__label *) { font-size: 12px; }
-.ai-state { color: #526660; font-size: 12px; }
+.ai-state { color: var(--gx-text-sub); font-size: 12px; }
 .ai-preview { margin-top: 7px; }
 .ai-preview :deep(.suggestion-text) { margin: 0 0 8px; white-space: pre-wrap; max-height: 12em; overflow: auto; }
 </style>

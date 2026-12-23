@@ -11,7 +11,7 @@ const props = defineProps<{
 }>()
 
 const router = useRouter()
-const emit = defineEmits<{ action: [action: WorkflowAction] }>()
+const emit = defineEmits<{ action: [action: WorkflowAction]; teacher: [name: string] }>()
 
 interface StepItem {
   key: string
@@ -44,6 +44,7 @@ watch(() => [props.activeKey, props.status, props.status ? 0 : workflowRevision.
   try {
     const res = await progressApi.mine()
     if (current !== request) return
+    emit('teacher', res.data?.teacher_name || '')
     if (res.data?.next_action) emit('action', res.data.next_action)
     if (Array.isArray(res.data?.full_lifecycle) && res.data.full_lifecycle.length) {
       steps.value = res.data.full_lifecycle
@@ -61,6 +62,8 @@ onBeforeUnmount(() => { ++request })
       v-for="s in steps"
       :key="s.key"
       type="button"
+      :aria-current="s.key === props.activeKey ? 'step' : undefined"
+      :title="[s.short_label, s.status_cn].filter(Boolean).join(' · ')"
       class="ribbon-item"
       :class="{
         active: s.key === props.activeKey,
@@ -69,7 +72,7 @@ onBeforeUnmount(() => { ++request })
       }"
       @click="router.push(s.route)"
     >
-      <span class="r-num">{{ s.done ? '✓' : s.step_no }}</span>
+      <span class="r-num"><el-icon v-if="s.done"><Check /></el-icon><template v-else>{{ s.step_no }}</template></span>
       <span class="r-name">{{ s.short_label }}</span>
       <span v-if="s.status_cn" class="r-state">{{ s.status_cn }}</span>
     </button>
@@ -78,76 +81,35 @@ onBeforeUnmount(() => { ++request })
 
 <style scoped>
 .stage-ribbon {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  margin-bottom: 16px;
-  background: #ffffff;
-  border: 1px solid #e6e6e1;
-  border-radius: 10px;
-  overflow-x: auto;
+  display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  margin: 0 0 18px; padding: 6px; background: white;
+  border: 1px solid var(--gx-border); border-radius: 14px;
 }
-
 .ribbon-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 11px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: #52525b;
-  font-size: 12.5px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 auto;
+  color: var(--gx-text-body); padding: 8px 4px; font-size: 13px; white-space: nowrap; cursor: pointer;
+  border: 0; border-radius: 9px; background: transparent; min-height: 38px; font-weight: 500;
 }
-
-.ribbon-item:hover {
-  background: #f3f3ef;
-  color: #18181b;
-}
-
-.ribbon-item.active {
-  background: #18181b;
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.ribbon-item.done:not(.active) {
-  color: #1b5e4a;
-}
-
-.ribbon-item.locked {
-  color: #a1a1aa;
-}
-
 .r-num {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 600;
-  background: #f1f1ec;
-  color: #52525b;
+  background: var(--gx-page-bg); display: inline-grid; place-items: center;
+  width: 21px; height: 21px; font-size: 12px; line-height: 1; border-radius: 50%;
 }
-
-.ribbon-item.done:not(.active) .r-num {
-  background: #edf5f1;
-  color: #1b5e4a;
+.r-state { color: var(--gx-text-sub); font-size: 12px; font-weight: 400; }
+.done .r-num { color: var(--gx-success); background: var(--gx-success-bg); }
+.locked { color: var(--gx-text-sub); }
+.ribbon-item:hover { background: var(--gx-surface-subtle); color: var(--gx-link); }
+.active, .active:hover { color: var(--gx-link); background: var(--gx-wash); }
+.active .r-num { color: white; background: var(--gx-iris); }
+.active .r-state { color: var(--gx-link); }
+@media (max-width: 1320px) {
+  .r-state { display: none; }
 }
-
-.ribbon-item.active .r-num {
-  background: rgba(255, 255, 255, 0.2);
-  color: #ffffff;
+@media (max-width: 700px) {
+  .stage-ribbon { gap: 0; margin-bottom: 14px; padding: 4px; }
+  .ribbon-item { font-size: 11px; flex-direction: column; padding: 6px 2px; gap: 5px; }
+  .r-num { width: 19px; height: 19px; font-size: 11px; }
 }
-
-.r-state {
-  font-size: 11px;
-  opacity: 0.78;
+@media (max-width: 350px) {
+  .ribbon-item { padding-inline: 1px; font-size: 10px; }
 }
 </style>

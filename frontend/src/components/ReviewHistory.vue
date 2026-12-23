@@ -16,14 +16,21 @@ const TYPE: Record<string, string> = {
 
 <template>
   <el-empty v-if="!records.length" description="暂无审核记录" :image-size="60" />
-  <el-timeline v-else>
+  <el-timeline v-else class="review-trail">
     <el-timeline-item v-for="(r, i) in records" :key="i" :timestamp="(r.created_at || '').replace('T', ' ').slice(0, 16)" placement="top"
                       :type="(TYPE[r.action] || 'info') as any">
       <el-tag size="small" :type="(TYPE[r.action] || 'info') as any" style="margin-right: 8px">
         {{ ACTION_CN[r.action] || r.action }}
       </el-tag>
-      <span v-if="r.reviewer_name" style="color: #606266; font-size: 13px">{{ r.reviewer_name }}</span>
-      <div v-if="r.comment" style="color: #909399; font-size: 13px; margin-top: 4px">{{ r.comment }}</div>
+      <span v-if="r.reviewer_name" class="reviewer">{{ r.reviewer_name }}</span>
+      <div v-if="r.comment" class="review-comment">{{ r.comment }}</div>
     </el-timeline-item>
   </el-timeline>
 </template>
+
+<style scoped>
+.review-trail { padding-left: 2px; margin: 0; }
+.review-trail :deep(.el-timeline-item:last-child) { padding-bottom: 0; }
+.reviewer { color: var(--gx-text-main); font-size: 13px; }
+.review-comment { font-size: 13px; color: var(--gx-text-body); margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>

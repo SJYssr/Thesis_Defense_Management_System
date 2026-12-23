@@ -34,10 +34,16 @@ const STAGE_META: Record<string, {
 const stageMeta = STAGE_META[stage] || STAGE_META.opening
 
 
-const label = ({ opening: '开题报告', midterm: '中期报告', final: '终期答辩材料' } as Record<string, string>)[stage]
+const label = ({ opening: '开题报告', midterm: '中期报告', final: '终期材料' } as Record<string, string>)[stage]
 const { runWrite, previousWrite } = materialWriteScope(stage)
 const owner = currentSessionGeneration()
 const view = ref<any>()
+const teacher = ref('')
+const feedback = computed(() => {
+  const data = view.value
+  if (!data?.can_edit) return ''
+  return data.revision?.comment || (['REJECTED', 'RESUBMIT_REQUIRED'].includes(data.status) ? data.review_comment : '')
+})
 const nextAction = ref<WorkflowAction>()
 const versions = ref<any[]>([])
 const versionState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -54,7 +60,7 @@ let viewRequest = 0
 const deadlineText = computed(() => {
   const info = view.value?.deadline_info
   if (!canUpload.value || !info?.deadline || view.value?.submission_block) return ''
-  const dateStr = String(info.deadline).slice(0, 10)
+  const dateStr = String(info.deadline).slice(0, 16).replace('T', ' ')
   if (typeof info.days_left === 'number') {
     return info.days_left < 0
       ? `阶段截止 ${dateStr}（已逾期 ${Math.abs(info.days_left)} 天）`
@@ -108,7 +114,7 @@ async function loadView(background = false) {
 
 async function write(action: 'upload' | 'submit' | 'withdraw', file?: File) {
   if (!active() || operation.value || (action === 'withdraw' ? !canWithdraw.value : !canUpload.value)) return
-  if (action === 'submit' && (!view.value?.file || view.value.submission_block)) return
+  if (action === 'submit' && (!view.value?.file || view.value.can_submit === false || view.value.submission_block)) return
   const key = view.value?.draft_key
   if (!key) { await loadView(); return }
   ++viewRequest
@@ -165,18 +171,21 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
 </script>
 
 <template>
-  <StageStepperBar :status="view?.status || 'loading'" @action="nextAction = $event" :active-key="stageMeta.key" />
+  <StageStepperBar :status="view?.status || 'loading'" @action="nextAction = $event" @teacher="teacher = $event" :active-key="stageMeta.key" />
   <header class="student-heading stage-head-row">
     <div>
       <h1>{{ label }}</h1>
-      <p>在本地完成文件，上传后预览原件并提交导师审核。</p>
+      <p v-if="feedback">请核对修改意见，上传完整修订稿后重新提交。</p>
+      <p v-else-if="view?.status === 'APPROVED'">审核已通过，可查阅原件、版本记录和指导意见。</p>
+      <p v-else-if="canWithdraw">导师正在审核，提交记录与原件已保存。</p>
+      <p v-else>上传完整文件，核对预览后再提交导师审核。</p>
     </div>
-    <div v-if="deadlineText || stage === 'opening'" class="stage-actions">
-      <span v-if="deadlineText" class="stage-deadline">{{ deadlineText }}</span>
+    <div class="stage-actions">
+      <el-button v-if="view?.current_version >= 2 && !failed" @click="diffVisible = true">对比历史版本</el-button>
       <ReportTemplateButton v-if="stage === 'opening'" kind="opening" />
     </div>
   </header>
-  <div class="student-split">
+  <div class="student-split stage-workspace">
     <section class="page-card student-form">
       <div v-if="failed" role="status">材料读取失败。<el-button link type="primary" @click="loadView()">重试</el-button></div>
       <el-skeleton v-else-if="!view" :rows="6" aria-label="正在读取阶段材料" aria-busy="true" />
@@ -215,18 +224,18 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
         <SubmissionWindowNotice v-if="canUpload && view.submission_block" :block="view.submission_block"
           :record-id="view.id" :cycle-id="view.cycle_id" :busy="!!operation" :read="() => stageApi.view(stage)"
           @checked="view.submission_block = $event" />
-        <div v-if="view.revision && canUpload" class="guide-banner pending">
-          <div class="guide-copy">
-            <strong>上次退回意见</strong><span>{{ view.revision.comment }}</span>
+        <div v-if="feedback" class="feedback">
+          <div class="feedback-head">
+            <span v-if="teacher" class="teacher-avatar">{{ teacher.slice(0, 1) }}</span>
+            <strong>{{ teacher ? teacher + '老师的修改意见' : '上次审核意见' }}</strong>
+            <span class="feedback-tag">退回修改</span>
           </div>
+          <blockquote>{{ feedback }}<time v-if="view.reviewed_at">{{ view.reviewed_at.slice(0, 16).replace('T', ' ') }}</time></blockquote>
         </div>
         <div v-if="canUpload || view.file" ref="reportPanel">
           <div class="report-title">
-            <h3 class="block-title">{{ view.file ? '报告原件' : '上传' + label }}</h3>
-            <el-button v-if="canUpload" type="primary" :loading="operation === 'submit'"
-              :disabled="!!operation || !view.file || !!view.submission_block" @click="runWrite(() => write('submit'))">
-              提交审核
-            </el-button>
+            <h2>{{ view.file ? '报告原件' : feedback ? '上传修订稿' : '上传' + label }}</h2>
+            <small v-if="deadlineText" class="stage-deadline">{{ deadlineText }}</small>
           </div>
           <ReportDocument :label="label" :file="view.file" :can-upload="canUpload" :busy="!!operation" :progress="progress"
             @upload="file => runWrite(() => write('upload', file))" />
@@ -239,13 +248,18 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
             <dt>{{ f.label }}</dt><dd>{{ view.content[f.key] }}</dd>
           </template></dl>
         </div>
-        <el-button v-if="view.current_version >= 2" class="diff-link" link type="primary" @click="diffVisible = true">
-          对比历史版本（{{ view.current_version }} 版）
-        </el-button>
+        <footer v-if="canUpload" class="report-submit">
+          <span v-if="view.file" role="status">请核对文件内容和版本。</span>
+          <span v-else>上传后可先预览原件。</span>
+          <el-button @click="router.push('/student/home')">返回工作台</el-button>
+          <el-button type="primary" :loading="operation === 'submit'"
+            :disabled="!!operation || !view.file || view.can_submit === false || !!view.submission_block"
+            @click="runWrite(() => write('submit'))">{{ feedback ? '重新提交审核' : '提交审核' }}</el-button>
+        </footer>
       </template>
     </section>
     <div class="stage-insights">
-      <MaterialStatus :view="view" :failed="failed" :versions="versions" :version-state="versionState"
+      <MaterialStatus :view="view" :label="label" :teacher="teacher" @compare="diffVisible = true" :failed="failed" :versions="versions" :version-state="versionState"
         :history="view?.review_history" @retry-versions="loadVersions" />
       <AiSuggestion v-if="canUpload && view.file && view.has_file_text && !operation" scene="stage_precheck"
         title="报告预审" :payload="{ stage, report_id: view.id, version: view.current_version, file_id: view.file.file_id }"
@@ -265,64 +279,37 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
 </template>
 
 <style scoped>
-.student-form { min-width: 0; }
-.stage-insights { display: flex; flex-direction: column; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
+.stage-workspace { grid-template-columns: minmax(0, 1.75fr) minmax(315px, 1fr); }
+.student-form { min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+.stage-insights { display: flex; flex-direction: column; gap: 18px; min-width: 0; overflow-wrap: anywhere; }
 .stage-insights :deep(.ai-suggestion) { margin: 0; }
-.report-title { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
-.report-title .block-title { margin: 0; }
-.diff-link, .legacy { margin-top: 16px; }
+.stage-head-row, .stage-actions, .report-title, .report-submit, .feedback-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.stage-head-row, .report-title { justify-content: space-between; }
+.stage-actions .el-button, .report-submit .el-button { margin-left: 0; }
+.report-title { margin-bottom: 18px; }
+.report-title h2, .feedback-head strong, .legacy h3 { font-size: 17px; font-weight: 600; margin: 0; }
+.stage-deadline { color: var(--gx-warning); font-size: 13px; }
+.feedback-tag { margin-left: auto; padding: 3px 10px; border-radius: 8px; font-size: 12px; background: var(--gx-danger-bg); color: var(--gx-danger); }
+.teacher-avatar { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--gx-success-bg); color: var(--gx-success); }
+.feedback blockquote { margin: 18px 0 0; padding: 18px; color: var(--gx-text-main); line-height: 1.85; white-space: pre-wrap;
+  overflow-wrap: anywhere; background: var(--gx-danger-bg); border-radius: 14px; }
+.feedback time { display: block; color: var(--gx-danger); font-size: 12px; margin-top: 10px; }
+.report-submit { margin-top: auto; border-top: 1px solid var(--gx-border); padding-top: 18px; justify-content: flex-end; }
+.report-submit span { flex: 1 1 175px; color: var(--gx-text-sub); font-size: 13px; }
 .legacy { font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
 .legacy dt { margin-top: 12px; font-weight: 600; }
-.legacy dd { margin: 0; white-space: pre-wrap; }
-.guide-copy { min-width: 0; overflow-wrap: anywhere; }
-.stage-head-row {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.stage-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.stage-deadline {
-  font-size: 12.5px;
-  color: #52525b;
-  padding: 5px 11px;
-  border-radius: 7px;
-  background: #ffffff;
-  border: 1px solid #e6e6e1;
-  font-variant-numeric: tabular-nums;
-}
-.guide-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 13px 16px;
-  border-radius: 9px;
-  margin-bottom: 18px;
-  border: 1px solid #e6e6e1;
-  background: #fafaf8;
-}
-.guide-banner.done {
-  background: #f4faf7;
-  border-color: #cfe3d9;
-}
-.guide-banner.pending {
-  background: #fdf9ef;
-  border-color: #efe1be;
-}
-.guide-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.guide-copy strong {
-  font-size: 13.5px;
-  color: #18181b;
-}
-.guide-copy span {
-  font-size: 12.5px;
-  color: #52525b;
+.legacy dd { margin: 4px 0 0; white-space: pre-wrap; color: var(--gx-text-body); }
+.guide-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  padding: 16px; border-radius: 12px; background: var(--gx-wash); }
+.guide-banner.done { background: var(--gx-success-bg); }
+.guide-banner.pending { background: var(--gx-warning-bg); }
+.guide-copy { min-width: 0; overflow-wrap: anywhere; display: grid; gap: 4px; }
+.guide-copy strong { font-size: 15px; font-weight: 550; }
+.guide-copy span { color: var(--gx-text-body); font-size: 13px; }
+@media (max-width: 800px) {
+  .stage-workspace { grid-template-columns: minmax(0, 1fr); }
+  .report-title h2, .feedback-head strong { font-size: 16px; }
 }
 </style>

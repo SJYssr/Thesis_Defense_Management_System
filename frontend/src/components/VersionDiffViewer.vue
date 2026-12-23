@@ -105,12 +105,12 @@ onBeforeUnmount(() => { ++request })
         <div class="diff-bar">
           <div class="diff-selects">
             <span class="lbl">对比基准</span>
-            <el-select v-model="fromV" size="small" style="width: 120px" @change="loadDiff">
+            <el-select v-model="fromV" aria-label="对比基准" size="small" style="width: 120px" @change="loadDiff">
               <el-option v-for="v in versions" :key="v.version_no" :label="`v${v.version_no}`" :value="v.version_no" />
             </el-select>
             <span class="arrow">→</span>
             <span class="lbl">目标版本</span>
-            <el-select v-model="toV" size="small" style="width: 120px" @change="loadDiff">
+            <el-select v-model="toV" aria-label="目标版本" size="small" style="width: 120px" @change="loadDiff">
               <el-option v-for="v in versions" :key="v.version_no" :label="`v${v.version_no}`" :value="v.version_no" />
             </el-select>
           </div>
@@ -157,26 +157,33 @@ onBeforeUnmount(() => { ++request })
 </template>
 
 <style scoped>
-.version-original { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; padding: 10px; background: #f5f8f6; margin-bottom: 12px; border-radius: 6px; }
+.version-original { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; padding: 10px; background: var(--gx-surface-subtle); margin-bottom: 12px; border-radius: 6px; }
 .version-original > span:first-of-type { flex: 1; overflow-wrap: anywhere; }
-.diff-note { font-size: 13px; color: #52525b; }
+.diff-note { font-size: 13px; color: var(--gx-text-body); }
 .diff-shell { min-height: 220px; }
-.diff-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid #efefe9; margin-bottom: 10px; }
+.diff-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--gx-border); margin-bottom: 10px; }
 .diff-selects { display: flex; align-items: center; gap: 8px; }
-.lbl { font-size: 12.5px; color: #52525b; }
-.arrow { color: #71717a; font-weight: 600; }
-.diff-time-row { display: flex; justify-content: space-between; font-size: 12px; color: #71717a; margin-bottom: 12px; }
+@media (max-width: 540px) {
+  .diff-selects { display: grid; grid-template-columns: auto minmax(0, 1fr); width: 100%; }
+  .diff-selects .arrow { display: none; }
+  .diff-selects :deep(.el-select) { width: 100% !important; }
+  .diff-time-row { flex-direction: column; gap: 6px; }
+  .version-original > span:first-of-type { flex-basis: 100%; }
+}
+.lbl { font-size: 12.5px; color: var(--gx-text-body); }
+.arrow { color: var(--gx-text-sub); font-weight: 600; }
+.diff-time-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--gx-text-sub); margin-bottom: 12px; }
 .diff-list { display: flex; flex-direction: column; gap: 12px; max-height: 60vh; overflow-y: auto; }
-.diff-card { border: 1px solid #e6e6e1; border-radius: 8px; overflow: hidden; }
-.diff-card-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; background: #fafaf8; border-bottom: 1px solid #efefe9; font-size: 13px; color: #18181b; }
+.diff-card { flex: none; border: 1px solid var(--gx-border); border-radius: 8px; overflow: hidden; }
+.diff-card-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; background: var(--gx-surface-subtle); border-bottom: 1px solid var(--gx-border); font-size: 13px; color: var(--gx-text-main); }
 .diff-badge { font-size: 11px; padding: 1px 8px; border-radius: 5px; font-weight: 500; }
-.diff-badge.changed { color: #925b0a; background: #fdf6e7; }
-.diff-badge.same { color: #71717a; background: #f4f4f5; }
-.diff-lines { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.65; }
+.diff-badge.changed { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.diff-badge.same { color: var(--gx-text-sub); background: var(--gx-surface-subtle); }
+.diff-lines { font-family: var(--gx-mono); font-size: 12.5px; line-height: 1.65; }
 .diff-line { display: flex; gap: 8px; padding: 2px 12px; white-space: pre-wrap; word-break: break-word; }
 .diff-mark { width: 14px; flex-shrink: 0; font-weight: 700; user-select: none; }
 .diff-text { flex: 1; min-width: 0; }
 .op-add { background: #ecfdf5; color: #065f46; }
-.op-remove { background: #fef2f2; color: #991b1b; text-decoration: line-through; }
-.op-equal { background: #fff; color: #3f3f46; }
+.op-remove { background: var(--gx-danger-bg); color: #991b1b; text-decoration: line-through; }
+.op-equal { background: #fff; color: var(--gx-text-body); }
 </style>

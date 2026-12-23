@@ -28,6 +28,7 @@ const uploadingPlagReport = ref(false)
 const plagRate = ref<number | undefined>(undefined)
 const plagSource = ref('中国知网')
 
+const teacher = ref('')
 const policy = ref<UploadPolicy | null>(null)
 const policyFailed = ref(false)
 const busy = computed(() => !!uploading.value || deletingId.value !== null || submitting.value || withdrawing.value || savingPlagiarism.value || uploadingPlagReport.value)
@@ -272,8 +273,8 @@ onBeforeUnmount(() => { mounted = false })
 </script>
 
 <template>
-  <StageStepperBar :status="view?.status || 'loading'" @action="nextAction = $event" active-key="MATERIAL" />
-  <header class="student-heading"><h1>毕业材料提交</h1><p>上传毕业论文、源码与设计附件，提交审核后将自动同步至 AI 知识库</p></header>
+  <StageStepperBar :status="view?.status || 'loading'" @action="nextAction = $event" @teacher="teacher = $event" active-key="MATERIAL" />
+  <header class="student-heading"><h1>毕业材料提交</h1><p>提交论文定稿、配套附件和查重信息，核对完成后送审。</p></header>
   <div class="student-split">
     <section class="page-card student-form">
       <h3 class="block-title">材料信息</h3>
@@ -319,39 +320,45 @@ onBeforeUnmount(() => { mounted = false })
         </el-alert>
         <div v-if="policyFailed && canEdit" role="status">上传规则读取失败。<el-button link type="primary" @click="loadPolicy">重试</el-button></div>
         <p v-else-if="!policy && canEdit" role="status" class="upload-hint">正在读取上传规则…</p>
-        <p v-else-if="policyHint" class="upload-hint">{{ policyHint }}</p>
-        <div v-for="t in MATERIAL_TYPES" :key="t.value" class="upload-field">
-          <label>{{ t.label }}<span v-if="t.required" class="required"> *</span></label>
-          <el-upload :show-file-list="false" :accept="acceptOf(t)" :disabled="!canEdit || !policy || busy" :before-upload="(file: File) => handleUpload(file, t.value)">
-            <span class="upload-control"><el-icon><Upload /></el-icon> {{ uploading === t.value ? '正在上传…' : `点击上传${t.label}文件` }}</span>
-          </el-upload>
-          <div v-for="f in (view?.files || []).filter((x: any) => x.material_type === t.value)" :key="f.id" class="file-row">
-            <el-icon><Document /></el-icon><FileDownload :file-id="f.file_id" :filename="f.original_name" class="file-name">{{ f.original_name }}</FileDownload>
-            <small>{{ (f.size / 1024 / 1024).toFixed(2) }}MB</small>
-            <el-button v-if="view?.can_edit" link type="danger" :disabled="busy" :loading="deletingId === f.id" @click="runWrite(() => removeFile(f))">删除</el-button>
+        <p v-else-if="canEdit && policyHint" class="upload-hint">{{ policyHint }}</p>
+        <div class="upload-grid">
+          <div v-for="t in MATERIAL_TYPES" :key="t.value" class="upload-field">
+            <div class="material-label">
+              {{ t.label }} <span v-if="t.required" class="required">必交</span>
+              <small v-if="!canEdit">{{ view.files?.filter((f: any) => f.material_type === t.value).length || 0 }} 份</small>
+            </div>
+            <el-upload v-if="canEdit" :show-file-list="false" :accept="acceptOf(t)" :disabled="!policy || busy" :before-upload="(file: File) => handleUpload(file, t.value)">
+              <span class="upload-control"><el-icon><Upload /></el-icon> {{ uploading === t.value ? '正在上传…' : `上传${t.label}` }}</span>
+            </el-upload>
+            <div v-for="f in (view?.files || []).filter((x: any) => x.material_type === t.value)" :key="f.id" class="file-row">
+              <el-icon><Document /></el-icon><FileDownload :file-id="f.file_id" :filename="f.original_name" class="file-name">{{ f.original_name }}</FileDownload>
+              <small>{{ (f.size / 1024 / 1024).toFixed(2) }}MB</small>
+              <el-button v-if="view?.can_edit" link type="danger" :disabled="busy" :loading="deletingId === f.id" @click="runWrite(() => removeFile(f))">删除</el-button>
+            </div>
           </div>
         </div>
         <div class="plag-card">
           <div class="plag-head">
-            <strong>论文查重信息登记</strong>
+            <strong>{{ canEdit ? '论文查重信息登记' : '论文查重信息' }}</strong>
             <el-tag v-if="view.plagiarism_rate != null" size="small" :type="view.plagiarism_passed ? 'success' : 'danger'">
               {{ view.plagiarism_rate }}% · {{ view.plagiarism_passed ? '符合要求' : `超过上限 ${view.max_plagiarism_rate ?? 30}%` }}
             </el-tag>
-            <el-tag v-else size="small" type="info">
+            <el-tag v-else-if="canEdit" size="small" type="info">
               {{ view.enforce_plagiarism_gate ? `必填（上限 ${view.max_plagiarism_rate ?? 30}%）` : `选填（参考上限 ${view.max_plagiarism_rate ?? 30}%）` }}
             </el-tag>
           </div>
-          <div class="plag-row">
-            <el-input-number v-model="plagRate" :min="0" :max="100" :precision="2" :step="0.5" :disabled="!canEdit || busy" placeholder="查重率(%)" />
-            <el-select v-model="plagSource" :disabled="!canEdit || busy" style="width: 150px">
+          <p v-if="!canEdit" class="plag-detail">{{ view.plagiarism_source || (view.plagiarism_rate == null ? '尚未登记查重率' : '未注明检测平台') }}</p>
+          <div v-else class="plag-row">
+            <el-input-number v-model="plagRate" :min="0" :max="100" :precision="2" :step="0.5" :disabled="busy" aria-label="查重率百分比" placeholder="查重率(%)" />
+            <el-select v-model="plagSource" aria-label="检测平台" :disabled="busy" style="width: 150px">
               <el-option label="中国知网" value="中国知网" />
               <el-option label="维普论文检测" value="维普论文检测" />
               <el-option label="万方检测" value="万方检测" />
               <el-option label="PaperPass" value="PaperPass" />
               <el-option label="其他平台" value="其他平台" />
             </el-select>
-            <el-button v-if="canEdit" size="small" type="primary" plain :loading="savingPlagiarism" :disabled="busy" @click="runWrite(savePlagiarismInfo)">保存查重率</el-button>
-            <el-upload v-if="canEdit" :show-file-list="false" :accept="acceptOf({ kinds: ['DOCUMENT', 'IMAGE'] })" :disabled="!policy || busy || uploadingPlagReport" :before-upload="handlePlagReportUpload">
+            <el-button size="small" type="primary" plain :loading="savingPlagiarism" :disabled="busy" @click="runWrite(savePlagiarismInfo)">保存查重率</el-button>
+            <el-upload :show-file-list="false" :accept="acceptOf({ kinds: ['DOCUMENT', 'IMAGE'] })" :disabled="!policy || busy || uploadingPlagReport" :before-upload="handlePlagReportUpload">
               <el-button size="small" :loading="uploadingPlagReport">{{ view.plagiarism_report_file_id ? '重传查重报告' : '上传查重报告' }}</el-button>
             </el-upload>
           </div>
@@ -369,7 +376,7 @@ onBeforeUnmount(() => { mounted = false })
         </div>
       </template>
     </section>
-    <MaterialStatus :view="view" :failed="readFailed" :history="view?.review_history || []" />
+    <MaterialStatus label="毕业材料" :teacher="teacher" :view="view" :failed="readFailed" :history="view?.review_history || []" />
   </div>
 </template>
 <style scoped>
@@ -382,27 +389,33 @@ onBeforeUnmount(() => { mounted = false })
   padding: 13px 16px;
   border-radius: 9px;
   margin-bottom: 18px;
-  border: 1px solid #e6e6e1;
-  background: #fafaf8;
+  border: 1px solid var(--gx-border);
+  background: var(--gx-surface-subtle);
 }
-.guide-banner.done { background: #f4faf7; border-color: #cfe3d9; }
-.guide-banner.pending { background: #fdf9ef; border-color: #efe1be; }
+.guide-banner.done { background: var(--gx-success-bg); border-color: transparent; }
+.guide-banner.pending { background: var(--gx-warning-bg); border-color: transparent; }
 .guide-copy { display: flex; flex-direction: column; gap: 3px; }
-.guide-copy strong { font-size: 13.5px; color: #18181b; }
-.guide-copy span { font-size: 12.5px; color: #52525b; }
-.upload-field { margin-bottom: 20px; }
-.upload-field label { display: block; font-size: 13px; font-weight: 500; color: #18181b; margin-bottom: 8px; }
-.required { color: #b43c44; }
-.upload-hint { margin: 0 0 16px; font-size: 12px; color: #71717a; }
+.guide-copy strong { font-size: 13.5px; color: var(--gx-text-main); }
+.guide-copy span { font-size: 12.5px; color: var(--gx-text-body); }
+.upload-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+.upload-field { min-width: 0; }
+.material-label { display: flex; align-items: center; gap: 8px; font-weight: 550; margin-bottom: 8px; }
+.material-label small { color: var(--gx-text-sub); font-weight: 400; }
+.required { color: var(--gx-danger); font-size: 12px; font-weight: 500; }
+.upload-hint { margin: 0 0 16px; font-size: 12px; color: var(--gx-text-sub); }
 .upload-field :deep(.el-upload) { width: 100%; }
-.upload-control { width: 100%; text-align: left; border: 1px dashed #d4d4cd; background: #fafaf8; color: #52525b; padding: 12px 14px; border-radius: 8px; cursor: pointer; display: flex; gap: 8px; align-items: center; transition: border-color 0.15s ease, color 0.15s ease; }
-.upload-control:hover { border-color: #1b5e4a; color: #1b5e4a; background: #f6faf8; }
+.upload-control { width: 100%; text-align: left; border: 1px dashed var(--gx-primary-border); background: #f7f8ff; color: var(--gx-link); padding: 12px 14px; border-radius: 8px; cursor: pointer; display: flex; gap: 8px; align-items: center; transition: border-color 0.15s ease, color 0.15s ease; }
+.upload-control:hover { border-color: var(--gx-primary); color: var(--gx-primary); background: var(--gx-primary-light); }
 .upload-field :deep(.el-upload.is-disabled) .upload-control { cursor: not-allowed; opacity: .6; }
-.file-row { display: flex; gap: 8px; align-items: center; padding: 8px 0; font-size: 12.5px; }
-.file-name { color: #1b5e4a; flex: 1; justify-content: flex-start; min-width: 0; height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.file-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 0; font-size: 12.5px; }
+.file-name { color: var(--gx-primary); flex: 1; justify-content: flex-start; min-width: 0; height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .file-name :deep(span) { display: block; min-width: 0; }
-.file-row small { color: #71717a; font-variant-numeric: tabular-nums; }
-.plag-card { margin: 16px 0 20px; padding: 14px 16px; background: #fafaf8; border: 1px solid #e6e6e1; border-radius: 9px; }
-.plag-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; font-size: 13.5px; color: #18181b; }
+.file-row small { color: var(--gx-text-sub); font-variant-numeric: tabular-nums; }
+.plag-card { margin: 16px 0 20px; padding: 14px 16px; background: var(--gx-surface-subtle); border: 1px solid var(--gx-border); border-radius: 9px; }
+.plag-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; font-size: 13.5px; color: var(--gx-text-main); }
+.plag-detail { margin: 0; font-size: 13px; color: var(--gx-text-sub); }
 .plag-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+@media (max-width: 550px), (min-width: 901px) and (max-width: 1080px) {
+  .upload-grid { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

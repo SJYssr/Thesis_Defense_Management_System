@@ -62,15 +62,15 @@ const visible = computed(() => expanded.value || !primary.value.length ? columns
 </template>
 
 <style scoped>
-.revision-panel { margin: 0 0 18px; padding: 14px 16px; border: 1px solid #c9dfd4; background: #f6faf8; border-radius: 8px; color: #243f36; overflow-wrap: anywhere; }
+.revision-panel { margin: 0 0 18px; padding: 14px 16px; border: 1px solid var(--gx-primary-border); background: var(--gx-primary-light); border-radius: 8px; color: var(--gx-text-main); overflow-wrap: anywhere; }
 header, .columns { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 header { justify-content: space-between; font-size: 14px; }
-header span, small { font-size: 12px; color: #576c62; }
+header span, small { font-size: 12px; color: var(--gx-text-sub); }
 small { display: block; margin-top: 10px; }
 p { font-size: 14px; margin: 9px 0 12px; white-space: pre-wrap; line-height: 1.65; }
-.columns button:not(.el-button) { background: #fff; border: 1px solid #d6e2dc; padding: 6px 9px; font-size: 12px; color: #30493e; border-radius: 5px; cursor: pointer; text-align: left; }
-.columns button span { color: #686d72; margin-left: 4px; }
-.columns .changed span { color: #16604f; font-weight: 600; }
-.columns .cleared span { color: #a43b23; font-weight: 600; }
-.columns button:not(.el-button):hover, .columns button:focus-visible { border-color: #237059; }
+.columns button:not(.el-button) { background: #fff; border: 1px solid var(--gx-border); padding: 6px 9px; font-size: 12px; color: var(--gx-text-body); border-radius: 5px; cursor: pointer; text-align: left; }
+.columns button span { color: var(--gx-text-sub); margin-left: 4px; }
+.columns .changed span { color: var(--gx-success); font-weight: 600; }
+.columns .cleared span { color: var(--gx-danger); font-weight: 600; }
+.columns button:not(.el-button):hover, .columns button:focus-visible { border-color: var(--gx-primary); }
 </style>
