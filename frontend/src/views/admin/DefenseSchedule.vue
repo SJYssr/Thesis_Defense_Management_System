@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import MetricStrip from '@/components/MetricStrip.vue'
-import { Calendar, User, DocumentChecked, Warning, Clock, FolderChecked } from '@element-plus/icons-vue'
+import RecordTable from '@/components/RecordTable.vue'
+import SessionCalendar from '@/components/SessionCalendar.vue'
+import { Calendar, User, DocumentChecked, Clock, Location, ArrowRight, Plus, Search } from '@element-plus/icons-vue'
 import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
 import { useCreateIntent } from '@/utils/useCreateIntent'
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
@@ -21,7 +22,7 @@ const rescheduleVisible = ref(false)
 const rescheduling = ref(false)
 const changeForm = reactive({ startsAt: '', endsAt: '', location: '', onlineLink: '', reason: '' })
 const stats = ref<any>({})
-const query = reactive({ academic_year: '', stage: '', status: '' })
+const query = reactive({ academic_year: '', stage: '', status: '', keyword: '' })
 const years = ref<string[]>([])
 const activeYear = ref('')
 const createVisible = ref(false)
@@ -32,6 +33,11 @@ const opening = ref(false)
 let detailRequest = 0
 onScopeDispose(() => { detailRequest++; listSequence++ })
 const detail = ref<any | null>(null)
+type SessionSeat = {
+  id: number; student_name: string; student_no: string; is_retake: boolean; anonymous_code?: string
+  acknowledged_at?: string; seat_status: string; seat_status_cn: string; result_status_cn?: string; seat_actions: string[]
+}
+const seats = computed<SessionSeat[]>(() => detail.value?.assignments || [])
 const detailVisible = ref(false)
 const createForm = reactive({
   academic_year: '', stage: 'MIDTERM', title: '',
@@ -47,18 +53,50 @@ const STATUS_LABEL: Record<string, string> = {
   DRAFT: '草稿', READY: '待发布', PUBLISHED: '已发布', IN_PROGRESS: '进行中', FINISHED: '已结束', CANCELLED: '已取消',
 }
 
+const dates = ref<{ date: string; count: number }[]>([])
+const day = ref('')
+const sessionKeyword = ref('')
+const loading = ref(false)
+const failed = ref(false)
+const dateCount = computed(() => dates.value.reduce((sum, d) => sum + d.count, 0))
+
 async function load() {
   const sequence = ++listSequence
-  const res = await defenseApi.adminList({ ...query, page: page.value, page_size: pageSize })
-  if (sequence !== listSequence) return
-  sessions.value = res.data.items
-  total.value = res.data.total
-  effectiveTotal.value = res.data.effective_total
+  loading.value = true
+  failed.value = false
+  try {
+    const { data } = await defenseApi.adminList({
+      ...query, session_date: day.value || undefined, include_dates: true, page: page.value, page_size: pageSize,
+    })
+    if (sequence !== listSequence) return
+    dates.value = data.dates
+    sessions.value = data.items
+    total.value = data.total
+    effectiveTotal.value = data.effective_total
+  } catch {
+    if (sequence !== listSequence) return
+    dates.value = []
+    sessions.value = []
+    total.value = effectiveTotal.value = 0
+    failed.value = true
+  } finally {
+    if (sequence === listSequence) loading.value = false
+  }
 }
 
 function search() {
+  query.keyword = sessionKeyword.value.trim()
   page.value = 1
   load()
+}
+function selectDate(value: string) {
+  day.value = value
+  search()
+}
+function changeYear() {
+  selectDate('')
+  deferralRows.value = []
+  loadDeferrals()
 }
 
 async function loadStats() {
@@ -71,7 +109,7 @@ function openCreate(candidate?: EligibleStudent) {
   createCandidate.value = candidate
   eligibilityVisible.value = false
   Object.assign(createForm, { academic_year: candidate ? eligibilityData.value.academic_year : query.academic_year || activeYear.value,
-    stage: candidate ? 'FINAL' : 'MIDTERM', title: '', date: '', startTime: '09:00', endTime: '12:00', location: '', online_link: '', capacity: 10, is_blind: false })
+    stage: candidate ? 'FINAL' : 'MIDTERM', title: '', date: day.value, startTime: '09:00', endTime: '12:00', location: '', online_link: '', capacity: 10, is_blind: false })
   createVisible.value = true
 }
 
@@ -93,8 +131,10 @@ async function create() {
     detail.value = data
     detailVisible.value = true
     query.academic_year = data.academic_year
+    day.value = date
+    query.stage = query.status = query.keyword = sessionKeyword.value = ''
     page.value = 1
-    await Promise.all([load(), loadStats()])
+    await Promise.all([load(), loadStats(), loadDeferrals()])
   } catch (error: any) {
     if (createCandidate.value && error?.response?.status === 409) {
       const id = createCandidate.value.cycle_id
@@ -205,7 +245,8 @@ const eligibilityOnlyReady = ref(false)
 const eligibilityData = ref<any>(null)
 const candidate = computed<EligibleStudent | undefined>(() => eligibilityTarget.value ? eligibilityData.value?.items[0] : undefined)
 
-const filteredEligibility = computed(() => {
+type EligibilityRow = EligibleStudent & { checks: Record<string, string | boolean>; already_scheduled: boolean }
+const filteredEligibility = computed<EligibilityRow[]>(() => {
   const items = eligibilityData.value?.items || []
   if (!eligibilityOnlyReady.value) return items
   return items.filter((it: any) => it.all_passed && !it.already_scheduled)
@@ -258,13 +299,15 @@ const deferralLoading = ref(false)
 const deferralRows = ref<any[]>([])
 const pendingDeferralCount = computed(() => deferralRows.value.filter((r) => r.status === 'PENDING_ADMIN').length)
 
+let deferralRequest = 0
 async function loadDeferrals() {
+  const sequence = ++deferralRequest
   deferralLoading.value = true
   try {
     const res = await deferralApi.adminList({ academic_year: query.academic_year || activeYear.value || undefined })
-    deferralRows.value = res.data || []
+    if (sequence === deferralRequest) deferralRows.value = res.data || []
   } catch { /* 已提示 */ }
-  finally { deferralLoading.value = false }
+  finally { if (sequence === deferralRequest) deferralLoading.value = false }
 }
 
 async function openDeferralDrawer() {
@@ -471,74 +514,96 @@ onMounted(async () => {
 
 <template>
   <div class="page-wrap">
-    <!-- 统计 -->
-    <MetricStrip :items="[
-      { label: '有效场次', value: effectiveTotal, icon: Calendar },
-      { label: '已排学生', value: stats.assigned_total, icon: User, tone: 'ok' },
-      { label: '待评审席位', value: stats.pending_review, icon: DocumentChecked, tone: 'warn' },
-      { label: '未分配评委场次', value: stats.sessions_no_examiner, icon: Warning, tone: 'alert' },
-      { label: '延期人数', value: stats.postponed, icon: Clock, tone: 'warn' },
-      { label: '归档完成率', value: stats.archive_rate, unit: '%', icon: FolderChecked, tone: 'violet' },
-    ]" />
-
-    <div class="table-card">
-      <div class="tab-bar">
-        <div class="tabs"><div class="tab active">答辩排期</div></div>
-        <div class="tab-actions">
-          <el-button @click="openEligibility()">资格审查红绿灯</el-button>
-          <el-badge :value="pendingDeferralCount" :hidden="!pendingDeferralCount">
-            <el-button @click="openDeferralDrawer">缓答辩审批</el-button>
-          </el-badge>
-          <el-button type="primary" @click="openCreate()">+ 新建场次</el-button>
-        </div>
+    <header class="workspace-heading has-actions">
+      <div>
+        <h1>答辩排期</h1>
+        <p>{{ query.academic_year }} 学年 · {{ dates.length }} 个答辩日，{{ dateCount }} 个场次</p>
       </div>
-
-      <div class="filter-row">
-        <el-select v-model="query.academic_year" style="width: 140px">
-          <el-option v-for="year in years" :key="year" :label="year" :value="year" />
-        </el-select>
-        <el-select v-model="query.stage" placeholder="全部阶段" clearable style="width: 130px">
-          <el-option label="开题答辩" value="OPENING" /><el-option label="中期答辩" value="MIDTERM" /><el-option label="终期答辩" value="FINAL" />
-        </el-select>
-        <el-select v-model="query.status" placeholder="全部状态" clearable style="width: 130px">
-          <el-option v-for="(cn, k) in STATUS_LABEL" :key="k" :label="cn" :value="k" />
-        </el-select>
-        <el-button type="primary" @click="search">查询</el-button>
+      <div class="workspace-actions">
+        <el-badge :value="pendingDeferralCount" :hidden="!pendingDeferralCount">
+          <el-button size="large" @click="openDeferralDrawer">缓答辩审批</el-button>
+        </el-badge>
+        <el-button @click="openEligibility()">资格审查</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate()">新建场次</el-button>
       </div>
+    </header>
 
-      <el-empty v-if="!sessions.length" description="当前学年暂无场次" />
-      <!-- 手机宽度: 日期分组卡片 -->
-      <div class="session-cards">
-        <div v-for="s in sessions" :key="s.id" class="session-item" @click="openDetail(s)">
-          <div class="s-date">
-            <div class="d">{{ s.starts_at?.slice(5, 10) }}</div>
-            <div class="t">{{ s.starts_at?.slice(11, 16) }}</div>
-          </div>
-          <div class="s-main">
-            <div class="s-title">
-              <el-tag size="small">{{ s.stage_cn }}</el-tag>
-              <el-tag v-if="s.is_blind" size="small" type="warning" effect="dark">匿名盲审</el-tag>
-              <b>{{ s.title || '未命名场次' }}</b>
-              <el-tag size="small" :type="(STATUS_TYPE[s.status] as any)">{{ s.status_cn }}</el-tag>
-            </div>
-            <div class="s-meta">
-              {{ s.is_online ? '线上' : s.location }} · 评委 {{ s.examiner_count }} 人 · 学生 {{ s.assignment_count }}/{{ s.capacity }}
-              <span v-if="['PUBLISHED', 'IN_PROGRESS'].includes(s.status)"> · 已确认 {{ s.acknowledged_count }} 人，待确认 {{ s.pending_ack_count }} 人</span>
-              <span v-if="s.changes?.length" class="changed">· 已改期 {{ s.changes.length }} 次</span>
-            </div>
-          </div>
-          <div class="session-actions">
-            <el-button size="small" text type="primary" @click.stop="validate(s)">校验</el-button>
-            <el-button v-if="s.allowed_actions.includes('publish')" size="small" type="primary" @click.stop="publish(s)">发布</el-button>
-            <el-button v-if="s.status === 'PUBLISHED'" size="small" type="success" @click.stop="startSession(s)">开始</el-button>
-            <el-button v-if="s.status === 'IN_PROGRESS'" size="small" @click.stop="finishSession(s)">结束</el-button>
-          </div>
-        </div>
-      </div>
+    <div class="record-tools">
+      <el-select v-model="query.academic_year" aria-label="学年" @change="changeYear">
+        <el-option v-for="year in years" :key="year" :label="year" :value="year" />
+      </el-select>
+      <el-select v-model="query.stage" placeholder="全部阶段" aria-label="答辩阶段" clearable @change="search">
+        <el-option label="开题答辩" value="OPENING" /><el-option label="中期答辩" value="MIDTERM" /><el-option label="终期答辩" value="FINAL" />
+      </el-select>
+      <el-select v-model="query.status" placeholder="全部状态" aria-label="场次状态" clearable @change="search">
+        <el-option v-for="(cn, k) in STATUS_LABEL" :key="k" :label="cn" :value="k" />
+      </el-select>
+      <el-input v-model="sessionKeyword" aria-label="场次名称或地点" placeholder="场次名称或地点" :prefix-icon="Search" clearable @keyup.enter="search" @clear="search" />
+      <el-button @click="search">查询</el-button>
     </div>
 
-    <el-pagination v-if="total > pageSize" v-model:current-page="page" :page-size="pageSize" :total="total"
-                   layout="prev, pager, next, total" @current-change="load" />
+    <SessionCalendar :dates="dates" :selected="day" @select="selectDate" />
+
+    <div class="schedule-layout">
+      <section v-loading="loading" class="table-card agenda">
+        <div class="agenda-head">
+          <h2>{{ day || '全部日期' }}</h2>
+          <span>{{ total }} 个场次 · {{ effectiveTotal }} 个有效</span>
+          <el-button v-if="day" link type="primary" @click="selectDate('')">清除日期</el-button>
+        </div>
+        <el-empty v-if="!sessions.length && !loading" :description="failed ? '场次加载失败' : '当前条件下暂无场次'">
+          <el-button v-if="failed" @click="load">重新加载</el-button>
+          <el-button v-else-if="day" @click="selectDate('')">查看全部日期</el-button>
+        </el-empty>
+        <article v-for="s in sessions" :key="s.id" class="session-item" :data-status="s.status">
+          <div class="s-date">
+            <small v-if="!day">{{ s.starts_at.slice(5, 10) }}</small>
+            <strong>{{ s.starts_at.slice(11, 16) }}</strong>
+            <small>{{ s.ends_at.slice(0, 10) !== s.starts_at.slice(0, 10) ? s.ends_at.slice(5, 10) + ' ' : '' }}{{ s.ends_at.slice(11, 16) }}</small>
+          </div>
+          <div class="s-main">
+            <button class="s-title" type="button" @click="openDetail(s)">{{ s.title || s.stage_cn }}</button>
+            <div class="s-meta"><el-icon><Location /></el-icon>{{ s.is_online ? '线上答辩' : s.location || '未定地点' }}
+              <span>{{ s.stage_cn }}</span>
+              <el-tag v-if="s.is_blind" size="small" type="warning">匿名盲审</el-tag>
+            </div>
+            <div class="s-meta">评委 {{ s.examiner_count }} 人 · 学生 {{ s.assignment_count }}/{{ s.capacity }}
+              <span v-if="['PUBLISHED', 'IN_PROGRESS'].includes(s.status)">已确认 {{ s.acknowledged_count }} 人，待确认 {{ s.pending_ack_count }} 人</span>
+              <span v-if="s.changes?.length" class="changed">已改期 {{ s.changes.length }} 次</span>
+            </div>
+          </div>
+          <el-tag :type="(STATUS_TYPE[s.status] as any)">{{ s.status_cn }}</el-tag>
+          <div class="session-actions">
+            <el-button size="small" link type="primary" @click="openDetail(s)">查看</el-button>
+            <el-button size="small" link @click="validate(s)">校验</el-button>
+            <el-button v-if="s.allowed_actions.includes('publish')" size="small" plain type="primary" @click="publish(s)">发布</el-button>
+            <el-button v-if="s.status === 'PUBLISHED'" size="small" plain type="success" @click="startSession(s)">开始</el-button>
+            <el-button v-if="s.status === 'IN_PROGRESS'" size="small" plain @click="finishSession(s)">结束</el-button>
+          </div>
+        </article>
+        <el-pagination v-if="total > pageSize" v-model:current-page="page" :page-size="pageSize" :total="total"
+                       layout="prev, pager, next" :pager-count="5" @current-change="load" />
+      </section>
+
+      <aside>
+        <section class="table-card overview">
+          <h2>全校概览 <small>全部学年</small></h2>
+          <div class="overview-count"><b>{{ stats.assigned_total ?? '—' }}</b> 已排席位 <el-icon><Calendar /></el-icon></div>
+          <dl>
+            <div><dt>待评审席位</dt><dd>{{ stats.pending_review ?? '—' }}</dd></div>
+            <div><dt>未分配评委的已发布及进行中场次</dt><dd>{{ stats.sessions_no_examiner ?? '—' }}</dd></div>
+            <div><dt>延期人数</dt><dd>{{ stats.postponed ?? '—' }}</dd></div>
+            <div><dt>归档完成率</dt><dd>{{ stats.archive_rate == null ? '—' : stats.archive_rate + '%' }}</dd></div>
+          </dl>
+        </section>
+        <section class="table-card next-actions">
+          <h2>排期与复核</h2>
+          <button @click="openDeferralDrawer"><el-icon><Clock /></el-icon>缓答辩审批 <span v-if="pendingDeferralCount">{{ pendingDeferralCount }} 项待审</span><el-icon><ArrowRight /></el-icon></button>
+          <button @click="openEligibility()"><el-icon><User /></el-icon>核对学生资格<el-icon><ArrowRight /></el-icon></button>
+          <router-link to="/admin/score-review"><el-icon><DocumentChecked /></el-icon>成绩复核<el-icon><ArrowRight /></el-icon></router-link>
+        </section>
+      </aside>
+    </div>
 
     <!-- 场次详情抽屉 -->
     <el-drawer v-model="detailVisible" size="min(920px, 100vw)" :title="detail?.title || '场次详情'">
@@ -567,37 +632,41 @@ onMounted(async () => {
         </div>
 
         <div class="block-title">学生（{{ detail.assignments?.length || 0 }}/{{ detail.capacity }}）</div>
-        <el-table :data="detail.assignments" size="small">
-          <el-table-column v-if="detail.is_blind" prop="anonymous_code" label="盲审编号" width="132" />
-          <el-table-column prop="student_no" label="学号" width="90" />
-          <el-table-column label="姓名" width="112">
-            <template #default="{ row }">
-              {{ row.student_name }}
-              <el-tag v-if="row.is_retake" size="small" type="warning" effect="plain" style="margin-left: 4px">二辩</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="topic_title" label="课题" min-width="180" />
-          <el-table-column v-if="['PUBLISHED', 'IN_PROGRESS', 'FINISHED'].includes(detail.status)" label="安排确认" width="117">
-            <template #default="{ row }">
+        <RecordTable label="答辩学生与席位" :rows="seats" row-key="id" empty="尚未排入学生"
+          :columns="[
+            { field: 'name', label: '姓名', width: '19%', placement: 'title' },
+            { field: 'topic_title', label: '课题' },
+            { field: 'ack', label: '安排确认', width: '14%' },
+            { field: 'seat', label: '席位', width: '11%', placement: 'status' },
+            { field: 'result', label: '结论', width: '12%' },
+            { field: 'actions', label: '操作', width: '17%', placement: 'actions' },
+          ]">
+          <template #name="{ row }">
+            {{ row.student_name }}
+            <el-tag v-if="row.is_retake" size="small" type="warning" effect="plain" style="margin-left: 4px">二辩</el-tag>
+            <small>{{ row.student_no }}</small>
+            <small v-if="detail.is_blind">盲审编号 {{ row.anonymous_code }}</small>
+          </template>
+          <template #ack="{ row }">
+            <template v-if="['PUBLISHED', 'IN_PROGRESS', 'FINISHED'].includes(detail.status)">
               <span v-if="row.acknowledged_at">{{ row.acknowledged_at.replace('T', ' ').slice(5, 16) }}</span>
               <span v-else>{{ row.seat_status === 'SCHEDULED' && detail.status !== 'FINISHED' ? '待确认' : '—' }}</span>
             </template>
-          </el-table-column>
-          <el-table-column label="席位" width="90">
-            <template #default="{ row }"><el-tag size="small">{{ row.seat_status_cn }}</el-tag></template>
-          </el-table-column>
-          <el-table-column label="结论" width="90">
-            <template #default="{ row }">{{ row.result_status_cn || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="150">
-            <template #default="{ row }">
-              <el-button v-if="['IN_PROGRESS', 'FINISHED'].includes(detail.status) && row.seat_actions.includes('attend')" size="small" text type="success" @click="markSeat(row, 'ATTENDED')">到场</el-button>
-              <el-button v-if="detail.status === 'FINISHED' && row.seat_actions.includes('absent')" size="small" text type="danger" @click="markSeat(row, 'ABSENT')">缺席</el-button>
-              <el-button v-if="['PUBLISHED', 'IN_PROGRESS', 'FINISHED'].includes(detail.status) && row.seat_actions.includes('postpone')" size="small" text type="warning" @click="markSeat(row, 'POSTPONED')">延期</el-button>
-              <el-button v-if="['PUBLISHED', 'IN_PROGRESS', 'FINISHED'].includes(detail.status) && row.seat_actions.includes('reset')" size="small" text @click="markSeat(row, 'SCHEDULED')">恢复排期</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+            <span v-else>—</span>
+          </template>
+          <template #seat="{ row }">
+            <el-tag size="small">{{ row.seat_status_cn }}</el-tag>
+          </template>
+          <template #result="{ row }">
+            {{ row.result_status_cn || '—' }}
+          </template>
+          <template #actions="{ row }">
+            <el-button v-if="['IN_PROGRESS', 'FINISHED'].includes(detail.status) && row.seat_actions.includes('attend')" size="small" text type="success" @click="markSeat(row, 'ATTENDED')">到场</el-button>
+            <el-button v-if="detail.status === 'FINISHED' && row.seat_actions.includes('absent')" size="small" text type="danger" @click="markSeat(row, 'ABSENT')">缺席</el-button>
+            <el-button v-if="['PUBLISHED', 'IN_PROGRESS', 'FINISHED'].includes(detail.status) && row.seat_actions.includes('postpone')" size="small" text type="warning" @click="markSeat(row, 'POSTPONED')">延期</el-button>
+            <el-button v-if="['PUBLISHED', 'IN_PROGRESS', 'FINISHED'].includes(detail.status) && row.seat_actions.includes('reset')" size="small" text @click="markSeat(row, 'SCHEDULED')">恢复排期</el-button>
+          </template>
+        </RecordTable>
 
         <div v-if="detail.changes?.length" class="block-title">改期记录</div>
         <el-timeline v-if="detail.changes?.length">
@@ -662,7 +731,7 @@ onMounted(async () => {
     </el-dialog>
 
     <el-dialog v-model="rescheduleVisible" title="答辩改期" width="min(520px, 94vw)">
-      <el-form label-width="90px">
+      <el-form label-position="top">
         <el-form-item label="开始时间">
           <el-date-picker v-model="changeForm.startsAt" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss" />
         </el-form-item>
@@ -679,7 +748,7 @@ onMounted(async () => {
       </template>
     </el-dialog>
     <el-dialog v-model="createVisible" title="新建答辩场次" width="min(520px, 94vw)">
-      <el-form label-width="90px">
+      <el-form label-position="top">
         <el-alert v-if="createCandidate" :closable="false" type="info" class="enroll-notice"
                   :title="`将同时排入 ${createCandidate.student_name}（${createCandidate.student_no}），发布后通知学生。`" />
         <el-form-item label="学年"><el-input v-model="createForm.academic_year" :disabled="!!createCandidate" style="width: 200px" /></el-form-item>
@@ -691,16 +760,16 @@ onMounted(async () => {
         <el-form-item label="场次名称"><el-input v-model="createForm.title" placeholder="如: 中期答辩第2场" /></el-form-item>
         <el-form-item label="日期"><el-date-picker v-model="createForm.date" type="date" value-format="YYYY-MM-DD" /></el-form-item>
         <el-form-item label="时间">
-          <el-time-select v-model="createForm.startTime" start="08:00" step="00:30" end="20:00" style="width: 120px" />
+          <el-time-select v-model="createForm.startTime" start="08:00" step="00:30" end="20:00" style="flex: 1; min-width: 0" />
           <span style="margin: 0 8px">至</span>
-          <el-time-select v-model="createForm.endTime" :start="createForm.startTime" step="00:30" end="22:00" style="width: 120px" />
+          <el-time-select v-model="createForm.endTime" :start="createForm.startTime" step="00:30" end="22:00" style="flex: 1; min-width: 0" />
         </el-form-item>
         <el-form-item label="地点"><el-input v-model="createForm.location" placeholder="线下教室; 线上场留空并填链接" /></el-form-item>
         <el-form-item label="线上链接"><el-input v-model="createForm.online_link" placeholder="可选" /></el-form-item>
         <el-form-item label="容量"><el-input-number v-model="createForm.capacity" :min="1" :max="200" /></el-form-item>
         <el-form-item label="盲审模式">
-          <el-switch v-model="createForm.is_blind" active-text="开启匿名交叉盲审" inactive-text="常规实名答辩" />
-          <div style="font-size:12px;color:#71717a;margin-top:4px;line-height:1.5">开启后系统自动生成盲审编号并强制直属导师回避，评委端全程脱敏学生与导师身份及文件名</div>
+          <el-switch v-model="createForm.is_blind" active-text="匿名交叉盲审" inactive-text="实名答辩" />
+          <div class="muted">开启后系统自动生成盲审编号并强制直属导师回避，评委端全程脱敏学生与导师身份及文件名</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -709,8 +778,8 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
-    <!-- 答辩资格审查红绿灯抽屉 -->
-    <el-drawer v-model="eligibilityVisible" :before-close="(done: () => void) => { if (!savingMembers) done() }" size="min(960px, 100vw)" :title="`答辩资格审查红绿灯（${eligibilityData?.academic_year || query.academic_year || activeYear}）`">
+    <!-- 答辩资格审查抽屉 -->
+    <el-drawer v-model="eligibilityVisible" :before-close="(done: () => void) => { if (!savingMembers) done() }" size="min(960px, 100vw)" :title="`答辩资格审查（${eligibilityData?.academic_year || query.academic_year || activeYear}）`">
       <div class="elig-toolbar">
         <el-select v-model="eligibilityStage" :disabled="!!eligibilityTarget" style="width: 130px" @change="loadEligibility">
           <el-option label="开题答辩" value="OPENING" />
@@ -743,42 +812,38 @@ onMounted(async () => {
           </template>
         </section>
         <el-empty v-if="!filteredEligibility.length && !eligibilityLoading" :description="eligibilityTarget ? '该生已不在当前流程，请返回待办查看最新状态' : '暂无符合条件的学生记录'" />
-        <el-table v-else-if="filteredEligibility.length" :data="filteredEligibility" size="small">
-          <el-table-column label="学生" width="120">
-            <template #default="{ row }">
-              <strong>{{ row.student_name }}</strong>
-              <div class="muted">{{ row.student_no }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column prop="topic_title" label="课题" min-width="150" />
-          <el-table-column label="任务书" width="110" align="center">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.checks.task_book_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.task_book_detail }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="指导次数" width="90" align="center">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.checks.guidance_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.guidance_detail }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="前置阶段" width="130" align="center">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.checks.stage_reports_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.stage_reports_detail }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="查重率" width="120" align="center">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.checks.plagiarism_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.plagiarism_detail }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="综合结论" width="105" align="center">
-            <template #default="{ row }">
-              <el-tag v-if="row.already_scheduled" size="small" type="info">已排期</el-tag>
-              <el-tag v-else-if="row.all_passed" size="small" type="success">具备资格</el-tag>
-              <el-tag v-else size="small" type="danger">未达标</el-tag>
-            </template>
-          </el-table-column>
-        </el-table>
+        <RecordTable v-else-if="filteredEligibility.length" label="学生资格审查" :rows="filteredEligibility" row-key="cycle_id"
+          :columns="[
+            { field: 'name', label: '学生', width: '13%', placement: 'title' },
+            { field: 'topic_title', label: '课题' },
+            { field: 'book', label: '任务书', width: '12%' },
+            { field: 'guidance', label: '指导次数', width: '12%' },
+            { field: 'stage', label: '前置阶段', width: '15%' },
+            { field: 'check', label: '查重率', width: '13%' },
+            { field: 'result', label: '综合结论', width: '12%', placement: 'status' },
+          ]">
+          <template #name="{ row }">
+            <strong>{{ row.student_name }}</strong>
+            <div class="muted">{{ row.student_no }}</div>
+          </template>
+          <template #book="{ row }">
+            <el-tag size="small" :type="row.checks.task_book_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.task_book_detail }}</el-tag>
+          </template>
+          <template #guidance="{ row }">
+            <el-tag size="small" :type="row.checks.guidance_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.guidance_detail }}</el-tag>
+          </template>
+          <template #stage="{ row }">
+            <el-tag size="small" :type="row.checks.stage_reports_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.stage_reports_detail }}</el-tag>
+          </template>
+          <template #check="{ row }">
+            <el-tag size="small" :type="row.checks.plagiarism_ok ? 'success' : 'danger'" effect="plain">{{ row.checks.plagiarism_detail }}</el-tag>
+          </template>
+          <template #result="{ row }">
+            <el-tag v-if="row.already_scheduled" size="small" type="info">已排期</el-tag>
+            <el-tag v-else-if="row.all_passed" size="small" type="success">具备资格</el-tag>
+            <el-tag v-else size="small" type="danger">未达标</el-tag>
+          </template>
+        </RecordTable>
       </div>
     </el-drawer>
 
@@ -786,36 +851,34 @@ onMounted(async () => {
     <el-drawer v-model="deferralVisible" size="min(860px, 100vw)" title="缓 / 延期答辩申请（教务终审）">
       <div v-loading="deferralLoading">
         <el-empty v-if="!deferralRows.length" description="暂无缓答辩申请记录" />
-        <el-table v-else :data="deferralRows" size="small">
-          <el-table-column label="学生" width="115">
-            <template #default="{ row }">
-              <strong>{{ row.student_name }}</strong>
-              <div class="muted">{{ row.student_no }}</div>
+        <RecordTable v-else label="缓答辩申请" :rows="deferralRows" row-key="id"
+          :columns="[
+            { field: 'name', label: '学生', width: '13%', placement: 'title' },
+            { field: 'stage_cn', label: '阶段', width: '10%' },
+            { field: 'reason', label: '申请理由' },
+            { field: 'teacher', label: '导师初审', width: '18%' },
+            { field: 'status', label: '状态', width: '14%', placement: 'status' },
+            { field: 'actions', label: '操作', width: '17%', placement: 'actions' },
+          ]">
+          <template #name="{ row }">
+            <strong>{{ row.student_name }}</strong>
+            <div class="muted">{{ row.student_no }}</div>
+          </template>
+          <template #teacher="{ row }">
+            <div>{{ row.teacher_name }}</div>
+            <div v-if="row.teacher_comment" class="muted">{{ row.teacher_comment }}</div>
+          </template>
+          <template #status="{ row }">
+            <el-tag size="small" :type="(DEFERRAL_TAG[row.status] as any) || 'info'">{{ row.status_cn }}</el-tag>
+          </template>
+          <template #actions="{ row }">
+            <template v-if="row.status === 'PENDING_ADMIN'">
+              <el-button size="small" type="success" text @click="approveDeferral(row)">批准</el-button>
+              <el-button size="small" type="danger" text @click="rejectDeferral(row)">驳回</el-button>
             </template>
-          </el-table-column>
-          <el-table-column prop="stage_cn" label="阶段" width="90" />
-          <el-table-column prop="reason" label="申请理由" min-width="200" />
-          <el-table-column label="导师初审" min-width="130">
-            <template #default="{ row }">
-              <div>{{ row.teacher_name }}</div>
-              <div v-if="row.teacher_comment" class="muted">{{ row.teacher_comment }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="110" align="center">
-            <template #default="{ row }">
-              <el-tag size="small" :type="(DEFERRAL_TAG[row.status] as any) || 'info'">{{ row.status_cn }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="130">
-            <template #default="{ row }">
-              <template v-if="row.status === 'PENDING_ADMIN'">
-                <el-button size="small" type="success" text @click="approveDeferral(row)">批准</el-button>
-                <el-button size="small" type="danger" text @click="rejectDeferral(row)">驳回</el-button>
-              </template>
-              <span v-else class="muted">{{ row.admin_comment || '—' }}</span>
-            </template>
-          </el-table-column>
-        </el-table>
+            <span v-else class="muted">{{ row.admin_comment || '—' }}</span>
+          </template>
+        </RecordTable>
       </div>
     </el-drawer>
   </div>
@@ -826,19 +889,63 @@ onMounted(async () => {
 .enroll-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
 .enroll-actions .el-button { margin-left: 0; }
 
-.filter-row { display: flex; gap: 12px; margin-bottom: 14px; }
-.session-cards { display: flex; flex-direction: column; gap: 10px; }
-.session-item { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border: 1px solid var(--gx-border); border-radius: 10px; cursor: pointer; }
-.session-item:hover { border-color: var(--gx-primary); }
-.session-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.session-actions .el-button + .el-button { margin-left: 0; }
-.s-date { text-align: center; color: var(--gx-primary); min-width: 52px; }
-.s-date .d { font-size: 16px; font-weight: 700; }
-.s-date .t { font-size: 12px; }
-.s-main { flex: 1; }
-.s-title { display: flex; gap: 8px; align-items: center; font-size: 14px; }
-.s-meta { font-size: 12px; color: var(--gx-text-sub); margin-top: 4px; }
-.s-meta .changed { color: #e6a23c; }
+.schedule-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 29%); align-items: start; gap: 20px; }
+.schedule-layout .table-card { margin: 0; min-width: 0; }
+.schedule-layout h2 { margin: 0; font-size: 17px; line-height: 26px; }
+.agenda-head, .s-meta, .session-item, .session-actions { display: flex; align-items: center; }
+.agenda-head { gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--gx-border); padding-bottom: 15px; }
+.agenda-head span, h2 small { font-size: 13px; color: var(--gx-text-sub); font-weight: 400; }
+.agenda-head .el-button { margin-left: auto; }
+.session-item { --accent: var(--gx-apricot); gap: 16px; padding: 25px 0; }
+.session-item + .session-item { border-top: 1px solid var(--gx-border); }
+.session-item:last-child { padding-bottom: 6px; }
+.session-item[data-status="PUBLISHED"] { --accent: var(--gx-iris); }
+.session-item[data-status="IN_PROGRESS"] { --accent: var(--gx-mint); }
+.session-item:is([data-status="FINISHED"], [data-status="CANCELLED"]) { --accent: var(--gx-border-strong); }
+.s-date { display: grid; gap: 5px; font-family: var(--gx-mono); width: 61px; }
+.s-date small { font-size: 12px; color: var(--gx-text-sub); }
+.s-date strong { font-size: 16px; }
+.s-main { flex: 1; position: relative; padding-left: 16px; overflow-wrap: anywhere; }
+.s-main::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--accent); border-radius: 4px; }
+.s-title { text-align: left; padding: 0; border: 0; background: none; color: var(--gx-text-main); font: 600 15px/1.55 var(--gx-font); cursor: pointer; }
+.s-title:hover { color: var(--gx-link); }
+.s-meta { gap: 3px 6px; font-size: 12px; line-height: 1.6; margin-top: 6px; flex-wrap: wrap; color: var(--gx-text-sub); }
+.s-meta .changed { color: var(--gx-warning); }
+.session-actions { gap: 9px; justify-content: flex-end; }
+.session-actions .el-button { margin: 0; font-size: 13px; }
+aside { display: grid; gap: 18px; }
+.overview h2 { display: flex; align-items: center; justify-content: space-between; }
+.overview-count { display: flex; align-items: center; gap: 12px; padding: 18px; border-radius: 12px; background: var(--gx-navy); color: var(--gx-cloud); font-size: 14px; margin: 14px 0; }
+.overview-count b { font: 600 34px var(--gx-mono); color: white; }
+.overview-count .el-icon { font-size: 29px; color: var(--gx-apricot); margin-left: auto; }
+dl { margin: 0; }
+dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--gx-text-body); font-size: 13px; line-height: 1.6; margin-top: 10px; }
+dd { margin: 0; font: 600 15px var(--gx-mono); color: var(--gx-text-main); }
+.next-actions { display: grid; gap: 10px; }
+.next-actions :is(button, a) { display: flex; align-items: center; gap: 9px; font: 550 14px var(--gx-font); background: var(--gx-wash); color: var(--gx-link); border: 0; border-radius: 10px; padding: 15px 12px; text-decoration: none; cursor: pointer; }
+.next-actions button:first-of-type { background: var(--gx-warning-bg); color: var(--gx-warning); }
+.next-actions button:nth-of-type(2) { background: var(--gx-success-bg); color: var(--gx-success); }
+.next-actions :is(button, a):hover { box-shadow: inset 0 0 0 1px currentColor; }
+.next-actions .el-icon { font-size: 17px; }
+.next-actions .el-icon:last-child { margin-left: auto; font-size: 13px; }
+.next-actions span { font-size: 12px; }
+@media (max-width: 1210px) {
+  .schedule-layout { grid-template-columns: minmax(0, 1fr); }
+  aside { grid-template-columns: 1fr 1fr; align-items: start; }
+}
+@media (max-width: 710px) {
+  .schedule-layout, aside { gap: 14px; }
+  aside { grid-template-columns: minmax(0, 1fr); }
+  .session-item { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; padding: 18px 0; gap: 14px 8px; align-items: start; }
+  .s-main { padding-left: 10px; }
+  .s-title { font-size: 14px; }
+  .s-date strong { font-size: 14px; }
+  .session-actions { grid-column: 1 / -1; gap: 16px; }
+  .session-actions .el-button { min-height: 32px; }
+  .person-search, .role-select { flex-wrap: wrap; }
+  .person-option { flex-wrap: wrap; overflow-wrap: anywhere; }
+  .drawer-actions .el-button { margin: 0; }
+}
 .drawer-meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; margin-bottom: 8px; }
 .block-title { font-weight: 600; font-size: 14px; margin: 18px 0 10px; }
 .member-rows { font-size: 13px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
@@ -851,12 +958,4 @@ onMounted(async () => {
 .role-select { margin-top: 12px; }
 .drawer-actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 6px; }
 .elig-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-
-@media (max-width: 640px) {
-
-  .session-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
-  .s-title { flex-wrap: wrap; }
-  .s-main { overflow-wrap: anywhere; }
-  .session-actions { grid-column: 1 / -1; justify-content: flex-end; }
-}
 </style>

@@ -58,6 +58,15 @@ tr:last-child td { border: none; }
 tbody tr:is(:hover, :focus-within) { background: var(--gx-surface-subtle); }
 .field-label { display: none; }
 .field-content { min-width: 0; }
+.field-content :deep(.el-tag) {
+  height: auto;
+  min-height: 22px;
+  max-width: 100%;
+  padding-block: 2px;
+  white-space: normal;
+  line-height: 1.5;
+  text-align: left;
+}
 .title { color: var(--gx-text-main); font-weight: 550; }
 .title :deep(small) { display: block; color: var(--gx-text-sub); font-weight: 400; font-size: 12px; }
 .actions, .status { text-align: center; }
