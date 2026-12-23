@@ -8,7 +8,9 @@
  *    (+ presets 取预设、overview 取一屏状态)。AI 的模型名/Base URL/Key 绝不再作为
  *    sysconfig 键提交 —— 后端已删除那 16 个 ai_ 前缀键, 两边各写一份必然分叉。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { ArrowRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { refreshPublicConfig } from '@/stores/app'
 import { sysConfigApi } from '@/api/common'
@@ -35,6 +37,14 @@ import type {
   TagType,
 } from '@/utils/aiService'
 
+const route = useRoute()
+const showAi = computed(() => route.query.panel === 'ai')
+const configReady = ref(false)
+const weightFields = [
+  { key: 'score_weight_supervisor', label: '导师评阅（%）' },
+  { key: 'score_weight_peer', label: '交叉评阅（%）' },
+  { key: 'score_weight_defense', label: '答辩小组（%）' },
+] as const
 const loading = ref(false)
 const saving = ref(false)
 
@@ -327,7 +337,7 @@ async function onRefreshModels(row: AiProvider): Promise<void> {
       ElMessage.success('已拉取 ' + (result.models?.length ?? 0) + ' 个模型' + latency)
     } else {
       // 连接失败也返回 code=0: 必须按 status 判成功与否, 否则"刷新成功 0 个模型"会误导
-      ElMessage.warning('刷新失败(' + providerStatusMeta(result?.status).label + '): ' + (result?.detail || '后端未给原因'))
+      ElMessage.warning('刷新失败(' + providerStatusMeta(result?.status).label + '): ' + (result?.detail || '未收到详细原因'))
     }
     await loadAi()
   } catch {
@@ -353,7 +363,7 @@ async function onToggleProvider(row: AiProvider, enabled: boolean): Promise<void
 async function onDeleteProvider(row: AiProvider): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      '删除供应商「' + row.name + '」? 仍有能力位绑定它时后端会拒绝删除并给出原因。',
+      '确认删除供应商「' + row.name + '」？如果仍有能力绑定它，请先解除绑定。',
       '删除供应商',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
     )
@@ -398,7 +408,7 @@ async function saveBindings(): Promise<void> {
     const res = await aiAdminApi.saveBindings(payload)
     applyBindings(res.data ?? null)
     await loadAi()
-    ElMessage.success('绑定已保存, 立即生效')
+    ElMessage.success('绑定设置已保存并生效')
   } catch {
     // 请求层已显示服务端原因。
   } finally {
@@ -426,6 +436,7 @@ async function load(): Promise<void> {
       else if (BOOL_KEYS.includes(key)) (form as Record<string, string | number | boolean>)[key] = raw === 'true'
       else (form as Record<string, string | number | boolean>)[key] = raw ?? ''
     }
+    configReady.value = true
     legacyBaseline.value = Object.fromEntries(Object.entries(form).map(([key, value]) => [key, String(value)]))
   } catch {
     // 请求层已显示服务端原因。
@@ -435,6 +446,7 @@ async function load(): Promise<void> {
 }
 
 async function save(): Promise<void> {
+  if (saving.value || !configReady.value) return
   // 系统名称是侧栏/登录页/浏览器标题的唯一来源, 空值保存等于把界面清空(后端同样会 40001)
   if (!String(form.system_name ?? '').trim()) {
     ElMessage.warning('系统名称不能为空')
@@ -473,29 +485,39 @@ async function save(): Promise<void> {
   }
 }
 
-onMounted(async () => {
-  await load()
-  await loadAi()
-})
+watch(showAi, ai => {
+  if (ai && !overview.value && !aiLoading.value) void loadAi()
+  if (!ai && !configReady.value && !loading.value) void load()
+}, { immediate: true })
 </script>
 
 <template>
-  <div class="page-card settings-page" v-loading="loading">
-    <div class="page-header">
+  <div class="settings-page" v-loading="showAi ? aiLoading : loading">
+    <header class="workspace-heading has-actions">
       <div>
-        <h1 class="page-title">系统配置</h1>
-        <p class="hint">AI 供应商与能力绑定、系统名称与资源上限，保存后即时生效</p>
+        <h1>{{ showAi ? 'AI 服务配置' : '系统设置' }}</h1>
+        <p>{{ showAi ? '管理服务商、模型和能力绑定。密钥仅在更换时填写。' : '管理学校信息、流程门槛、资源上限和总评方式。' }}</p>
       </div>
-      <div class="header-actions">
-        <el-button :loading="aiLoading" @click="loadAi">刷新状态</el-button>
-        <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
+      <div v-if="showAi" class="workspace-actions">
+        <el-button @click="$router.replace('/admin/settings')">返回系统设置</el-button>
+        <el-button :loading="aiLoading" type="primary" @click="loadAi">刷新状态</el-button>
       </div>
+      <div v-else class="workspace-actions">
+        <el-button @click="$router.replace('/admin/settings?panel=ai')">AI 服务配置</el-button>
+        <el-button type="primary" :disabled="!configReady" :loading="saving" @click="save">保存设置</el-button>
+      </div>
+    </header>
+    <div v-if="!showAi && !configReady && !loading" class="table-card" role="alert">
+      设置加载失败。<el-button link type="primary" @click="load">重新加载</el-button>
+    </div>
+    <div v-if="showAi && !overview && !aiLoading" class="table-card" role="alert">
+      AI 服务状态加载失败。<el-button link type="primary" @click="loadAi">重新加载</el-button>
     </div>
 
-    <section class="settings-block ai-service-block" v-loading="aiLoading">
+    <section v-if="showAi && overview" class="settings-block ai-service-block">
       <div class="block-head">
         <h3 class="block-title">AI 服务</h3>
-        <span class="block-sub">供应商 = 一份 Base URL + API Key；每项能力选择对应的供应商和模型，保存后生效</span>
+        <span class="block-sub">选择供应商和模型后点击“保存绑定”。总开关单独生效。</span>
       </div>
 
       <!-- 状态带: AI 总开关 + 五盏灯(会话/向量/重排/向量库/ollama) -->
@@ -509,7 +531,7 @@ onMounted(async () => {
             inactive-text="关闭"
             @change="onToggleAi"
           />
-          <el-tag v-if="unconfiguredCount" type="info" size="small" effect="plain">还有 {{ unconfiguredCount }} 个能力位未配置</el-tag>
+          <el-tag v-if="unconfiguredCount" type="info" size="small" effect="plain">还有 {{ unconfiguredCount }} 项能力未配置</el-tag>
           <el-tag v-else type="success" size="small" effect="plain">各项能力均已配置</el-tag>
         </div>
         <div class="status-lights">
@@ -528,7 +550,7 @@ onMounted(async () => {
         type="info"
         :closable="false"
         show-icon
-        title="还没有供应商: AI 能力必须先添加一个供应商(填 Base URL 与 API Key)才能被绑定"
+        title="添加供应商并填写服务地址后，即可为各项能力选择模型。"
         class="health-fix"
       >
         <el-button size="small" type="primary" @click="openCreate">去添加供应商</el-button>
@@ -600,7 +622,7 @@ onMounted(async () => {
 
       <div class="sub-head">
         <h4 class="sub-title">能力绑定</h4>
-        <span class="block-sub">每个能力位 = 供应商 + 模型名; 两者缺一不可</span>
+        <span class="block-sub">每项能力都需要指定供应商和模型。</span>
       </div>
 
       <div class="binding-list">
@@ -611,7 +633,7 @@ onMounted(async () => {
           </div>
           <el-select
             v-model="draft[meta.key].provider_id"
-            class="binding-provider"
+            class="binding-provider" :aria-label="meta.label + '供应商'"
             placeholder="选择供应商"
             size="small"
             clearable
@@ -627,7 +649,7 @@ onMounted(async () => {
           </el-select>
           <el-select
             v-model="draft[meta.key].model"
-            class="binding-model"
+            class="binding-model" :aria-label="meta.label + '模型'"
             size="small"
             filterable
             allow-create
@@ -649,117 +671,120 @@ onMounted(async () => {
 
       <div class="binding-footer">
         <el-button type="primary" size="small" :loading="bindingSaving" @click="saveBindings">保存绑定</el-button>
-        <span class="field-hint">保存后后端会重置 AI 运行时配置, 下一次请求即按新绑定执行; 未改动的能力位不会提交</span>
+        <span class="field-hint">只保存改动的绑定，新设置从下一次请求开始生效。</span>
       </div>
     </section>
 
-    <div class="settings-grid">
+    <div v-if="!showAi && configReady" class="settings-grid">
       <section class="settings-block">
-        <h3 class="block-title">基础信息</h3>
-        <el-form label-width="110px" label-position="left">
+        <div class="block-head">
+          <h2 class="block-title">基本信息</h2>
+        </div>
+        <el-form label-position="top" :disabled="saving" @submit.prevent>
           <el-form-item label="系统名称">
             <el-input v-model="form.system_name" maxlength="50" show-word-limit placeholder="登录页与侧栏展示的名称" />
           </el-form-item>
           <el-form-item label="学校名称">
-            <el-input v-model="form.school_name" maxlength="50" show-word-limit placeholder="例如：XX大学（可选）" />
-            <div class="field-hint">用于开题模板、周报模板、指导记录表、答辩评审表和历史表单的 Word 抬头。留空时使用通用标题，上传的原件保持不变。</div>
+            <el-input v-model="form.school_name" maxlength="50" show-word-limit placeholder="可选，用于 Word 表单抬头" />
           </el-form-item>
+          <div class="pair">
+            <el-form-item label="单文件上限">
+              <el-input-number v-model="form.max_upload_size_mb" :min="1" :max="2048" controls-position="right" />
+              <span class="unit">MB</span>
+            </el-form-item>
+            <el-form-item label="单日上传限额">
+              <el-input-number v-model="form.max_upload_daily_mb" :min="1" :max="102400" controls-position="right" />
+              <span class="unit">MB / 人</span>
+            </el-form-item>
+          </div>
         </el-form>
       </section>
 
       <section class="settings-block">
-        <h3 class="block-title">AI 功能</h3>
-        <el-form label-width="110px" label-position="left">
-          <el-form-item label="调用频率上限">
-            <el-input-number v-model="form.ai_rate_limit_per_minute" :min="1" :max="999" />
-            <span class="unit">次 / 分钟 / 用户</span>
-            <div class="field-hint">AI 总开关在上方状态带; 关闭后学生端 AI 模拟答辩、知识问答等接口统一停用</div>
-          </el-form-item>
-        </el-form>
+        <div class="block-head">
+          <h2 class="block-title">流程要求</h2>
+          <router-link to="/admin/academic-schedule">学年与阶段 <el-icon><ArrowRight /></el-icon></router-link>
+        </div>
+        <div class="setting-toggle">
+          <div><b>任务书签收门槛</b><p>开启后，学生签收任务书才能提交开题报告。</p></div>
+          <el-switch v-model="form.require_task_book_ack" aria-label="任务书签收门槛" :disabled="saving" />
+        </div>
+        <div class="setting-toggle">
+          <div><b>最低指导次数</b><p>提交终期材料前需导师确认的次数，填 0 不限制。</p></div>
+          <el-input-number v-model="form.min_guidance_records" :min="0" :max="30" controls-position="right"
+                           aria-label="最低指导次数" :disabled="saving" />
+        </div>
+        <div class="setting-toggle">
+          <div><b>查重率校验</b><p>开启后，毕业材料须登记查重率并符合上限。</p></div>
+          <el-switch v-model="form.enforce_plagiarism_gate" aria-label="查重率校验" :disabled="saving" />
+        </div>
+        <div class="setting-toggle">
+          <b>查重率上限（%）</b>
+          <el-input-number v-model="form.max_plagiarism_rate" :min="0" :max="100" controls-position="right"
+                           aria-label="查重率上限" :disabled="saving" />
+        </div>
       </section>
 
       <section class="settings-block">
-        <h3 class="block-title">流程规范开关</h3>
-        <el-form label-width="140px" label-position="left">
-          <el-form-item label="任务书签收门槛">
-            <el-switch v-model="form.require_task_book_ack" active-text="开启硬门槛" inactive-text="柔性引导" />
-            <div class="field-hint">开启后，学生必须先签收导师下发的《毕业设计任务书》才能提交开题报告；默认关闭</div>
-          </el-form-item>
-          <el-form-item label="最低指导次数">
-            <el-input-number v-model="form.min_guidance_records" :min="0" :max="30" />
-            <span class="unit">次（0 表示不限制）</span>
-            <div class="field-hint">设为大于 0 时，学生提交终期答辩材料前需至少完成对应次数的导师已确认指导记录</div>
-          </el-form-item>
-          <el-form-item label="查重率校验门槛">
-            <el-switch v-model="form.enforce_plagiarism_gate" active-text="开启硬门槛" inactive-text="仅登记提示" />
-            <div class="field-hint">开启后，学生提交毕业材料前必须登记查重率且不得超过下方上限</div>
-          </el-form-item>
-          <el-form-item label="最高查重率上限">
-            <el-input-number v-model="form.max_plagiarism_rate" :min="0" :max="100" />
-            <span class="unit">%</span>
-            <div class="field-hint">毕业论文查重率达标判定标准（默认 30%）</div>
+        <div class="block-head">
+          <h2 class="block-title">成绩总评</h2>
+          <router-link to="/admin/score-review">评分表 <el-icon><ArrowRight /></el-icon></router-link>
+        </div>
+        <div class="setting-toggle">
+          <div><b>答辩组去极值</b><p>至少 3 位有效评委时，各项去掉一个最高分和一个最低分后取平均。</p></div>
+          <el-switch v-model="form.score_drop_extremes" aria-label="答辩组去极值" :disabled="saving" />
+        </div>
+        <div class="setting-toggle">
+          <div>
+            <b>三方加权总评</b>
+            <p>{{ form.score_composite_enabled ? '仅终期答辩采用以下三项权重。' : '关闭时使用答辩组成绩，以下权重暂不参与计算。' }}</p>
+          </div>
+          <el-switch v-model="form.score_composite_enabled" aria-label="三方加权总评" :disabled="saving" />
+        </div>
+        <el-form class="weights" label-position="top" @submit.prevent>
+          <!-- 数字框在挂载时设置 aria-disabled，切换总评方式时重建以同步辅助技术状态。 -->
+          <el-form-item v-for="weight in weightFields" :key="weight.key + Number(form.score_composite_enabled)" :label="weight.label">
+            <el-input-number v-model="form[weight.key]" :disabled="saving || !form.score_composite_enabled" :min="0" :max="100" controls-position="right" />
           </el-form-item>
         </el-form>
+        <div v-if="form.score_composite_enabled" class="weight-note" :class="{ invalid: compositeWeightSum !== 100 }" role="status">
+          权重合计 {{ compositeWeightSum }}% {{ compositeWeightSum !== 100 ? '，请调整至 100%' : '' }}
+        </div>
       </section>
 
-      <section class="settings-block">
-        <h3 class="block-title">成绩总评与三方权重</h3>
-        <el-form label-width="140px" label-position="left">
-          <el-form-item label="答辩组去极值">
-            <el-switch v-model="form.score_drop_extremes" active-text="开启" inactive-text="关闭" />
-            <div class="field-hint">开启后，答辩组有效评委人数 ≥ 3 人时，复算将自动去掉 1 个最高分和 1 个最低分再求平均</div>
-          </el-form-item>
-          <el-form-item label="三方加权总评">
-            <el-switch v-model="form.score_composite_enabled" active-text="开启" inactive-text="关闭" />
-            <div class="field-hint">仅对终期答辩生效：开启后总评 = 导师评阅 × 权重 + 交叉评阅 × 权重 + 答辩组 × 权重</div>
-          </el-form-item>
-          <el-form-item label="导师评阅权重">
-            <el-input-number v-model="form.score_weight_supervisor" :min="0" :max="100" :disabled="!form.score_composite_enabled" />
-            <span class="unit">%</span>
-          </el-form-item>
-          <el-form-item label="交叉评阅权重">
-            <el-input-number v-model="form.score_weight_peer" :min="0" :max="100" :disabled="!form.score_composite_enabled" />
-            <span class="unit">%</span>
-          </el-form-item>
-          <el-form-item label="答辩小组权重">
-            <el-input-number v-model="form.score_weight_defense" :min="0" :max="100" :disabled="!form.score_composite_enabled" />
-            <span class="unit">%（当前合计 {{ compositeWeightSum }}%）</span>
-          </el-form-item>
-          <el-form-item label="推优最低成绩">
-            <el-input-number v-model="form.excellence_min_score" :min="60" :max="100" />
-            <span class="unit">分</span>
-          </el-form-item>
-          <el-form-item label="推优最高查重率">
-            <el-input-number v-model="form.excellence_max_plagiarism" :min="0" :max="100" />
-            <span class="unit">%</span>
-          </el-form-item>
-        </el-form>
-      </section>
-
-      <section class="settings-block">
-        <h3 class="block-title">资源限制</h3>
-        <el-form label-width="110px" label-position="left">
-          <el-form-item label="上传大小上限">
-            <el-input-number v-model="form.max_upload_size_mb" :min="1" :max="2048" />
-            <span class="unit">MB / 单文件</span>
-            <div class="field-hint">对论文、材料等所有上传文件生效</div>
-          </el-form-item>
-          <el-form-item label="每日上传上限">
-            <el-input-number v-model="form.max_upload_daily_mb" :min="1" :max="102400" />
-            <span class="unit">MB / 每人每日</span>
-            <div class="field-hint">按人按自然日累计；用尽后上传返回 40013（与单文件超限 40010 是不同错误）</div>
-          </el-form-item>
-        </el-form>
-      </section>
+      <div class="settings-stack">
+        <section class="settings-block">
+          <div class="block-head">
+            <h2 class="block-title">推优门槛</h2>
+            <router-link to="/admin/excellence">论文评选 <el-icon><ArrowRight /></el-icon></router-link>
+          </div>
+          <el-form label-position="top" :disabled="saving" @submit.prevent>
+            <div class="pair">
+              <el-form-item label="最低正式成绩">
+                <el-input-number v-model="form.excellence_min_score" :min="60" :max="100" controls-position="right" />
+                <span class="unit">分</span>
+              </el-form-item>
+              <el-form-item label="最高查重率">
+                <el-input-number v-model="form.excellence_max_plagiarism" :min="0" :max="100" controls-position="right" />
+                <span class="unit">%</span>
+              </el-form-item>
+            </div>
+          </el-form>
+          <p class="tip">正式成绩发布后可核对提名资格，最终奖项由教务评定。</p>
+        </section>
+        <section class="settings-block">
+          <div class="setting-toggle rate">
+            <div><b>AI 调用频率上限</b><p>每人每分钟可发起的请求次数。</p></div>
+            <el-input-number v-model="form.ai_rate_limit_per_minute" :min="1" :max="999" :disabled="saving"
+                             controls-position="right" aria-label="AI 调用频率上限" />
+          </div>
+        </section>
+      </div>
     </div>
 
-    <el-alert type="info" :closable="false" show-icon
-      title="配置修改即时生效（Redis 缓存在保存时失效）；API Key 只写不读，界面只回显后四位，未填写的 Key 不会随保存提交。"
-      class="footer-note" />
-
     <!-- 供应商新增/编辑 -->
-    <el-dialog v-model="editor.visible" :title="editor.mode === 'create' ? '添加供应商' : '编辑供应商'" width="540px" destroy-on-close>
-      <el-form label-width="96px" label-position="left">
+    <el-dialog v-model="editor.visible" :title="editor.mode === 'create' ? '添加供应商' : '编辑供应商'" width="min(540px, 94vw)" destroy-on-close>
+      <el-form label-position="top">
         <el-form-item label="供应商类型">
           <el-select :model-value="editor.kind" placeholder="选择预设" @change="onKindChange">
             <el-option
@@ -802,7 +827,7 @@ onMounted(async () => {
         </el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="editor.enabled" active-text="启用" inactive-text="停用" />
-          <div class="field-hint">停用后该供应商的模型不能再被绑定, 已绑定的能力位会显示"供应商已停用"</div>
+          <div class="field-hint">停用后将无法新建绑定，原有绑定会标明供应商已停用。</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -814,48 +839,46 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.settings-page { max-width: 980px; }
-.header-actions { display: flex; gap: 10px; }
 .block-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.block-sub { color: #9aa2b0; font-size: 12px; }
+.block-sub { color: var(--gx-text-sub); font-size: 12px; }
 .ai-service-block { margin-bottom: 22px; }
 .ai-status-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 12px; margin-top: 14px; padding: 12px 14px;
-  border: 1px solid #eef0f5; border-radius: 8px; background: #fbfcfe;
+  border: 1px solid var(--gx-border); border-radius: 8px; background: #fbfcfe;
 }
 .ai-master { display: flex; align-items: center; gap: 10px; }
-.ai-master-label { font-size: 14px; color: #2c3e50; }
+.ai-master-label { font-size: 14px; color: var(--gx-text-main); }
 .status-lights { display: flex; flex-wrap: wrap; gap: 14px; }
-.light { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #606266; }
-.light-name { color: #8a93a5; }
-.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #c0c4cc; }
+.light { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--gx-text-body); }
+.light-name { color: var(--gx-text-sub); }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--gx-text-muted); }
 .dot-success { background: #67c23a; }
 .dot-warning { background: #e6a23c; }
-.dot-danger { background: #f56c6c; }
+.dot-danger { background: var(--gx-danger); }
 .dot-info { background: #b3bac7; }
-.dot-primary { background: #409eff; }
+.dot-primary { background: var(--gx-primary); }
 .health-fix { margin-top: 10px; }
 .sub-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 20px 0 10px; }
-.sub-title { margin: 0; font-size: 14px; color: #2c3e50; }
+.sub-title { margin: 0; font-size: 14px; color: var(--gx-text-main); }
 .provider-list { display: flex; flex-direction: column; gap: 10px; }
 .provider-card {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
-  border: 1px solid #eef0f5; border-radius: 8px; padding: 12px 14px;
+  border: 1px solid var(--gx-border); border-radius: 8px; padding: 12px 14px;
 }
 .provider-card:hover { border-color: #dbe3ef; }
 .provider-main { min-width: 0; flex: 1; }
 .provider-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.provider-name { font-size: 14px; color: #2c3e50; font-weight: 500; }
-.provider-url { margin-top: 6px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: #5b6577; word-break: break-all; }
-.provider-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; font-size: 12px; color: #71717a; }
+.provider-name { font-size: 14px; color: var(--gx-text-main); font-weight: 500; }
+.provider-url { margin-top: 6px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: var(--gx-text-body); word-break: break-all; }
+.provider-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; font-size: 12px; color: var(--gx-text-sub); }
 .provider-model-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .model-chip {
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-size: 11.5px;
-  color: #3f3f46;
-  background: #f3f3ef;
-  border: 1px solid #e6e6e1;
+  color: var(--gx-text-body);
+  background: var(--gx-page-bg);
+  border: 1px solid var(--gx-border);
   border-radius: 5px;
   padding: 2px 7px;
   word-break: break-all;
@@ -863,39 +886,87 @@ onMounted(async () => {
 .model-more-btn {
   border: 0;
   background: transparent;
-  color: #1b5e4a;
+  color: var(--gx-primary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   padding: 2px 4px;
 }
 .model-more-btn:hover { text-decoration: underline; }
-.provider-detail { margin-top: 4px; font-size: 12px; color: #8a93a5; word-break: break-word; }
+.provider-detail { margin-top: 4px; font-size: 12px; color: var(--gx-text-sub); word-break: break-word; }
 .provider-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
 .binding-list { display: flex; flex-direction: column; gap: 10px; }
 .binding-row {
   display: grid; grid-template-columns: minmax(180px, 220px) minmax(140px, 1fr) minmax(160px, 1fr) minmax(150px, auto);
   align-items: center; gap: 10px; padding: 10px 14px;
-  border: 1px solid #eef0f5; border-radius: 8px;
+  border: 1px solid var(--gx-border); border-radius: 8px;
 }
 .binding-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.binding-name { font-size: 13px; color: #2c3e50; }
-.binding-hint { font-size: 12px; color: #9aa2b0; line-height: 1.5; }
+.binding-name { font-size: 13px; color: var(--gx-text-main); }
+.binding-hint { font-size: 12px; color: var(--gx-text-sub); line-height: 1.5; }
 .binding-provider, .binding-model { width: 100%; }
 .binding-state { display: flex; align-items: center; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
-.dim-text { font-size: 12px; color: #93a1b4; }
+.dim-text { font-size: 12px; color: var(--gx-text-sub); }
 .binding-footer { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
-.footer-note { margin-top: 4px; }
-.settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 22px; margin-bottom: 20px; }
-.settings-block { border: 1px solid #eef0f5; border-radius: 8px; padding: 18px; }
-.unit { margin-left: 10px; color: #8a93a5; font-size: 12px; }
-.field-hint { width: 100%; color: #9aa2b0; font-size: 12px; line-height: 1.6; margin-top: 4px; }
-@media (max-width: 900px) {
-  .settings-grid { grid-template-columns: 1fr; }
+.settings-page { min-width: 0; }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.settings-block {
+  min-width: 0; border: 1px solid var(--gx-border); border-radius: var(--gx-radius-lg);
+  background: white; padding: 22px 24px; color: var(--gx-text-body);
+}
+.block-head { justify-content: space-between; margin-bottom: 16px; }
+.block-head a { display: inline-flex; align-items: center; gap: 4px; color: var(--gx-link); font-size: 13px; text-decoration: none; }
+.block-head a:hover { text-decoration: underline; }
+.block-title { color: var(--gx-text-main); font-weight: 650; font-size: 17px; margin: 0; }
+.settings-grid :deep(.el-form-item__label) { margin-bottom: 7px; line-height: 1.4; font-size: 13px; color: var(--gx-text-body); }
+.settings-grid :deep(.el-input__wrapper) { min-height: 38px; }
+.settings-grid :deep(.el-form-item) { margin-bottom: 14px; }
+.settings-grid :deep(.el-form-item__content) { align-items: center; flex-wrap: nowrap; }
+.weights, .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.weights { margin-top: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pair .el-input-number, .weights .el-input-number { width: 100%; min-width: 0; }
+.setting-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 13px 0; border-top: 1px solid var(--gx-border); font-size: 14px;
+}
+.setting-toggle:last-child { padding-bottom: 0; }
+.setting-toggle b { font-weight: 550; color: var(--gx-text-main); }
+.setting-toggle p, .tip, .weight-note { color: var(--gx-text-sub); font-size: 13px; margin: 4px 0 0; line-height: 1.6; }
+.setting-toggle .el-input-number { flex: none; width: 110px; }
+.setting-toggle .el-switch { flex: none; }
+.settings-stack { display: grid; gap: 18px; }
+.setting-toggle.rate { padding: 0; border: none; }
+.weight-note { color: var(--gx-success); }
+.weight-note.invalid { color: var(--gx-danger); }
+.tip { padding: 13px; background: var(--gx-surface-subtle); border-radius: 10px; }
+.unit { margin-left: 8px; color: var(--gx-text-sub); font-size: 13px; white-space: nowrap; }
+.field-hint { width: 100%; color: var(--gx-text-sub); font-size: 13px; line-height: 1.6; margin-top: 4px; overflow-wrap: anywhere; }
+.ai-master { flex-wrap: wrap; }
+.provider-actions .el-button { margin-left: 0; }
+.binding-row, .provider-card { background: white; min-width: 0; }
+.binding-label, .provider-main { min-width: 0; overflow-wrap: anywhere; }
+.binding-footer .field-hint { width: auto; }
+@media (max-width: 1180px) {
+  .binding-row { grid-template-columns: 1fr 1fr; }
+  .binding-state { justify-content: flex-start; }
   .provider-card { flex-direction: column; }
   .provider-actions { justify-content: flex-start; }
-  .binding-row { grid-template-columns: 1fr; }
-  .binding-state { justify-content: flex-start; }
-  .settings-page :deep(.el-form-item__label) { width: 96px !important; }
+}
+@media (min-width: 901px) and (max-width: 1060px), (max-width: 790px) {
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .settings-block { padding: 17px 15px; }
+  .binding-row { grid-template-columns: minmax(0, 1fr); }
+  .provider-card { align-items: flex-start; }
+  .provider-main, .provider-actions { width: 100%; }
+  .sub-head { flex-wrap: wrap; }
+  .pair, .weights { gap: 9px; }
+}
+@media (max-width: 520px), (min-width: 791px) and (max-width: 900px), (min-width: 1061px) and (max-width: 1190px) {
+  .pair { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .weights { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .weights :deep(.el-form-item) { display: grid; gap: 10px; grid-template-columns: 1fr 110px; align-items: center; }
+  .weights :deep(.el-form-item__label) { margin: 0; }
 }
 </style>
