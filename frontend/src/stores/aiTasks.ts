@@ -20,6 +20,7 @@ export interface AiConversationSummary {
 }
 
 export interface ChatMessage {
+  createdAt?: string
   role: 'user' | 'assistant'
   content: string
   /** 旧单轮路径: meta 事件里的 chunk 引用(保持原样显示, 不与 citations 重复) */
@@ -154,9 +155,18 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     routePath: '/student/ai-chat',
     lastQuestion: '',
     reviewDraft: '',
+    draft: '',
+    announcementDraft: null as { title: string; content: string } | null,
+    historyError: false,
+    newConversation: false,
     completedUnread: false,
   })
   let chatAbort: AbortController | null = null
+  // 切换账号、新建会话和快速切换历史记录时，过期响应不得覆盖当前页面。
+  let ownerVersion = 0
+  let listVersion = 0
+  let selectionVersion = 0
+  let requestedConversation: number | null = null
 
   // ---------- 2. 教师 AI 进度分析（按学生 ID 独立持久化，互不取消） ----------
   const progressTasks = reactive<Record<number, ProgressTaskState>>({})
@@ -189,6 +199,10 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
   }
 
   function clearAll() {
+    ownerVersion++
+    listVersion++
+    selectionVersion++
+    requestedConversation = null
     stopChatStream()
     chatAbort = null
     for (const ctrl of progressAborts.values()) ctrl.abort()
@@ -202,6 +216,11 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     chat.sending = false
     chat.capabilities = null
     chat.reviewDraft = ''
+    chat.draft = ''
+    chat.announcementDraft = null
+    chat.historyError = false
+    chat.newConversation = false
+    chat.agentEnabled = true
     chat.lastQuestion = ''
     chat.completedUnread = false
 
@@ -224,27 +243,36 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
   }
 
   async function loadConversations() {
+    const version = ++listVersion
     chat.conversationsLoading = true
     try {
       const res: any = await aiApi.listConversations()
+      if (version !== listVersion) return
+      chat.historyError = false
       chat.conversations = Array.isArray(res?.data) ? res.data : []
     } catch {
-      // 静默忽略, 保持当前列表
+      if (version === listVersion) chat.historyError = true
     } finally {
-      chat.conversationsLoading = false
+      if (version === listVersion) chat.conversationsLoading = false
     }
   }
 
   async function selectConversation(id: number) {
     if (chat.sending) return
+    const version = ++selectionVersion
+    requestedConversation = id
     chat.messagesLoading = true
-    chat.activeConversationId = id
     try {
       const res: any = await aiApi.conversationMessages(id)
+      if (version !== selectionVersion) return
+      chat.activeConversationId = id
+      chat.newConversation = false
+      chat.draft = ''
       const rawMsgs = Array.isArray(res?.data?.messages) ? res.data.messages : []
       chat.messages = rawMsgs.map((m: any) => ({
         role: m.role === 'user' ? 'user' : 'assistant',
         content: String(m.content || ''),
+        createdAt: m.created_at,
         sources: Array.isArray(m.sources) ? m.sources : undefined,
         streaming: false,
         specialistLabel: typeof m.specialist_label === 'string' ? m.specialist_label : undefined,
@@ -253,13 +281,23 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
         degraded: Boolean(m.degraded),
         openSteps: [],
       }))
+    } catch (error) {
+      if (version === selectionVersion) throw error
     } finally {
-      chat.messagesLoading = false
+      if (version === selectionVersion) {
+        requestedConversation = null
+        chat.messagesLoading = false
+      }
     }
   }
 
   function startNewConversation() {
     if (chat.sending) return
+    selectionVersion++
+    requestedConversation = null
+    chat.messagesLoading = false
+    chat.newConversation = true
+    chat.draft = ''
     chat.activeConversationId = null
     chat.messages = []
     chat.lastQuestion = ''
@@ -268,11 +306,14 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
   async function renameConversation(id: number, title: string) {
     const clean = title.trim()
     if (!clean) return
+    const owner = ownerVersion
     const res: any = await aiApi.renameConversation(id, clean)
+    if (owner !== ownerVersion) return
     const updated = res?.data
     const idx = chat.conversations.findIndex((c) => c.id === id)
     if (idx >= 0 && updated) {
       chat.conversations[idx] = { ...chat.conversations[idx], ...updated }
+      if (chat.conversationsLoading) void loadConversations()
     } else {
       await loadConversations()
     }
@@ -280,12 +321,17 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
 
   async function deleteConversation(id: number) {
     if (chat.sending && chat.activeConversationId === id) return
+    const owner = ownerVersion
     await aiApi.deleteConversation(id)
+    if (owner !== ownerVersion) return
     chat.conversations = chat.conversations.filter((c) => c.id !== id)
-    if (chat.activeConversationId === id) {
-      chat.activeConversationId = null
-      chat.messages = []
+    if (requestedConversation === id) {
+      selectionVersion++
+      requestedConversation = null
+      chat.messagesLoading = false
     }
+    if (chat.activeConversationId === id) startNewConversation()
+    if (chat.conversationsLoading) void loadConversations()
   }
 
   // ---------- 对话流式执行（跨页面不取消） ----------
@@ -300,6 +346,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     const controller = new AbortController()
     chatAbort = controller
     chat.sending = true
+    chat.newConversation = false
     chat.routePath = opts.routePath
     chat.lastQuestion = opts.question
     chat.completedUnread = false
@@ -309,6 +356,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
       try {
         const resp = await opts.fetchResponse(controller.signal)
         await consumeSseResponse(resp, (ev, data) => {
+          if (chatAbort !== controller || controller.signal.aborted) return
           if (ev === 'conversation' && data && typeof data === 'object' && data.id) {
             const cid = Number(data.id)
             chat.activeConversationId = cid

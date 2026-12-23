@@ -521,6 +521,7 @@ onUnmounted(() => {
 .signout:hover { color: var(--gx-danger); background: var(--gx-danger-bg); }
 .main-area { --el-main-padding: 24px 32px 28px; min-width: 0; overscroll-behavior: contain; outline: 0; }
 .route-content { display: flow-root; max-width: 1600px; margin-inline: auto; }
+.route-content:has(.chat-space), .route-stage:has(.chat-space) { height: 100%; }
 .backdrop-enter-active, .backdrop-leave-active { transition: opacity .12s; }
 @media (prefers-reduced-motion: no-preference) {
   .route-stage { animation: content-in .16s ease-out; }

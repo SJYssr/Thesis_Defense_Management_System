@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Loading, Promotion } from '@element-plus/icons-vue'
+import { ArrowRight, Close, FullScreen, Loading, Plus } from '@element-plus/icons-vue'
+import ChatComposer from '@/components/ChatComposer.vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
 import { authorizedFetch } from '@/api/sse'
 import { useAiSuggestionsStore } from '@/stores/aiSuggestions'
@@ -26,7 +27,11 @@ const open = computed({
   set: (v: boolean) => emit('update:modelValue', v),
 })
 
-const input = ref('')
+const composer = ref<InstanceType<typeof ChatComposer>>()
+function fillQuestion(question: string) {
+  aiTasks.chat.draft = question
+  composer.value?.focus()
+}
 const listRef = ref<HTMLElement | null>(null)
 const messages = computed(() => aiTasks.chat.messages)
 const sending = computed(() => aiTasks.chat.sending)
@@ -46,11 +51,10 @@ function scrollBottom() {
 watch(() => messages.value.length, scrollBottom)
 watch(() => messages.value[messages.value.length - 1]?.content, scrollBottom)
 
-function send(preset?: string) {
-  const q = (preset ?? input.value).trim()
-  if (!q || sending.value) return
-  if (q.length < 2) return
-  input.value = ''
+function send() {
+  const q = aiTasks.chat.draft.trim()
+  if (!q || sending.value || aiTasks.chat.messagesLoading) return
+  aiTasks.chat.draft = ''
 
   const history = messages.value
     .slice(-10)
@@ -60,6 +64,7 @@ function send(preset?: string) {
   aiTasks.chat.messages.push({
     role: 'user',
     content: q,
+    createdAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
     steps: [],
     citations: null,
     degraded: false,
@@ -127,129 +132,101 @@ function openFullPage() {
 </script>
 
 <template>
-  <el-drawer
-    v-model="open"
-    size="min(460px, 100vw)"
-    append-to-body
-    class="copilot-drawer"
-    :with-header="false"
-  >
+  <el-drawer v-model="open" title="AI 助手" size="min(460px, 100vw)" append-to-body class="copilot-drawer"
+    :with-header="false" @opened="scrollBottom">
     <div class="copilot-shell">
       <header class="copilot-head">
-        <div class="head-left">
-          <span class="dot-badge" />
-          <div>
-            <strong>AI 流程副驾驶</strong>
-            <div class="ctx-pill">当前页面：{{ pageTitle || route.path }}</div>
-          </div>
-        </div>
-        <div class="head-right">
-          <el-button link size="small" @click="aiTasks.startNewConversation()">新对话</el-button>
-          <el-button link type="primary" size="small" @click="openFullPage">全屏模式</el-button>
-          <el-button link size="small" @click="open = false">关闭</el-button>
-        </div>
+        <span class="spark"><img src="/art/spark.svg" alt="" /></span>
+        <strong>AI 助手</strong>
+        <el-button link :icon="Plus" :disabled="sending" @click="aiTasks.startNewConversation()">新对话</el-button>
+        <el-button link :icon="FullScreen" title="打开完整对话" aria-label="打开完整对话" @click="openFullPage" />
+        <el-button link :icon="Close" title="关闭" aria-label="关闭" @click="open = false" />
       </header>
 
-      <div class="form-preference">
-        <el-switch v-model="suggestions.automatic" active-text="表单自动提示" />
-        <div>开启后，停笔或打开待审材料时，系统会将相关内容交给已配置的模型分析。建议需自行采用。</div>
-      </div>
-      <div ref="listRef" class="copilot-body">
+      <div ref="listRef" class="copilot-body" v-loading="aiTasks.chat.messagesLoading">
+        <div class="form-preference">
+          <div>
+            <strong>表单自动提示</strong>
+            <el-switch v-model="suggestions.automatic" aria-label="表单自动提示" />
+          </div>
+          <p>开启后，停笔或打开待审材料时，系统会将相关内容交给已配置的模型分析。你可以自行决定是否采用建议。</p>
+        </div>
         <div v-if="!messages.length" class="welcome-box">
-          <p class="welcome-tip">已自动感知您当前所在页面，可直接点选下方场景提问，或输入任意毕设与规范问题（切换页面不中断生成）。</p>
-          <div class="prompt-chips">
-            <button
-              v-for="p in quickPrompts"
-              :key="p"
-              type="button"
-              class="prompt-chip"
-              :disabled="sending"
-              @click="send(p)"
-            >{{ p }}</button>
-          </div>
+          <h3>关于「{{ pageTitle }}」</h3>
+          <button v-for="prompt in quickPrompts" :key="prompt" type="button" class="prompt-chip"
+            @click="fillQuestion(prompt)">{{ prompt }}<el-icon><ArrowRight /></el-icon></button>
         </div>
-
         <div v-for="(m, idx) in messages" :key="idx" class="msg-row" :class="m.role">
-          <div class="msg-bubble">
-            <div v-if="m.role === 'assistant' && m.specialistLabel" class="spec-line">
-              <span>{{ m.specialistLabel }}</span>
-              <span v-if="m.streaming" class="stream-dot"><el-icon class="is-loading"><Loading /></el-icon> 生成中</span>
+          <template v-if="m.role === 'assistant'">
+            <div class="spec-line">
+              <img src="/art/spark.svg" alt="" />
+              <strong>{{ m.specialistLabel || 'AI 助手' }}</strong>
+              <span v-if="m.streaming"><el-icon class="is-loading"><Loading /></el-icon> 生成中</span>
             </div>
-            <MarkdownViewer v-if="m.role === 'assistant'" :content="m.content || (m.streaming ? '正在调取实时数据并整理回复…' : '')" />
-            <div v-else class="user-text">{{ m.content }}</div>
-          </div>
+            <MarkdownViewer :content="m.content || (m.streaming ? '正在整理回复…' : '')" />
+            <p v-if="m.degraded" class="degraded">服务已降级，本次回答未经多步检索。</p>
+            <el-button v-if="m.citations?.sources?.length || m.sources?.length" link type="primary" @click="openFullPage">
+              {{ m.citations?.checked === false ? '引用未核验，查看来源' : '查看引用来源' }}
+            </el-button>
+          </template>
+          <div v-else class="user-text">{{ m.content }}</div>
         </div>
       </div>
 
-      <footer class="copilot-foot">
+      <footer>
         <div v-if="messages.length" class="mini-chips">
-          <button
-            v-for="p in quickPrompts.slice(0, 2)"
-            :key="p"
-            type="button"
-            class="mini-chip"
-            :disabled="sending"
-            @click="send(p)"
-          >{{ p }}</button>
+          <button v-for="prompt in quickPrompts.slice(0, 2)" :key="prompt" type="button" :title="prompt"
+            class="mini-chip" @click="fillQuestion(prompt)">{{ prompt }}</button>
         </div>
-        <div class="input-row">
-          <el-input
-            v-model="input"
-            type="textarea"
-            :rows="2"
-            resize="none"
-            placeholder="针对当前页面向 AI 副驾驶提问…（Enter 发送，Shift+Enter 换行）"
-            @keydown.enter.exact.prevent="send()"
-          />
-          <el-button v-if="sending" type="danger" plain class="send-btn" @click="aiTasks.stopChatStream()">停止</el-button>
-          <el-button v-else type="primary" class="send-btn" :disabled="input.trim().length < 2" @click="send()">
-            <el-icon><Promotion /></el-icon>
-          </el-button>
-        </div>
+        <ChatComposer ref="composer" :scope="pageTitle || '当前页面'" placeholder="询问当前页面的事项…" @send="send" />
+        <p>切换页面后会继续生成，请在使用前核对内容。</p>
       </footer>
     </div>
   </el-drawer>
 </template>
 
 <style scoped>
-.copilot-shell { display: flex; flex-direction: column; height: 100%; background: #fafaf8; }
-.copilot-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 14px 16px; background: #fff; border-bottom: 1px solid #e6e6e1;
+:global(.copilot-drawer .el-drawer__body) { padding: 0; overflow: hidden; }
+.copilot-shell { display: flex; flex-direction: column; height: 100%; color: var(--gx-text-main); }
+.copilot-head, .form-preference > div, .spec-line, .mini-chips { display: flex; align-items: center; gap: 10px; }
+.copilot-head { padding: 16px 20px; border-bottom: 1px solid var(--gx-border); }
+.copilot-head strong { font-size: 17px; margin-right: auto; }
+.spark { display: grid; place-items: center; width: 36px; height: 36px; background: var(--gx-wash); border-radius: 12px; }
+.spark img { width: 20px; height: 20px; }
+.copilot-head .el-button { margin: 0; height: 34px; min-width: 32px; }
+.copilot-head .el-button:last-child, .copilot-head .el-button:nth-last-child(2) { font-size: 18px; }
+.copilot-body { overflow-y: auto; flex: 1; min-height: 0; padding: 18px 20px; overscroll-behavior: contain; }
+.form-preference { border-radius: 14px; background: var(--gx-surface-subtle); padding: 12px 16px; }
+.form-preference > div { justify-content: space-between; font-size: 14px; }
+.form-preference p, footer p { font-size: 13px; color: var(--gx-text-sub); line-height: 1.65; margin: 4px 0 0; }
+.welcome-box { margin-top: 28px; }
+h3 { font-size: 16px; margin: 0 0 14px; }
+.prompt-chip, .mini-chip {
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--gx-text-body);
+  cursor: pointer;
+  background: var(--gx-surface);
+  border: 1px solid var(--gx-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  text-align: left;
 }
-.head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.dot-badge { width: 9px; height: 9px; border-radius: 50%; background: #1b5e4a; flex: none; }
-.head-left strong { font-size: 14.5px; color: #18181b; display: block; }
-.ctx-pill { font-size: 11.5px; color: #71717a; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
-.head-right { display: flex; align-items: center; gap: 2px; flex: none; }
-.form-preference { padding: 8px 16px 12px; background: #fff; font-size: 12px; color: #52525b; line-height: 1.6; border-bottom: 1px solid #e6e6e1; }
-.copilot-body { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
-.welcome-box { background: #fff; border: 1px solid #e6e6e1; border-radius: 10px; padding: 14px; }
-.welcome-tip { margin: 0 0 12px; font-size: 12.5px; color: #52525b; line-height: 1.6; }
-.prompt-chips { display: flex; flex-direction: column; gap: 8px; }
-.prompt-chip {
-  text-align: left; border: 1px solid #e2e8f0; background: #fafaf8; color: #27272a;
-  border-radius: 8px; padding: 9px 12px; font-size: 12.5px; line-height: 1.5; cursor: pointer;
-  transition: border-color .15s, background .15s;
+.prompt-chip { display: flex; align-items: center; gap: 12px; width: 100%; justify-content: space-between; margin-bottom: 10px; }
+.prompt-chip .el-icon { color: var(--gx-link); }
+.prompt-chip:hover, .mini-chip:hover { color: var(--gx-link); background: var(--gx-wash); }
+.msg-row { margin: 22px 0 0; overflow-wrap: anywhere; font-size: 14px; }
+.spec-line { color: var(--gx-link); }
+.spec-line span { color: var(--gx-text-sub); font-size: 12px; }
+.user-text { background: var(--gx-primary); color: white; width: fit-content; max-width: 92%; margin-left: auto; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; line-height: 1.7; }
+.degraded { color: var(--gx-warning); font-size: 13px; }
+footer { padding: 12px 20px 16px; border-top: 1px solid var(--gx-border); }
+footer p { font-size: 12px; margin-top: 8px; text-align: center; }
+.mini-chips { margin-bottom: 10px; }
+.mini-chip { min-width: 0; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 6px 10px; border-radius: 8px; }
+@media (max-width: 420px) {
+  .copilot-head { gap: 4px; }
+  .copilot-head, .copilot-body, footer { padding: 12px; }
 }
-.prompt-chip:hover:not(:disabled) { border-color: #1b5e4a; background: #edf5f1; color: #1b5e4a; }
-.msg-row { display: flex; }
-.msg-row.user { justify-content: flex-end; }
-.msg-row.assistant { justify-content: flex-start; }
-.msg-bubble { max-width: 92%; border-radius: 10px; padding: 10px 13px; font-size: 13px; line-height: 1.65; }
-.msg-row.user .msg-bubble { background: #1b5e4a; color: #fff; }
-.msg-row.assistant .msg-bubble { background: #fff; border: 1px solid #e6e6e1; color: #18181b; }
-.spec-line { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #1b5e4a; font-weight: 600; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid #f0f0eb; }
-.stream-dot { display: inline-flex; align-items: center; gap: 4px; color: #71717a; font-weight: 400; }
-.user-text { white-space: pre-wrap; word-break: break-word; }
-.copilot-foot { padding: 10px 14px 14px; background: #fff; border-top: 1px solid #e6e6e1; }
-.mini-chips { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 8px; padding-bottom: 2px; }
-.mini-chip {
-  flex: none; max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  border: 1px solid #e6e6e1; background: #fafaf8; color: #52525b; border-radius: 999px;
-  padding: 3px 10px; font-size: 11.5px; cursor: pointer;
-}
-.mini-chip:hover:not(:disabled) { border-color: #1b5e4a; color: #1b5e4a; background: #edf5f1; }
-.input-row { display: flex; gap: 8px; align-items: flex-end; }
-.send-btn { height: 52px; }
 </style>

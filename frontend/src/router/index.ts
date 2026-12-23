@@ -25,11 +25,11 @@ const routes: RouteRecordRaw[] = [
       { path: 'student/material', component: () => import('@/views/student/MaterialView.vue'), meta: { roles: ['STUDENT'], title: '学生 / 毕业材料提交' } },
       { path: 'student/progress', component: () => import('@/views/student/MyProgress.vue'), meta: { roles: ['STUDENT'], title: '学生 / 毕设进度' } },
       { path: 'student/ai-defense', component: () => import('@/views/student/AiDefense.vue'), meta: { roles: ['STUDENT'], title: '学生 / AI模拟答辩' } },
-      { path: 'student/ai-chat', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['STUDENT'] } },
-      { path: 'student/ai-report', component: () => import('@/views/student/AiReport.vue'), meta: { roles: ['STUDENT'], title: 'AI 答辩报告' } },
+      { path: 'student/ai-chat', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['STUDENT'], title: '知识问答' } },
+      { path: 'student/ai-report', component: () => import('@/views/student/AiReport.vue'), meta: { roles: ['STUDENT'], title: '练习报告' } },
       { path: 'student/ai-knowledge', component: () => import('@/views/student/AiKnowledge.vue'), meta: { roles: ['STUDENT'], title: 'AI 知识准备' } },
       { path: 'teacher/ai-progress', component: () => import('@/views/teacher/AiProgress.vue'), meta: { roles: ['TEACHER'], title: '教师 / AI 进度分析' } },
-      { path: 'teacher/ai-assistant', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['TEACHER'], title: '教师 / Super-Agent 助手' } },
+      { path: 'teacher/ai-assistant', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['TEACHER'], title: '智能指导助手' } },
       // ===== 教师 =====
       { path: 'teacher/home', component: () => import('@/views/dashboards/TeacherHome.vue'), meta: { roles: ['TEACHER'] } },
       { path: 'teacher/topics', component: () => import('@/views/teacher/MyTopics.vue'), meta: { roles: ['TEACHER'], title: '教师 / 我的题目' } },
@@ -64,7 +64,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'admin/prompts', component: () => import('@/views/admin/PromptAdmin.vue'), meta: { roles: ['ADMIN'], title: '系统设置 / 提示词配置' } },
       { path: 'admin/logs', component: () => import('@/views/admin/OperationLogs.vue'), meta: { roles: ['ADMIN'], title: '操作日志' } },
       { path: 'admin/ai-logs', component: () => import('@/views/admin/AiUsageLogs.vue'), meta: { roles: ['ADMIN'], title: '系统设置 / AI 调用日志' } },
-      { path: 'admin/ai-assistant', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['ADMIN'], title: 'Super-Agent 运维助手' } },
+      { path: 'admin/ai-assistant', component: () => import('@/views/student/AiChat.vue'), meta: { roles: ['ADMIN'], title: '智能运维助手' } },
       // ===== 通用 =====
       { path: 'excellence-showcase', component: () => import('@/views/common/ExcellenceShowcase.vue'), meta: { title: '全校优秀毕设展馆' } },
       { path: 'profile', component: () => import('@/views/common/ProfileView.vue') },

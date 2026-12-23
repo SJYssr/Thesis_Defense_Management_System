@@ -2,6 +2,7 @@
 import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search } from '@element-plus/icons-vue'
+import { useAiTasksStore } from '@/stores/aiTasks'
 import AnnouncementArticle from '@/components/AnnouncementArticle.vue'
 import PageSelection from '@/components/PageSelection.vue'
 import RecordTable from '@/components/RecordTable.vue'
@@ -229,24 +230,21 @@ function onView(row: AnnRow) {
   viewVisible.value = true
 }
 
+const aiTasks = useAiTasksStore()
 onMounted(() => {
   refresh()
-  const rawDraft = sessionStorage.getItem('ai_announcement_draft')
-  if (rawDraft) {
-    sessionStorage.removeItem('ai_announcement_draft')
-    try {
-      const parsed = JSON.parse(rawDraft)
-      editingId.value = null
-      editingStatus.value = ''
-      editingPublishTime.value = null
-      form.title = String(parsed.title || '').slice(0, 255)
-      form.content = String(parsed.content || '').slice(0, 5000)
-      form.priority = parsed.priority === 'URGENT' || parsed.priority === 'IMPORTANT' ? parsed.priority : 'IMPORTANT'
-      form.status = 'DRAFT'
-      editVisible.value = true
-      ElMessage.info('已带入 AI 助手拟定的公告草稿，请核对修改后再保存或发布')
-    } catch { /* 忽略格式异常 */ }
-  }
+  const draft = aiTasks.chat.announcementDraft
+  if (!draft) return
+  aiTasks.chat.announcementDraft = null
+  editingId.value = null
+  editingStatus.value = ''
+  editingPublishTime.value = null
+  form.title = draft.title
+  form.content = draft.content
+  form.priority = 'IMPORTANT'
+  form.status = 'DRAFT'
+  editVisible.value = true
+  ElMessage.info('已带入 AI 助手拟定的公告草稿，请核对修改后再保存或发布')
 })
 </script>
 
