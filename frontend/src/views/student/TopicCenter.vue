@@ -2,14 +2,14 @@
   <div class="topic-center">
     <StageStepperBar active-key="SELECTION" />
 
-    <header class="page-heading">
+    <header class="student-heading page-heading">
       <div>
         <h1>题目中心</h1>
-        <p>浏览全部已发布题目，每个学生仅可最终选择一个题目</p>
+        <p>按专业、难度和题目类型筛选，每人可选定一个课题。</p>
       </div>
       <div class="heading-right">
-        <el-button type="primary" plain :disabled="applicationBlocked" @click="openPropose()">申报自拟题目</el-button>
-        <el-button @click="$router.push('/student/selection')">查看我的选题</el-button>
+        <el-button @click="$router.push('/student/selection')">我的选题</el-button>
+        <el-button type="primary" :disabled="applicationBlocked" @click="openPropose()">申报自拟题目</el-button>
         <ViewModeToggle v-model="viewMode" storage-key="gx:view:student-topics" />
       </div>
     </header>
@@ -41,17 +41,17 @@
     <div class="filter-card">
       <div class="filter-item">
         <span class="filter-label">关键词</span>
-        <el-input v-model="query.keyword" placeholder="题目 / 教师 / 技术栈" clearable class="filter-input" @keyup.enter="onSearch" />
+        <el-input v-model="query.keyword" aria-label="搜索课题" :prefix-icon="Search" placeholder="题目、教师或简介" clearable class="filter-input" @keyup.enter="onSearch" />
       </div>
       <div class="filter-item">
         <span class="filter-label">专业</span>
-        <el-select v-model="query.major_id" placeholder="全部专业" clearable class="filter-select">
+        <el-select v-model="query.major_id" aria-label="专业" placeholder="全部专业" clearable class="filter-select">
           <el-option v-for="m in majors" :key="m.id" :label="m.name" :value="m.id" />
         </el-select>
       </div>
       <div class="filter-item">
         <span class="filter-label">难度</span>
-        <el-select v-model="query.difficulty" placeholder="全部难度" clearable class="filter-select">
+        <el-select v-model="query.difficulty" aria-label="难度" placeholder="全部难度" clearable class="filter-select">
           <el-option label="简单" value="EASY" />
           <el-option label="中等" value="MEDIUM" />
           <el-option label="困难" value="HARD" />
@@ -59,7 +59,7 @@
       </div>
       <div class="filter-item">
         <span class="filter-label">题目类型</span>
-        <el-select v-model="topicType" placeholder="全部类型" clearable class="filter-select">
+        <el-select v-model="topicType" aria-label="题目类型" placeholder="全部类型" clearable class="filter-select">
           <el-option v-for="t in typeOptions" :key="t" :label="t" :value="t" />
         </el-select>
       </div>
@@ -70,14 +70,14 @@
     </div>
 
     <Transition name="view-fade" mode="out-in">
-      <!-- 列表视图（默认，与教师/管理端统一） -->
+      <!-- 列表视图 -->
       <div v-if="viewMode === 'table'" key="table" class="table-card">
         <el-table v-loading="loading" :data="items" class="topic-table" empty-text="暂无可选题目">
           <el-table-column type="index" label="序号" width="52" align="center" :index="(i: number) => (page - 1) * pageSize + i + 1" />
           <el-table-column label="题目名称与简介" min-width="260">
             <template #default="{ row }">
               <div class="t-cell">
-                <a class="t-link" @click="openDetail(row)">{{ row.title }}</a>
+                <button type="button" class="t-link" @click="openDetail(row)">{{ row.title }}</button>
                 <p v-if="row.description" class="t-brief">{{ row.description }}</p>
               </div>
             </template>
@@ -121,29 +121,30 @@
           <span class="page-total">共 {{ total }} 个题目</span>
           <el-pagination
             v-model:current-page="page" :page-size="pageSize" :total="total"
-            background layout="prev, pager, next, jumper" class="pager" @current-change="load"
+            background layout="prev, pager, next" :pager-count="5" class="pager" @current-change="load"
           />
         </div>
       </div>
 
-      <!-- 卡片视图（可选切换） -->
+      <!-- 题目卡片 -->
       <div v-else key="card">
         <div v-loading="loading" class="topic-grid">
           <article v-for="t in items" :key="t.id" class="topic-card">
-            <h3 class="tc-title" @click="openDetail(t)">{{ t.title }}</h3>
-            <p class="tc-meta">指导教师：{{ t.teacher_name || '—' }}<span class="tc-dot" />面向专业：{{ t.major_name || '不限' }}</p>
-            <div class="tc-tags">
+            <div class="tc-head">
               <span class="tc-chip">{{ t.topic_type || '综合' }}</span>
-              <span class="tc-chip diff">{{ difficultyCn(t.difficulty) }}</span>
+              <span class="availability" :class="{ full: t.approved_count >= t.max_students }">
+                {{ t.approved_count >= t.max_students ? '名额已满' : applicationBlocked ? '有余位' : '可申请' }}
+              </span>
             </div>
-            <p class="tc-desc">题目简介：{{ t.description || '暂无简介' }}</p>
+            <h3><button type="button" class="tc-title" @click="openDetail(t)">{{ t.title }}</button></h3>
+            <div class="tc-teacher">
+              <span class="avatar">{{ t.teacher_name?.slice(0, 1) || '师' }}</span>
+              <b>{{ t.teacher_name || '导师待确认' }}</b><span>{{ t.teacher_title }}</span>
+            </div>
+            <p class="tc-meta">{{ t.major_name || '专业不限' }}　/　{{ difficultyCn(t.difficulty) }}　/　剩余 {{ Math.max(0, t.max_students - t.approved_count) }} 个名额</p>
             <div class="tc-footer">
-              <span class="tc-count">已选人数：{{ t.approved_count }} / {{ t.max_students }}</span>
-              <div class="tc-actions">
-                <el-button size="small" @click="openDetail(t)">详情</el-button>
-                <el-button v-if="t.approved_count >= t.max_students" size="small" disabled>名额已满</el-button>
-                <el-button v-else size="small" type="primary" :disabled="applicationBlocked" @click="openApply(t)">申请选题</el-button>
-              </div>
+              <el-button type="primary" link @click="openDetail(t)">查看题目 <el-icon><ArrowRight /></el-icon></el-button>
+              <el-button v-if="!applicationBlocked && t.approved_count < t.max_students" type="primary" plain size="small" @click="openApply(t)">申请选题</el-button>
             </div>
           </article>
         </div>
@@ -153,14 +154,15 @@
           <span class="page-total">共 {{ total }} 个题目</span>
           <el-pagination
             v-model:current-page="page" :page-size="pageSize" :total="total"
-            background layout="prev, pager, next, jumper" class="pager" @current-change="load"
+            background layout="prev, pager, next" :pager-count="5" class="pager" @current-change="load"
           />
         </div>
       </div>
     </Transition>
 
     <!-- 题目详情 -->
-    <el-dialog v-model="detailVisible" :title="current?.title" width="640px">
+    <el-dialog v-model="detailVisible" title="题目详情" width="640px">
+      <h3 class="apply-topic">{{ current?.title }}</h3>
       <el-descriptions :column="2" border>
         <el-descriptions-item label="指导教师">{{ current?.teacher_name }}{{ current?.teacher_title ? `（${current.teacher_title}）` : '' }}</el-descriptions-item>
         <el-descriptions-item label="面向专业">{{ current?.major_name || '不限' }}</el-descriptions-item>
@@ -250,6 +252,7 @@
 </template>
 
 <script setup lang="ts">
+import { Search, ArrowRight } from '@element-plus/icons-vue'
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -264,9 +267,9 @@ import ViewModeToggle from '@/components/ViewModeToggle.vue'
 
 function readViewMode(key: string): 'table' | 'card' {
   try {
-    return localStorage.getItem(key) === 'card' ? 'card' : 'table'
+    return localStorage.getItem(key) === 'table' ? 'table' : 'card'
   } catch {
-    return 'table'
+    return 'card'
   }
 }
 
@@ -429,108 +432,64 @@ useReviewTarget(busy, row => {
 </script>
 
 <style scoped>
-.page-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
-}
-.page-heading h1 { font-size: 22px; font-weight: 600; color: #18181b; letter-spacing: -0.02em; margin: 0 0 4px; }
-.page-heading p { color: #71717a; font-size: 13px; margin: 0; }
-.heading-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-
-/* 筛选区 */
+.page-heading, .heading-right, .filter-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.page-heading { justify-content: space-between; }
+.heading-right .el-button, .filter-actions .el-button { margin: 0; }
+.topic-center > .el-alert { margin-bottom: 16px; }
 .filter-card {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 14px 18px;
-  margin-bottom: 14px;
+  display: grid; grid-template-columns: minmax(200px, 1.5fr) repeat(3, minmax(120px, 1fr)) auto;
+  gap: 14px; align-items: end; padding: 16px 20px; margin-bottom: 18px;
 }
-.filter-item { display: flex; align-items: center; gap: 8px; }
-.filter-label { font-size: 13px; color: #52525b; white-space: nowrap; }
-.filter-input { width: 210px; }
-.filter-select { width: 144px; }
-.filter-actions { margin-left: auto; display: flex; gap: 8px; }
+.filter-item { min-width: 0; display: grid; gap: 6px; }
+.filter-label { font-size: 13px; color: var(--gx-text-body); }
+.t-link, .tc-title { padding: 0; border: 0; background: none; text-align: left; font-family: inherit; cursor: pointer; overflow-wrap: anywhere; }
 
-/* 列表视图 */
 .topic-table :deep(thead th .cell) { white-space: nowrap; }
 .topic-table :deep(td .cell) { white-space: normal; line-height: 1.5; }
 .t-cell { display: flex; flex-direction: column; gap: 3px; }
 .t-link {
-  color: #18181b;
+  color: var(--gx-text-main);
   font-weight: 600;
   font-size: 13.5px;
   cursor: pointer;
   word-break: break-word;
   transition: color 0.14s ease;
 }
-.t-link:hover { color: #1b5e4a; }
-.t-brief { margin: 0; font-size: 12px; color: #71717a; line-height: 1.5; word-break: break-word; }
-.teacher-cell { display: flex; flex-direction: column; gap: 1px; font-size: 13px; color: #27272a; }
-.teacher-cell small { font-size: 11px; color: #71717a; }
+.t-link:hover { color: var(--gx-primary); }
+.t-brief { margin: 0; font-size: 12px; color: var(--gx-text-sub); line-height: 1.5; word-break: break-word; }
+.teacher-cell { display: flex; flex-direction: column; gap: 1px; font-size: 13px; color: var(--gx-text-main); }
+.teacher-cell small { font-size: 11px; color: var(--gx-text-sub); }
 .tag-stack { display: flex; align-items: center; justify-content: center; gap: 5px; flex-wrap: wrap; }
-.quota-num { font-size: 13px; font-weight: 600; color: #1b5e4a; font-variant-numeric: tabular-nums; }
-.quota-num.full { color: #a1a1aa; }
+.quota-num { font-size: 13px; font-weight: 600; color: var(--gx-primary); font-variant-numeric: tabular-nums; }
+.quota-num.full { color: var(--gx-text-muted); }
 
 /* 卡片视图 */
-.topic-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-  min-height: 120px;
-}
+.topic-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .topic-card {
-  background: #fff;
-  border-radius: 10px;
-  padding: 20px;
-  border: 1px solid #e6e6e1;
-  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.03);
-  display: flex;
-  flex-direction: column;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  display: flex; flex-direction: column; gap: 14px; padding: 22px; background: white; border: 1px solid var(--gx-border);
+  border-radius: var(--gx-radius-lg); transition: border-color .16s ease, box-shadow .16s ease;
 }
-.topic-card:hover { border-color: #d4d4cd; box-shadow: 0 6px 20px -8px rgba(24, 24, 27, 0.08); }
-.tc-title {
-  font-size: 15.5px;
-  color: #18181b;
-  margin: 0 0 8px;
-  line-height: 1.45;
-  cursor: pointer;
-  word-break: break-word;
-}
-.tc-title:hover { color: #1b5e4a; }
-.tc-meta { font-size: 12px; color: #71717a; margin: 0 0 12px; }
-.tc-dot { display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: #d4d4cd; margin: 0 8px; vertical-align: middle; }
-.tc-tags { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-.tc-chip {
-  display: inline-block;
-  color: #1b5e4a;
-  background: #edf5f1;
-  border-radius: 5px;
-  font-size: 11.5px;
-  line-height: 20px;
-  padding: 1px 8px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.tc-chip.diff { color: #3f3f46; background: #f3f3ef; }
-.tc-desc {
-  flex: 1;
-  color: #52525b;
-  font-size: 13px;
-  line-height: 1.65;
-  margin: 0 0 14px;
-  word-break: break-word;
-}
-.tc-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.tc-count { font-size: 12.5px; color: #52525b; font-variant-numeric: tabular-nums; }
-.tc-actions { display: flex; gap: 8px; }
-
-/* 视图切换微动效 */
+.topic-card:hover, .topic-card:focus-within { border-color: var(--gx-primary-border); box-shadow: var(--gx-shadow-sm); }
+.tc-head, .tc-teacher, .tc-footer, .availability { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.tc-head, .tc-footer { justify-content: space-between; }
+.tc-chip, .availability { display: inline-flex; font-size: 12px; font-weight: 500; }
+.tc-chip { border-radius: 7px; padding: 5px 10px; color: var(--gx-link); background: var(--gx-wash); }
+.tc-chip.diff { color: var(--gx-text-body); background: var(--gx-page-bg); }
+.availability { color: var(--gx-success); gap: 6px; }
+.availability.full { color: var(--gx-text-sub); }
+.availability::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.topic-card h3 { margin: 0 0 auto; min-height: 3.2em; font-size: 17px; }
+.tc-title { color: var(--gx-text-main); font-size: inherit; font-weight: 600; line-height: 1.6; }
+.tc-title:hover { color: var(--gx-link); }
+.tc-teacher { color: var(--gx-text-sub); font-size: 13px; }
+.tc-teacher b { color: var(--gx-text-main); font-weight: 550; }
+.avatar { border-radius: 50%; width: 34px; height: 34px; display: grid; place-items: center; background: var(--gx-success-bg); color: var(--gx-success); font-weight: 550; }
+.topic-card:nth-child(3n + 2) .avatar { background: var(--gx-warning-bg); color: var(--gx-warning); }
+.topic-card:nth-child(3n) .avatar { background: var(--gx-lilac); color: var(--gx-purple); }
+.tc-meta { color: var(--gx-text-sub); font-size: 13px; margin: 0; }
+.tc-footer { padding-top: 14px; border-top: 1px solid var(--gx-border); }
+.tc-footer .el-button { margin: 0; }
+.tc-footer .el-icon { margin-left: 6px; }
 .view-fade-enter-active,
 .view-fade-leave-active {
   transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -540,50 +499,57 @@ useReviewTarget(busy, row => {
 
 /* 分页 */
 .pagination-bar { display: flex; align-items: center; padding: 14px 2px 0; }
-.page-total { font-size: 12.5px; color: #71717a; margin-right: 12px; }
+.page-total { font-size: 12.5px; color: var(--gx-text-sub); margin-right: 12px; }
 .pager { margin-left: auto; }
 
 /* 详情与申请 */
-.detail-sub { margin: 16px 0 8px; color: #18181b; font-size: 14px; }
+.detail-sub { margin: 16px 0 8px; color: var(--gx-text-main); font-size: 14px; }
 .detail-text {
   white-space: pre-wrap;
-  color: #3f3f46;
-  background: #fafaf8;
-  border: 1px solid #efefe9;
+  color: var(--gx-text-body);
+  background: var(--gx-surface-subtle);
+  border: 1px solid var(--gx-border);
   border-radius: 6px;
   padding: 12px;
   margin: 0;
   line-height: 1.7;
 }
-.apply-topic { font-size: 14px; font-weight: 600; color: #18181b; margin: 0 0 12px; }
+.apply-topic { font-size: 14px; font-weight: 600; color: var(--gx-text-main); line-height: 1.6; overflow-wrap: anywhere; margin: 0 0 12px; }
 .proposal-strip {
   background: #fff;
-  border: 1px solid #e6e6e1;
+  border: 1px solid var(--gx-border);
   border-radius: 10px;
   padding: 14px 18px;
   margin-bottom: 14px;
 }
-.ps-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 13.5px; color: #18181b; }
+.ps-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 13.5px; color: var(--gx-text-main); }
 .ps-list { display: flex; flex-direction: column; gap: 8px; }
-.ps-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 12px; background: #fafaf8; border-radius: 8px; border: 1px solid #efefe9; }
+.ps-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 12px; background: var(--gx-surface-subtle); border-radius: 8px; border: 1px solid var(--gx-border); }
 .ps-main { min-width: 0; flex: 1; }
-.ps-title { display: block; font-size: 13.5px; font-weight: 600; color: #18181b; word-break: break-word; }
-.ps-meta { font-size: 12px; color: #71717a; }
-.ps-comment { margin: 4px 0 0; font-size: 12px; color: #925b0a; }
+.ps-title { display: block; font-size: 13.5px; font-weight: 600; color: var(--gx-text-main); word-break: break-word; }
+.ps-meta { font-size: 12px; color: var(--gx-text-sub); }
+.ps-comment { margin: 4px 0 0; font-size: 12px; color: var(--gx-warning); }
 .ps-badge { font-size: 11.5px; font-weight: 500; padding: 2px 9px; border-radius: 5px; white-space: nowrap; flex-shrink: 0; }
-.ps-pending { color: #925b0a; background: #fdf6e7; }
-.ps-approved { color: #1b5e4a; background: #edf5f1; }
-.ps-rejected { color: #9f2831; background: #fceef0; }
+.ps-pending { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.ps-approved { color: var(--gx-success); background: var(--gx-success-bg); }
+.ps-rejected { color: var(--gx-danger); background: var(--gx-danger-bg); }
 .propose-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
-@media (max-width: 1100px) {
+@media (max-width: 1170px) {
   .topic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .filter-actions { margin-left: 0; }
+  .filter-card { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .filter-item:first-child { grid-column: 1 / -1; }
 }
-@media (max-width: 720px) {
-  .topic-grid { grid-template-columns: minmax(0, 1fr); }
-  .filter-item { width: 100%; }
-  .filter-input, .filter-select { width: 100%; flex: 1; }
-  .filter-actions { width: 100%; }
+@media (max-width: 740px), (min-width: 901px) and (max-width: 935px) {
+  .filter-card { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 14px; }
+  .filter-actions { gap: 5px; }
+  .filter-actions .el-button { flex: 1; padding-inline: 8px; }
+  .topic-card { padding: 16px; gap: 10px; }
+  .pagination-bar { flex-wrap: wrap; gap: 12px; }
+}
+@media (max-width: 640px) {
+  .topic-grid, .propose-grid2 { grid-template-columns: minmax(0, 1fr); }
+  .topic-card h3 { min-height: 0; font-size: 16px; }
+  .ps-row { flex-wrap: wrap; }
 }
 </style>

@@ -36,6 +36,6 @@ defineProps<{ tb: {
 
 <style scoped>
 .doc-sec { margin-bottom: 18px; }
-.doc-sec h3 { margin: 0 0 8px; font-size: 14.5px; color: #18181b; font-weight: 600; }
-.doc-text { white-space: pre-wrap; line-height: 1.75; font-size: 13.5px; color: #3f3f46; background: #fafaf8; border: 1px solid #efefe9; border-radius: 8px; padding: 14px 16px; }
+.doc-sec h3 { margin: 0 0 8px; font-size: 14.5px; color: var(--gx-text-main); font-weight: 600; }
+.doc-text { white-space: pre-wrap; line-height: 1.75; font-size: 13.5px; color: var(--gx-text-body); background: var(--gx-surface-subtle); border: 1px solid var(--gx-border); border-radius: 8px; padding: 14px 16px; }
 </style>

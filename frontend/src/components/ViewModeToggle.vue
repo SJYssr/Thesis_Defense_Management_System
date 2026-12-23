@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 统一视图切换器（列表 / 卡片）。
- * 默认列表视图，保证三端同类内容范式一致；支持按 storageKey 记忆个人偏好。
+ * 视图默认值由页面决定，可按 storageKey 记忆用户选择。
  */
 const props = withDefaults(defineProps<{
   modelValue: 'table' | 'card'
@@ -29,7 +29,7 @@ function pick(mode: 'table' | 'card') {
       type="button"
       class="vt-btn"
       :class="{ active: modelValue === 'table' }"
-      title="列表视图"
+      :aria-pressed="modelValue === 'table'" title="列表视图"
       @click="pick('table')"
     >
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
@@ -41,7 +41,7 @@ function pick(mode: 'table' | 'card') {
       type="button"
       class="vt-btn"
       :class="{ active: modelValue === 'card' }"
-      title="卡片视图"
+      :aria-pressed="modelValue === 'card'" title="卡片视图"
       @click="pick('card')"
     >
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
@@ -61,8 +61,8 @@ function pick(mode: 'table' | 'card') {
   align-items: center;
   padding: 2px;
   border-radius: 7px;
-  background: #efefe9;
-  border: 1px solid #e4e4de;
+  background: var(--gx-cloud);
+  border: 1px solid var(--gx-border);
   gap: 2px;
 }
 
@@ -75,7 +75,7 @@ function pick(mode: 'table' | 'card') {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #71717a;
+  color: var(--gx-text-sub);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
@@ -91,12 +91,12 @@ function pick(mode: 'table' | 'card') {
 }
 
 .vt-btn:hover {
-  color: #18181b;
+  color: var(--gx-text-main);
 }
 
 .vt-btn.active {
   background: #ffffff;
-  color: #18181b;
-  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.08);
+  color: var(--gx-link);
+  box-shadow: 0 1px 2px rgb(24 41 88 / 8%);
 }
 </style>

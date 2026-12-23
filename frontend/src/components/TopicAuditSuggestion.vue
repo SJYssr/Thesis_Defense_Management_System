@@ -95,11 +95,11 @@ watch([description, requirements], ([desc, req]) => {
 <style scoped>
 .audit-result { display: grid; gap: 6px; line-height: 1.6; overflow-wrap: anywhere; }
 .audit-result ul { margin: 0; padding-left: 18px; }
-.local-check { color: #526660; font-size: 12px; margin-top: 4px; }
-.similar { display: flex; gap: 8px; color: #925b0a; }
+.local-check { color: var(--gx-text-sub); font-size: 12px; margin-top: 4px; }
+.similar { display: flex; gap: 8px; color: var(--gx-warning); }
 .similar strong { flex: none; font-variant-numeric: tabular-nums; }
-.audit-result summary { color: #1b5e4a; cursor: pointer; font-weight: 600; }
+.audit-result summary { color: var(--gx-primary); cursor: pointer; font-weight: 600; }
 .audit-result p { white-space: pre-wrap; max-height: 9em; overflow: auto; margin: 8px 0; }
 .audit-result p strong { display: block; }
-.audit-undo { display: flex; gap: 8px; margin-bottom: 10px; font-size: 13px; color: #52525b; }
+.audit-undo { display: flex; gap: 8px; margin-bottom: 10px; font-size: 13px; color: var(--gx-text-body); }
 </style>

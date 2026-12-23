@@ -1,99 +1,90 @@
 <template>
   <div class="my-selection">
     <StageStepperBar active-key="SELECTION" @action="nextAction = $event" />
-    <header class="page-heading">
-      <div>
-        <h1>我的选题</h1>
-        <p>查看当前选题申请及审核状态</p>
+    <header class="student-heading">
+      <div><h1>我的选题</h1><p>查看选题结果、审核意见和变更申请。</p></div>
+      <div class="actions">
+        <el-button @click="$router.push('/student/topics')">题目中心</el-button>
+        <el-button v-if="current?.status === 'APPROVED'" type="primary" @click="$router.push('/student/task-book')">查看任务书</el-button>
       </div>
-      <el-button @click="$router.push('/student/topics')">浏览题目中心</el-button>
     </header>
-
-    <!-- 当前选题 -->
-    <section class="page-card current-card">
-      <div class="cc-head">
-        <h3>当前选题</h3>
-        <span v-if="current" class="status-tag" :class="statusClass(current.status)">{{ statusCn(current.status) }}</span>
-      </div>
-      <template v-if="current">
-        <h2 class="cc-title">{{ current.topic_title || '题目已删除' }}</h2>
-        <div class="cc-grid">
-          <div class="cc-field"><span class="k">指导教师</span><b>{{ current.teacher_name || '待确认' }}</b></div>
-          <div class="cc-field"><span class="k">申请时间</span><b>{{ fmt(current.created_at) }}</b></div>
-          <div class="cc-field"><span class="k">审核时间</span><b>{{ fmt(current.review_time) }}</b></div>
-          <div class="cc-field"><span class="k">审核人</span><b>{{ current.reviewer_name || '—' }}</b></div>
-        </div>
-        <div class="cc-comment">
-          <span class="k">审核意见</span>
-          <p>{{ current.review_comment || '暂无审核意见' }}</p>
-        </div>
-        <div v-if="current.status === 'APPROVED'" class="cc-next" style="display:flex;gap:10px;flex-wrap:wrap">
-          <el-button type="primary" size="small" @click="$router.push(nextAction?.route || '/student/progress')">{{ nextAction?.cta_label || '查看下一步' }} →</el-button>
-          <el-button size="small" plain type="warning" @click="openChangeDialog">申请改题 / 换题</el-button>
-        </div>
-      </template>
-      <el-empty v-else :description="emptyHint" :image-size="80">
+    <p v-if="failed" role="status">选题读取失败。<el-button link type="primary" @click="load">重试</el-button></p>
+    <el-skeleton v-else-if="!loaded" :rows="6" aria-label="正在读取选题" aria-busy="true" />
+    <template v-else>
+      <section v-if="current" class="selected-topic">
+        <header>
+          <b>当前课题</b>
+          <span class="status-tag" :class="statusClass(current.status)">选题{{ statusCn(current.status) }}</span>
+        </header>
+        <h2>{{ current.topic_title || '题目已删除' }}</h2>
+        <footer>
+          <span>指导教师　{{ current.teacher_name || '待确认' }}</span>
+          <span>申请于 {{ fmt(current.created_at) }}</span>
+          <span v-if="current.review_time">审核于 {{ fmt(current.review_time) }}</span>
+          <el-button v-if="current.status === 'APPROVED' && nextAction && nextAction.route !== '/student/selection'" @click="$router.push(nextAction.route)">
+            {{ nextAction.cta_label }} <el-icon class="el-icon--right"><ArrowRight /></el-icon>
+          </el-button>
+        </footer>
+      </section>
+      <section v-else class="page-card empty">
+        <h2>{{ emptyHint }}</h2>
         <el-button type="primary" @click="$router.push('/student/topics')">前往题目中心</el-button>
-      </el-empty>
-    </section>
+      </section>
 
-    <!-- 选题记录（统一 el-table 范式） -->
-    <section class="table-card record-card">
-      <h3 class="rc-title">选题记录</h3>
-      <el-table :data="pagedRecords" empty-text="暂无选题记录">
-        <el-table-column prop="time" label="时间" width="150" />
-        <el-table-column prop="topic" label="题目名称" min-width="240" />
-        <el-table-column prop="action" label="操作" width="126" />
-        <el-table-column prop="operator" label="操作人" width="96" align="center" />
-        <el-table-column label="状态" width="94" align="center">
-          <template #default="{ row }">
-            <span class="status-tag" :class="row.cls">{{ row.status }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="96" align="center">
-          <template #default="{ row }">
-            <el-button v-if="row.cancelable" link type="danger" size="small" @click="cancel(row.raw)">撤销申请</el-button>
-            <span v-else class="muted">—</span>
-          </template>
-        </el-table-column>
-      </el-table>
-      <div v-if="records.length > pageSize" class="record-pager">
-        <span class="page-total">共 {{ records.length }} 条</span>
-        <el-pagination
-          v-model:current-page="page" :page-size="pageSize" :total="records.length"
-          background layout="prev, pager, next" size="small"
-        />
+      <div class="student-split">
+        <section class="page-card">
+          <header><h2>申请与审核记录</h2><small>共 {{ records.length }} 条</small></header>
+          <ol>
+            <li v-for="row in pagedRecords" :key="row.key">
+              <header>
+                <b>{{ row.operator }}　{{ row.action }}</b>
+                <span class="status-tag" :class="row.cls">{{ row.status }}</span>
+                <time>{{ row.time }}</time>
+              </header>
+              <small>{{ row.topic }}</small>
+              <p v-if="row.note" class="comment">
+                {{ row.note }}
+              </p>
+              <el-button v-if="row.cancelable" link type="danger" @click="cancel(row.raw)">撤销申请</el-button>
+            </li>
+          </ol>
+          <p v-if="!records.length">申请后可在这里查看审核进度。</p>
+          <el-pagination v-if="records.length > pageSize" v-model:current-page="page" :page-size="pageSize"
+            :total="records.length" :pager-count="5" background layout="prev, pager, next" size="small" />
+        </section>
+        <aside>
+          <section class="page-card">
+            <header>
+              <h2>改题与换题</h2>
+              <el-button v-if="current?.status === 'APPROVED' && !pendingChange && !changesFailed" type="primary" link @click="openChangeDialog">申请变更</el-button>
+            </header>
+            <p v-if="changesFailed" role="status">变更记录读取失败。<el-button link type="primary" @click="load">重试</el-button></p>
+            <p v-else-if="!changeRequests.length">{{ current?.status === 'APPROVED' ? '当前没有变更申请。' : '选题通过后可以申请变更。' }}改题或换题需经导师初审和教务终审。</p>
+            <article v-for="row in changeRequests" :key="row.id">
+              <header>
+                <b>{{ row.change_type_cn }}</b>
+                <el-tag size="small" :type="row.status === 'APPROVED' ? 'success' : row.status === 'REJECTED' ? 'danger' : row.status === 'CANCELLED' ? 'info' : 'warning'">{{ row.status_cn }}</el-tag>
+              </header>
+              <small>原课题　{{ row.old_topic_title }}</small>
+              <p>拟变更为　{{ row.new_topic_title }}</p>
+              <p>申请理由　{{ row.reason }}</p>
+              <p v-if="row.teacher_comment">导师意见　{{ row.teacher_comment }}</p>
+              <p v-if="row.admin_comment">教务意见　{{ row.admin_comment }}</p>
+              <el-button v-if="['PENDING_TEACHER', 'PENDING_ADMIN'].includes(row.status)" link type="danger" @click="cancelChange(row)">撤回申请</el-button>
+            </article>
+          </section>
+          <section v-if="current?.teacher_name" class="page-card">
+            <h2>指导教师</h2>
+            <div class="teacher">
+              <span>{{ current.teacher_name.slice(0, 1) }}</span><b>{{ current.teacher_name }}</b>
+              <el-button v-if="current.status === 'APPROVED'" type="primary" link @click="$router.push('/student/guidance')">过程指导周报</el-button>
+            </div>
+          </section>
+        </aside>
       </div>
-    </section>
+    </template>
 
-    <!-- 中途改题 / 换题申请记录 (G2) -->
-    <section v-if="changeRequests.length" class="table-card record-card" style="margin-top:14px">
-      <h3 class="rc-title">改题 / 换题申请记录</h3>
-      <el-table :data="changeRequests" size="small">
-        <el-table-column prop="change_type_cn" label="类型" width="96" align="center" />
-        <el-table-column prop="old_topic_title" label="原题目" min-width="170" />
-        <el-table-column prop="new_topic_title" label="拟变更题目" min-width="180" />
-        <el-table-column prop="reason" label="申请理由" min-width="180" />
-        <el-table-column label="审批状态" width="120" align="center">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'APPROVED' ? 'success' : row.status === 'REJECTED' ? 'danger' : row.status === 'CANCELLED' ? 'info' : 'warning'">
-              {{ row.status_cn }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="审核意见" min-width="150">
-          <template #default="{ row }">{{ row.admin_comment || row.teacher_comment || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="84" align="center">
-          <template #default="{ row }">
-            <el-button v-if="['PENDING_TEACHER', 'PENDING_ADMIN'].includes(row.status)" link type="danger" size="small" @click="cancelChange(row)">撤回</el-button>
-            <span v-else class="muted">—</span>
-          </template>
-        </el-table-column>
-      </el-table>
-    </section>
-
-    <el-dialog v-model="changeVisible" title="申请改题 / 换题（导师初审 → 教务终审）" width="560px" append-to-body destroy-on-close>
+    <el-dialog v-model="changeVisible" title="申请改题或换题" width="560px" append-to-body destroy-on-close>
       <el-form label-position="top">
         <el-form-item label="变更类型" required>
           <el-radio-group v-model="changeForm.change_type">
@@ -127,6 +118,7 @@
 </template>
 
 <script setup lang="ts">
+import { ArrowRight } from '@element-plus/icons-vue'
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -134,6 +126,9 @@ import { selectionApi, topicApi, topicChangeApi } from '@/api/business'
 import StageStepperBar from '@/components/StageStepperBar.vue'
 import type { WorkflowAction } from '@/types/api'
 
+const failed = ref(false)
+const loaded = ref(false)
+const changesFailed = ref(false)
 const nextAction = ref<WorkflowAction>()
 const items = ref<any[]>([])
 const changeRequests = ref<any[]>([])
@@ -202,56 +197,69 @@ const current = computed(() =>
 const emptyHint = computed(() => {
   const last = items.value[0]
   if (!last) return '尚未申请题目'
+  if (last.status === 'CANCELLED') return '上次申请已撤销，可以重新选题'
   if (last.released_by_capacity) return '《' + last.topic_title + '》名额已满，可直接改选其他题目。'
   if (last.status === 'REJECTED') return last.review_comment || '申请未通过，可重新选题。'
   return '当前没有进行中的选题申请'
 })
 
 interface RecordRow {
-  key: string; time: string; topic: string; action: string
+  key: string; time: string; topic: string; action: string; note?: string
   operator: string; status: string; cls: string; cancelable: boolean; raw: any
 }
 
+const pendingChange = computed(() => changeRequests.value.some(row => ['PENDING_TEACHER', 'PENDING_ADMIN'].includes(row.status)))
 const records = computed<RecordRow[]>(() => {
   const rows: RecordRow[] = []
   for (const s of items.value) {
     const time = fmt(s.created_at)
     rows.push({
       key: `${s.id}-submit`, time, topic: s.topic_title || '题目已删除',
-      action: '提交选题申请', operator: '学生',
-      status: s.status === 'PENDING' ? '待审核' : '已提交',
-      cls: s.status === 'PENDING' ? 's-pending' : 's-info',
+      action: '提交选题申请', note: s.student_reason, operator: '学生',
+      status: s.status === 'CANCELLED' ? '已撤销' : s.status === 'PENDING' ? '待审核' : '已提交',
+      cls: s.status === 'CANCELLED' ? 's-withdraw' : s.status === 'PENDING' ? 's-pending' : 's-info',
       cancelable: s.is_current && s.status === 'PENDING', raw: s,
     })
     if (s.review_time) {
       const approved = s.status === 'APPROVED'
       rows.push({
         key: `${s.id}-review`, time: fmt(s.review_time), topic: s.topic_title || '题目已删除',
-        action: s.released_by_capacity ? '名额已满，可重新选题' : approved ? '审核通过' : '审核驳回',
-        operator: s.released_by_capacity ? '系统' : s.reviewer_name || '审核人',
+        action: s.status === 'CANCELLED' ? '撤销申请' : s.released_by_capacity ? '名额已满，可重新选题' : approved ? '审核通过' : '审核驳回',
+        note: s.review_comment, operator: s.released_by_capacity ? '系统' : s.reviewer_name || '审核人',
         status: s.released_by_capacity ? '已结束' : approved ? '已通过' : s.status === 'REJECTED' ? '未通过' : '已撤销',
         cls: approved ? 's-passed' : s.status === 'REJECTED' ? 's-failed' : 's-withdraw',
         cancelable: false, raw: s,
       })
     }
   }
-  return rows
+  return rows.sort((a, b) => b.time.localeCompare(a.time) || Number(b.key.endsWith('-review')) - Number(a.key.endsWith('-review')))
 })
 
 const pagedRecords = computed(() =>
   records.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 
+let revision = 0
 async function load() {
-  const [res, chRes] = await Promise.all([selectionApi.mine(), topicChangeApi.studentList().catch(() => ({ data: [] }))])
-  items.value = res.data
-  changeRequests.value = chRes.data || []
+  const request = ++revision
+  failed.value = false
+  const [res, changes] = await Promise.allSettled([selectionApi.mine(), topicChangeApi.studentList()])
+  if (request !== revision) return
+  if (res.status === 'fulfilled') {
+    items.value = res.value.data || []
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(records.value.length / pageSize)))
+  } else failed.value = true
+  changesFailed.value = changes.status === 'rejected'
+  if (changes.status === 'fulfilled') changeRequests.value = changes.value.data || []
+  loaded.value = true
 }
 
 async function cancel(row: any) {
-  await ElMessageBox.confirm('确定撤销该选题申请吗？撤销后可重新申请其他题目。', '撤销申请', { type: 'warning' })
-  await selectionApi.cancel(row.id)
-  ElMessage.success('已撤销')
-  await load()
+  try {
+    await ElMessageBox.confirm('确定撤销该选题申请吗？撤销后可重新申请其他题目。', '撤销申请', { type: 'warning' })
+    await selectionApi.cancel(row.id)
+    ElMessage.success('已撤销')
+    await load()
+  } catch { /* 用户取消或请求层已提示 */ }
 }
 
 function statusCn(status: string) {
@@ -269,67 +277,49 @@ useWorkflowRefresh(load,
 </script>
 
 <style scoped>
-.page-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
+.my-selection { overflow-wrap: anywhere; }
+header, footer, .teacher, .actions, .empty { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+header, .empty { justify-content: space-between; }
+.actions .el-button { margin: 0; }
+b { font-weight: 550; }
+h2 { font-size: 17px; line-height: 1.55; margin: 0; }
+.selected-topic, .empty { margin-bottom: 20px; }
+.selected-topic { padding: 26px 30px; background: var(--gx-navy); color: white; border-radius: var(--gx-radius-lg); }
+.selected-topic header { color: var(--gx-cloud); }
+.selected-topic h2 { font-size: 22px; margin: 14px 0; }
+.selected-topic footer { color: var(--gx-cloud); gap: 10px 24px; font-size: 13px; }
+.selected-topic .el-button { margin-left: auto; }
+.student-split { align-items: start; grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr); }
+aside { display: grid; gap: 18px; }
+aside p, .page-card p { color: var(--gx-text-body); font-size: 14px; line-height: 1.8; margin: 10px 0 0; white-space: pre-wrap; }
+ol { list-style: none; margin: 20px 0 0 6px; padding: 0; }
+li { position: relative; padding: 0 0 24px 22px; }
+li:last-child { padding-bottom: 0; }
+li:not(:last-child)::before { content: ''; background: var(--gx-border); width: 2px; position: absolute; left: 0; top: 12px; bottom: -12px; }
+li::after { content: ''; position: absolute; width: 10px; height: 10px; border-radius: 50%; background: var(--gx-primary); left: -4px; top: 7px; }
+li header { justify-content: flex-start; }
+time, small { font-size: 13px; color: var(--gx-text-sub); }
+time, .teacher .el-button { margin-left: auto; }
+li small, article small { display: block; margin-top: 8px; }
+.comment { background: var(--gx-surface-subtle); border-radius: 9px; padding: 12px 16px; }
+.el-pagination, .teacher { margin-top: 18px; }
+.teacher span { background: var(--gx-success-bg); color: var(--gx-success); display: grid; place-items: center; font-weight: 550; border-radius: 50%; width: 38px; height: 38px; }
+article { border-top: 1px solid var(--gx-border); padding-top: 14px; margin-top: 14px; }
+li .el-button, article .el-button { margin-top: 12px; }
+.status-tag { display: inline-block; padding: 4px 9px; border-radius: 7px; font-size: 12px; font-weight: 500; }
+.s-passed { color: var(--gx-success); background: var(--gx-success-bg); }
+.s-pending { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.s-info { color: var(--gx-link); background: var(--gx-wash); }
+.s-failed { color: var(--gx-danger); background: var(--gx-danger-bg); }
+.s-withdraw { color: var(--gx-text-sub); background: var(--gx-page-bg); }
+@media (max-width: 980px) {
+  .student-split { grid-template-columns: minmax(0,1fr); }
 }
-.page-heading h1 { font-size: 22px; font-weight: 600; color: #18181b; letter-spacing: -0.02em; margin: 0 0 4px; }
-.page-heading p { color: #71717a; font-size: 13px; margin: 0; }
-
-.current-card { margin-bottom: 16px; }
-.cc-head { display: flex; align-items: center; justify-content: space-between; }
-.cc-head h3 { font-size: 15px; font-weight: 600; color: #18181b; margin: 0; }
-.cc-title { font-size: 20px; font-weight: 600; color: #18181b; margin: 16px 0 18px; line-height: 1.45; }
-.cc-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px 36px;
-  margin-bottom: 18px;
-}
-.cc-field { display: flex; align-items: baseline; gap: 14px; font-size: 13.5px; }
-.cc-field .k { width: 64px; flex-shrink: 0; color: #71717a; font-size: 12.5px; }
-.cc-field b { color: #18181b; font-weight: 600; }
-.cc-comment { display: flex; gap: 14px; font-size: 13.5px; }
-.cc-comment .k { width: 64px; flex-shrink: 0; color: #71717a; font-size: 12.5px; padding-top: 2px; }
-.cc-comment p {
-  flex: 1;
-  margin: 0;
-  color: #3f3f46;
-  line-height: 1.7;
-  background: #fafaf8;
-  border: 1px solid #efefe9;
-  border-radius: 8px;
-  padding: 10px 14px;
-}
-.cc-next { margin-top: 14px; display: flex; justify-content: flex-end; }
-
-.rc-title { font-size: 15px; font-weight: 600; color: #18181b; margin: 0 0 14px; }
-.muted { color: #a1a1aa; }
-.record-pager { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding-top: 14px; }
-.page-total { font-size: 12.5px; color: #71717a; }
-
-/* 统一语义标签 */
-.status-tag {
-  display: inline-block;
-  padding: 2px 9px;
-  border-radius: 5px;
-  font-size: 11.5px;
-  line-height: 18px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.s-passed { color: #1b5e4a; background: #edf5f1; }
-.s-pending { color: #925b0a; background: #fdf6e7; }
-.s-info { color: #3b5e73; background: #eef2f4; }
-.s-failed { color: #9f2831; background: #fceef0; }
-.s-withdraw { color: #71717a; background: #f3f3ef; }
-
-@media (max-width: 720px) {
-  .cc-grid { grid-template-columns: 1fr; gap: 12px; }
-  .cc-comment { flex-direction: column; gap: 6px; }
+@media (max-width: 700px) {
+  .selected-topic { padding: 18px; }
+  .selected-topic h2 { font-size: 18px; }
+  time { margin-left: 0; }
+  .selected-topic footer { flex-direction: column; align-items: start; gap: 6px; }
+  .selected-topic .el-button { margin: 8px 0 0; }
 }
 </style>
