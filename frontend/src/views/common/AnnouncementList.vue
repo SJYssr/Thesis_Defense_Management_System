@@ -1,177 +1,131 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { announcementApi } from '@/api/common'
+import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { ArrowLeft, ArrowRight, Search } from '@element-plus/icons-vue'
+import { announcementApi, type AnnouncementItem } from '@/api/common'
+import AnnouncementArticle from '@/components/AnnouncementArticle.vue'
+import StatusFilters from '@/components/StatusFilters.vue'
 
-const items = ref<any[]>([])
+const items = ref<AnnouncementItem[]>([])
+const pageSize = 12
 const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
-const detailVisible = ref(false)
-const current = ref<any>(null)
-const filter = reactive({ keyword: '', priority: '' })
-
-const filteredItems = computed(() => {
-  const kw = filter.keyword.trim().toLowerCase()
-  return items.value.filter(a => {
-    if (filter.priority && a.priority !== filter.priority) return false
-    if (kw && !String(a.title || '').toLowerCase().includes(kw) && !String(a.content || '').toLowerCase().includes(kw)) {
-      return false
-    }
-    return true
-  })
-})
+const error = ref(false)
+const keyword = ref('')
+const priority = ref('')
+const selected = ref<number>()
+const reading = ref(false)
+const current = computed(() => items.value.find(n => n.id === selected.value))
+let sequence = 0
+let timer: ReturnType<typeof setTimeout>
 
 async function load() {
+  clearTimeout(timer)
+  const request = ++sequence
   loading.value = true
+  reading.value = false
+  error.value = false
   try {
-    const res = await announcementApi.list({ page: page.value, page_size: 15 })
-    items.value = res.data.items
-    total.value = res.data.total
-  } finally {
-    loading.value = false
-  }
+    const { data } = await announcementApi.list({
+      page: page.value, page_size: pageSize, keyword: keyword.value.trim() || undefined, priority: priority.value || undefined,
+    })
+    if (request !== sequence) return
+    items.value = data.items
+    selected.value = items.value[0]?.id
+    total.value = data.total
+  } catch {
+    if (request !== sequence) return
+    items.value = []
+    total.value = 0
+    error.value = true
+  } finally { if (request === sequence) loading.value = false }
 }
-
-function view(a: any) {
-  current.value = a
-  detailVisible.value = true
+function search() {
+  page.value = 1
+  load()
 }
-
-function resetFilter() {
-  filter.keyword = ''
-  filter.priority = ''
+function queueSearch() {
+  sequence++
+  clearTimeout(timer)
+  timer = setTimeout(search, 300)
 }
-
-function priorityClass(p: string) {
-  if (p === 'URGENT') return 'p-urgent'
-  if (p === 'IMPORTANT') return 'p-important'
-  return 'p-normal'
+function view(item: AnnouncementItem) {
+  selected.value = item.id
+  reading.value = true
 }
-
 onMounted(load)
+onScopeDispose(() => { sequence++; clearTimeout(timer) })
 </script>
 
 <template>
-  <div class="ann-list-page">
-    <header class="page-heading">
+  <div class="announcement-center">
+    <header class="workspace-heading has-actions">
       <div>
-        <h1>系统公告</h1>
-        <p>查看学院及教务处发布的毕业设计重要通知与安排</p>
+        <h1>公告中心</h1>
+        <p>查看教务部门发布的毕业设计通知。</p>
+      </div>
+      <div class="workspace-actions">
+        <el-button :icon="ArrowLeft" @click="$router.push('/')">返回工作台</el-button>
       </div>
     </header>
 
-    <div class="filter-card">
-      <div class="filter-item">
-        <span class="filter-label">关键词</span>
-        <el-input v-model="filter.keyword" placeholder="搜索公告标题或正文" clearable class="filter-input" />
-      </div>
-      <div class="filter-item">
-        <span class="filter-label">重要程度</span>
-        <el-select v-model="filter.priority" placeholder="全部级别" clearable class="filter-select">
-          <el-option label="紧急" value="URGENT" />
-          <el-option label="重要" value="IMPORTANT" />
-          <el-option label="普通" value="NORMAL" />
-        </el-select>
-      </div>
-      <div class="filter-actions">
-        <el-button @click="resetFilter">重置</el-button>
-      </div>
-    </div>
-
-    <div class="table-card">
-      <el-table v-loading="loading" :data="filteredItems" class="ann-table" empty-text="暂无系统公告" @row-click="view">
-        <el-table-column type="index" label="序号" width="56" align="center" :index="(i: number) => (page - 1) * 15 + i + 1" />
-        <el-table-column prop="title" label="公告标题" min-width="280">
-          <template #default="{ row }">
-            <span class="ann-title">{{ row.title }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="优先级" width="96" align="center">
-          <template #default="{ row }">
-            <span class="status-tag" :class="priorityClass(row.priority)">{{ row.priority_cn || '普通' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="发布时间" width="160" align="center">
-          <template #default="{ row }">
-            <span class="ann-time">{{ (row.publish_time || '—').replace('T', ' ').slice(0, 16) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="84" align="center">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click.stop="view(row)">阅读</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <div class="pagination-bar">
-        <span class="page-total">共 {{ total }} 条公告</span>
-        <el-pagination
-          v-model:current-page="page" :page-size="15" :total="total"
-          background layout="prev, pager, next" @current-change="load"
-        />
-      </div>
-    </div>
-
-    <el-drawer v-model="detailVisible" :title="current?.title" size="min(560px, 100vw)" append-to-body>
-      <div v-if="current" class="ann-drawer-body">
-        <div class="ann-drawer-meta">
-          <span class="status-tag" :class="priorityClass(current.priority)">{{ current.priority_cn || '普通' }}</span>
-          <span>发布于 {{ (current.publish_time || '').replace('T', ' ').slice(0, 16) }}</span>
+    <div class="notices" :class="{ reading: reading && current }">
+      <section class="table-card directory">
+        <el-input v-model="keyword" aria-label="公告标题或正文" placeholder="搜索公告标题或正文" clearable :prefix-icon="Search"
+                  @input="queueSearch" @keyup.enter="search" @clear="search" />
+        <StatusFilters label="公告优先级" :value="priority" :options="[
+          { label: '全部', value: '' }, { label: '重要', value: 'IMPORTANT' },
+          { label: '紧急', value: 'URGENT' }, { label: '普通', value: 'NORMAL' },
+        ]" @change="priority = $event; search()" />
+        <div v-loading="loading" class="links">
+          <button v-for="item in items" :key="item.id" class="notice-link" type="button" :aria-pressed="item.id === selected" @click="view(item)">
+            <strong>{{ item.title }}</strong>
+            <span>
+              <time>{{ item.publish_time?.slice(0, 10) }}</time>
+              <el-tag v-if="item.priority !== 'NORMAL'" size="small" :type="item.priority === 'URGENT' ? 'danger' : 'warning'">
+                {{ item.priority_cn }}
+              </el-tag>
+            </span>
+            <el-icon><ArrowRight /></el-icon>
+          </button>
+          <el-empty v-if="!items.length && !loading" :image-size="78" :description="error ? '公告加载失败' : '暂无符合条件的公告'">
+            <el-button v-if="error" @click="load">重试</el-button>
+          </el-empty>
         </div>
-        <div class="ann-drawer-content">{{ current.content }}</div>
-      </div>
-    </el-drawer>
+        <el-pagination v-if="total > pageSize" v-model:current-page="page" :total="total" :page-size="pageSize"
+                       layout="prev, pager, next" :pager-count="5" @current-change="load" />
+      </section>
+      <section v-if="current" class="table-card article">
+        <el-button class="back" link type="primary" :icon="ArrowLeft" @click="reading = false">返回公告列表</el-button>
+        <AnnouncementArticle :notice="current" />
+      </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.page-heading { margin-bottom: 16px; }
-.page-heading h1 { font-size: 22px; font-weight: 600; color: #18181b; letter-spacing: -0.02em; margin: 0 0 4px; }
-.page-heading p { font-size: 13px; color: #71717a; margin: 0; }
-
-.filter-card {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 14px 18px;
-  margin-bottom: 14px;
+.notices { display: grid; grid-template-columns: minmax(300px, 34%) minmax(0, 1fr); gap: 20px; align-items: start; }
+.notices .table-card { margin: 0; }
+.notices .directory { padding: 18px; }
+.directory:only-child { grid-column: 1 / -1; }
+.directory :deep(.status-filters) { margin: 16px 0 12px; gap: 0 16px; }
+.links { min-height: 100px; display: grid; gap: 4px; max-height: max(310px, calc(100dvh - 432px)); overflow-y: auto; scrollbar-width: thin; }
+.notice-link {
+  display: grid; position: relative; padding: 14px 30px 14px 14px; align-content: center; gap: 7px; text-align: left;
+  font: 14px/1.6 var(--gx-font); color: var(--gx-text-main); border-radius: 11px; border: 1px solid transparent; background: none; cursor: pointer;
 }
-.filter-item { display: flex; align-items: center; gap: 8px; }
-.filter-label { font-size: 13px; color: #52525b; white-space: nowrap; }
-.filter-input { width: 240px; }
-.filter-select { width: 140px; }
-.filter-actions { margin-left: auto; }
-
-.ann-table :deep(.el-table__row) { cursor: pointer; }
-.ann-title { color: #18181b; font-weight: 500; }
-.ann-time { font-size: 12.5px; color: #71717a; font-variant-numeric: tabular-nums; }
-
-.status-tag {
-  display: inline-block;
-  padding: 2px 9px;
-  border-radius: 5px;
-  font-size: 11.5px;
-  line-height: 18px;
-  font-weight: 500;
-}
-.p-normal { color: #52525b; background: #f3f3ef; }
-.p-important { color: #925b0a; background: #fdf6e7; }
-.p-urgent { color: #9f2831; background: #fceef0; }
-
-.pagination-bar { display: flex; align-items: center; justify-content: space-between; padding-top: 14px; }
-.page-total { font-size: 12.5px; color: #71717a; }
-
-.ann-drawer-body { display: flex; flex-direction: column; gap: 16px; }
-.ann-drawer-meta { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: #71717a; }
-.ann-drawer-content {
-  white-space: pre-wrap;
-  line-height: 1.85;
-  font-size: 14px;
-  color: #27272a;
-  background: #fafaf8;
-  border: 1px solid #efefe9;
-  border-radius: 8px;
-  padding: 16px 18px;
+.notice-link strong { font-weight: 550; overflow-wrap: anywhere; }
+.notice-link > span { display: flex; align-items: center; gap: 12px; color: var(--gx-text-sub); font: 12px var(--gx-mono); }
+.notice-link .el-icon { position: absolute; right: 12px; top: calc(50% - 7px); color: var(--gx-text-sub); }
+.notice-link:hover { background: var(--gx-page-bg); }
+.notice-link[aria-pressed=true] { color: var(--gx-link); background: var(--gx-wash); border-color: var(--gx-cloud); }
+.notices .article { padding: 32px; min-height: 420px; }
+.back { display: none; }
+@media (max-width: 960px) {
+  .notices { display: block; }
+  .notices .article { padding: 20px; min-height: 0; }
+  .reading .directory, .notices:not(.reading) .article { display: none; }
+  .back { display: inline-flex; margin: 0 0 20px; }
+  .links { max-height: none; }
 }
 </style>

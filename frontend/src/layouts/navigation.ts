@@ -101,8 +101,7 @@ export const navigation: Record<string, Section[]> = {
       { title: '优秀论文评选', path: '/admin/excellence', icon: Medal },
     ] },
     { title: '管理与配置', items: [
-      { title: '公告管理', path: '/admin/announcements', icon: Bell,
-        description: '管理公告内容、发布状态和可见范围。' },
+      { title: '公告管理', path: '/admin/announcements', icon: Bell },
       { title: '用户与组织', path: '/admin/users', icon: User,
         description: '按身份管理账号、组织归属与基本资料。' },
       { title: '系统设置', path: '/admin/settings', icon: Setting },

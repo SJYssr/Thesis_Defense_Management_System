@@ -98,6 +98,18 @@ export const dashboardApi = {
   teacherActivity: () => request.get('/dashboard/teacher-activity'),
 }
 
+export interface AnnouncementItem {
+  id: number
+  title: string
+  content: string
+  priority: 'NORMAL' | 'IMPORTANT' | 'URGENT'
+  priority_cn: string
+  status: 'DRAFT' | 'PUBLISHED' | 'OFFLINE'
+  publisher_name: string | null
+  publish_time: string | null
+  expire_time: string | null
+}
+
 /** P7-A: POST/PUT /admin/announcements 支持 status(DRAFT|PUBLISHED, 缺省 PUBLISHED) */
 export interface AnnouncementPayload {
   title: string
@@ -233,4 +245,3 @@ export const healthApi = {
 export const academicYearApi = {
   list: () => request.get<unknown, ApiEnvelope<{ active_year: string; years: string[] }>>('/academic-schedule/years'),
 }
-

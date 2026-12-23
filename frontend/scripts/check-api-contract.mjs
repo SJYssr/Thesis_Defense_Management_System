@@ -615,7 +615,7 @@ const SHAPE_ASSERTIONS = [
   {
     name: '公告页不展示后端不存在的字段(type/views/scope 三列为假字段)',
     file: 'views/admin/AnnouncementAdmin.vue',
-    must: [/prop="title"/, /priority/, /publisher_name/, /expire_time/],
+    must: [/field: 'title'/, /row\.title/, /priority/, /publisher_name/, /expire_time/, /include_counts: true/],
     mustNot: [
       /\brow\.views\b/,
       /\brow\.type\b/,

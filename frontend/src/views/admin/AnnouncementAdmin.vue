@@ -1,269 +1,67 @@
-<template>
-  <div class="ann-page">
-    <MetricStrip :items="statCards" />
-
-    <!-- 筛选区: 后端 /admin/announcements 只有 page / page_size / status 三个参数 -->
-    <div class="filter-card">
-      <div class="filter-row">
-        <div class="filter-item">
-          <span class="filter-label">发布状态</span>
-          <el-select v-model="query.status" class="filter-select" placeholder="全部状态">
-            <el-option label="全部状态" value="" />
-            <el-option label="已发布" value="PUBLISHED" />
-            <el-option label="草稿" value="DRAFT" />
-            <el-option label="已下线" value="OFFLINE" />
-          </el-select>
-        </div>
-        <el-button type="primary" @click="onSearch"><el-icon><Search /></el-icon>&nbsp;查询</el-button>
-        <el-button class="reset-btn" @click="onReset"><el-icon><Refresh /></el-icon>&nbsp;重置</el-button>
-        <span class="filter-hint">后端公告列表只支持按状态筛选(参数 page/page_size/status), 标题检索与发布时间区间未提供, 故不设这两个输入框</span>
-      </div>
-    </div>
-
-    <!-- 两栏：列表 + 详情表单 -->
-    <div class="main-cols">
-      <!-- 左：公告列表 -->
-      <div class="table-card">
-        <div class="list-head">
-          <div class="list-title">
-            <svg class="horn-icon" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M3 10v4a1 1 0 0 0 1 1h2l4 4.5V5.5L6 10H4a1 1 0 0 0-1 0zm12.5-2.8a6 6 0 0 1 0 9.6l-1.2-1.6a4 4 0 0 0 0-6.4l1.2-1.6zM18 4a9 9 0 0 1 0 16l-1-1.7a7 7 0 0 0 0-12.6L18 4z" transform="translate(-1 0) scale(.96)"/>
-            </svg>
-            <span>公告列表</span>
-          </div>
-          <div class="list-actions">
-            <el-button type="primary" @click="onCreate"><el-icon><Plus /></el-icon>&nbsp;新增公告</el-button>
-            <el-button class="ghost-btn" :disabled="!selected.length" @click="onBatchOffline"><el-icon><Delete /></el-icon>&nbsp;批量下线</el-button>
-          </div>
-        </div>
-
-        <el-table v-loading="loading" :data="rows" class="ann-table" @selection-change="onSelectionChange">
-          <el-table-column type="selection" width="38" />
-          <el-table-column prop="index" label="序号" width="44" />
-          <el-table-column prop="title" label="公告标题" min-width="170">
-            <template #default="{ row }">
-              <span class="row-title">{{ row.title }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="优先级" width="72" align="center">
-            <template #default="{ row }">
-              <span class="status-tag" :class="row.priorityClass">{{ row.priorityCn }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="发布人" width="86" align="center">
-            <template #default="{ row }">{{ row.publisher_name || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="发布时间" width="124">
-            <template #default="{ row }">{{ fmtTime(row.publish_time) }}</template>
-          </el-table-column>
-          <el-table-column label="有效期至" width="100">
-            <template #default="{ row }">{{ fmtDate(row.expire_time) }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="72" align="center">
-            <template #default="{ row }">
-              <span class="status-tag" :class="row.statusClass">{{ row.statusCn }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="150" align="center">
-            <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="onView(row)">查看</el-button>
-              <el-button link type="primary" size="small" @click="onEdit(row)">编辑</el-button>
-              <el-button v-if="row.status === 'DRAFT'" link type="primary" size="small" @click="onPublish(row)">发布</el-button>
-              <el-button v-if="row.status === 'OFFLINE'" link type="success" size="small" @click="onRelist(row)">重新上线</el-button>
-              <el-button v-if="row.status === 'PUBLISHED'" link type="danger" size="small" @click="onOffline(row)">下线</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-
-        <div class="pagination-bar">
-          <span class="page-total">共 {{ total }} 条数据</span>
-          <div class="pager-group">
-            <el-select v-model="pageSize" size="small" class="page-size" @change="onPageSizeChange">
-              <el-option label="10条/页" :value="10" />
-              <el-option label="20条/页" :value="20" />
-            </el-select>
-            <el-pagination
-              v-model:current-page="page" :page-size="pageSize" :total="total"
-              background layout="prev, pager, next, jumper" class="pager" @current-change="load"
-            />
-          </div>
-        </div>
-      </div>
-
-      <!-- 右：公告详情表单 -->
-      <div class="detail-card">
-        <div class="list-title">
-          <Document class="doc-icon" />
-          <span>{{ editingId ? '编辑公告' : '新增公告' }}</span>
-        </div>
-        <el-form label-position="left" label-width="82px" class="detail-form">
-          <el-form-item required>
-            <template #label>公告标题</template>
-            <el-input v-model="form.title" placeholder="请输入公告标题" maxlength="255">
-              <template #suffix><span class="counter">{{ form.title.length }}/255</span></template>
-            </el-input>
-          </el-form-item>
-          <el-form-item required>
-            <template #label>优先级</template>
-            <el-select v-model="form.priority" placeholder="请选择优先级" style="width: 100%">
-              <el-option label="普通" value="NORMAL" />
-              <el-option label="重要" value="IMPORTANT" />
-              <el-option label="紧急" value="URGENT" />
-            </el-select>
-          </el-form-item>
-          <el-form-item>
-            <template #label>保存状态</template>
-            <el-radio-group v-model="form.status">
-              <el-radio value="DRAFT" :disabled="draftDisabled">草稿（DRAFT）</el-radio>
-              <el-radio value="PUBLISHED">立即发布（PUBLISHED）</el-radio>
-            </el-radio-group>
-          </el-form-item>
-          <el-form-item required>
-            <template #label>公告内容</template>
-            <div class="editor">
-              <el-input
-                v-model="form.content" type="textarea" :rows="6"
-                placeholder="请输入公告内容..." maxlength="5000"
-              />
-              <div class="editor-counter">{{ form.content.length }}/5000</div>
-            </div>
-          </el-form-item>
-          <el-form-item>
-            <template #label>有效期至</template>
-            <el-date-picker
-              v-model="form.expireTime" type="date" format="YYYY-MM-DD"
-              value-format="YYYY-MM-DD" placeholder="留空表示长期有效" style="width: 100%"
-            />
-          </el-form-item>
-          <el-form-item v-if="editingId">
-            <template #label>发布时间</template>
-            <span class="readonly-value">{{ fmtTime(editingPublishTime) }}（发布时自动记录）</span>
-          </el-form-item>
-        </el-form>
-        <div class="form-hint">
-          已发布或已下线的公告不可退回草稿，可在列表中执行「下线」或「重新上线」。
-        </div>
-        <div class="detail-footer">
-          <el-button class="ghost-btn" @click="onCancel">取消</el-button>
-          <el-button type="primary" :loading="submitting" :disabled="form.status === 'DRAFT' && draftDisabled" @click="onSubmit(form.status)">
-            {{ submitLabel }}
-          </el-button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 查看弹窗 -->
-    <el-dialog v-model="viewVisible" :title="viewing?.title" width="560px">
-      <el-descriptions :column="2" border>
-        <el-descriptions-item label="优先级">{{ viewing?.priorityCn }}</el-descriptions-item>
-        <el-descriptions-item label="状态">{{ viewing?.statusCn }}</el-descriptions-item>
-        <el-descriptions-item label="发布人">{{ viewing?.publisher_name || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="发布时间">{{ fmtTime(viewing?.publish_time) }}</el-descriptions-item>
-        <el-descriptions-item label="有效期至">{{ fmtDate(viewing?.expire_time) }}</el-descriptions-item>
-      </el-descriptions>
-      <p class="view-content">{{ viewing?.content }}</p>
-    </el-dialog>
-  </div>
-</template>
-
 <script setup lang="ts">
-import MetricStrip from '@/components/MetricStrip.vue'
-import { Document, Promotion, EditPen, CircleClose } from '@element-plus/icons-vue'
-/**
- * 公告管理: 已接线后端 /admin/announcements(GET/POST/PUT/DELETE)。
- * 契约要点:
- *  - 列表参数只有 page / page_size / status(DRAFT|PUBLISHED|OFFLINE), 返回 {items,total};
- *  - POST/PUT 接受 status: 'DRAFT' | 'PUBLISHED'(缺省 PUBLISHED);
- *  - PUT 不允许把已发布改回草稿(40003), DELETE = 下线(transition offline), 不是物理删除;
- *  - 后端公告模型只有 title/content/priority/expire_time/status/publisher_name/publish_time,
- *    所以页面不展示 type(公告类型) / views(阅读量) / scope(发布范围) 这些后端不存在的字段。
- */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { announcementApi, type AnnouncementPayload } from '@/api/common'
+import { Plus, Search } from '@element-plus/icons-vue'
+import AnnouncementArticle from '@/components/AnnouncementArticle.vue'
+import PageSelection from '@/components/PageSelection.vue'
+import RecordTable from '@/components/RecordTable.vue'
+import StatusFilters from '@/components/StatusFilters.vue'
+import { announcementApi, type AnnouncementItem as AnnRow, type AnnouncementPayload } from '@/api/common'
 
-const STATUS_CN: Record<string, string> = { DRAFT: '草稿', PUBLISHED: '已发布', OFFLINE: '已下线' }
-const STATUS_CLASS: Record<string, string> = { DRAFT: 's-draft', PUBLISHED: 's-published', OFFLINE: 's-offline' }
-const PRIORITY_CN: Record<string, string> = { NORMAL: '普通', IMPORTANT: '重要', URGENT: '紧急' }
-const PRIORITY_CLASS: Record<string, string> = { NORMAL: 'p-normal', IMPORTANT: 'p-important', URGENT: 'p-urgent' }
-
-interface AnnRow {
-  id: number
-  title: string
-  content: string
-  priority: string
-  status: string
-  publisher_name: string | null
-  publish_time: string | null
-  expire_time: string | null
-  index?: number
-  statusCn?: string
-  statusClass?: string
-  priorityCn?: string
-  priorityClass?: string
-}
-
+const STATUS_CN = { DRAFT: '草稿', PUBLISHED: '已发布', OFFLINE: '已下线' }
 const rows = ref<AnnRow[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
 const loading = ref(false)
 const selected = ref<AnnRow[]>([])
-
-const query = reactive({ status: '' })
-const counts = reactive({ all: 0, published: 0, draft: 0, offline: 0 })
-
+const published = computed(() => rows.value.filter(row => row.status === 'PUBLISHED'))
+const editVisible = ref(false)
+const query = reactive({ status: '', priority: '', keyword: '' })
+const counts = ref<Record<string, number>>({})
+const tabs = computed(() => [
+  { label: '全部', value: '', count: Object.values(counts.value).reduce((sum, count) => sum + count, 0) },
+  ...['PUBLISHED', 'DRAFT', 'OFFLINE'].map(value => ({
+    label: STATUS_CN[value as keyof typeof STATUS_CN], value, count: counts.value[value] ?? 0,
+  })),
+])
 const fmtTime = (v?: string | null) => (v ? v.replace('T', ' ').slice(0, 16) : '—')
 const fmtDate = (v?: string | null) => (v ? v.slice(0, 10) : '—')
 
-/* 统计卡全部来自后端计数(不再写死"较去年 +20%"这类假趋势) */
-const statCards = computed(() => {
-  const base = counts.all || 0
-  const pct = (n: number) => (base ? Math.round((n / base) * 100) : 0)
-  return [
-    { label: '公告总数', value: base, icon: Document },
-    { label: '已发布', value: counts.published, icon: Promotion, tone: 'ok', ratio: pct(counts.published) },
-    { label: '草稿', value: counts.draft, icon: EditPen, tone: 'warn', ratio: pct(counts.draft) },
-    { label: '已下线', value: counts.offline, icon: CircleClose, tone: 'alert', ratio: pct(counts.offline) },
-  ]
-})
-
-async function load() {
+let sequence = 0
+let timer: ReturnType<typeof setTimeout>
+async function refresh() {
+  clearTimeout(timer)
+  const request = ++sequence
   loading.value = true
   try {
-    const res = await announcementApi.adminList({
-      page: page.value, page_size: pageSize.value, status: query.status || undefined,
+    const { data } = await announcementApi.adminList({
+      page: page.value, page_size: pageSize.value, status: query.status || undefined, include_counts: true,
+      priority: query.priority || undefined, keyword: query.keyword.trim() || undefined,
     })
-    const data: any = res.data ?? {}
-    const start = (page.value - 1) * pageSize.value
-    rows.value = ((data.items ?? []) as AnnRow[]).map((r, i) => ({
-      ...r,
-      index: start + i + 1,
-      statusCn: STATUS_CN[r.status] || r.status,
-      statusClass: STATUS_CLASS[r.status] || 's-offline',
-      priorityCn: PRIORITY_CN[r.priority] || r.priority,
-      priorityClass: PRIORITY_CLASS[r.priority] || 'p-normal',
-    }))
-    total.value = data.total ?? 0
-  } finally { loading.value = false }
+    if (request !== sequence) return
+    if (!data.items.length && page.value > 1) {
+      page.value = Math.max(1, Math.ceil(data.total / pageSize.value))
+      await refresh()
+      return
+    }
+    rows.value = data.items
+    counts.value = data.status_counts ?? {}
+    total.value = data.total
+  } catch {
+    if (request !== sequence) return
+    rows.value = []
+    counts.value = {}
+    total.value = 0
+  } finally { if (request === sequence) loading.value = false }
 }
-
-async function loadCounts() {
-  const statuses = ['', 'PUBLISHED', 'DRAFT', 'OFFLINE']
-  const results = await Promise.all(statuses.map((s) =>
-    announcementApi.adminList({ page: 1, page_size: 1, status: s || undefined })))
-  counts.all = (results[0].data as any)?.total ?? 0
-  counts.published = (results[1].data as any)?.total ?? 0
-  counts.draft = (results[2].data as any)?.total ?? 0
-  counts.offline = (results[3].data as any)?.total ?? 0
+function onSearch() { page.value = 1; refresh() }
+function scheduleSearch() {
+  sequence++
+  clearTimeout(timer)
+  timer = setTimeout(onSearch, 300)
 }
-
-async function refresh() { await Promise.all([load(), loadCounts()]) }
-
-function onSearch() { page.value = 1; load() }
-function onReset() { query.status = ''; page.value = 1; load() }
-function onPageSizeChange() { page.value = 1; load() }
-function onSelectionChange(sel: AnnRow[]) { selected.value = sel }
+onScopeDispose(() => { sequence++; clearTimeout(timer) })
 
 async function confirmAction(message: string, title: string, type: 'warning' | 'info' = 'warning') {
   try {
@@ -288,6 +86,11 @@ function payload(status: 'DRAFT' | 'PUBLISHED', row?: AnnRow): AnnouncementPaylo
 }
 
 async function onPublish(row: AnnRow) {
+  if (row.expire_time && new Date(row.expire_time).getTime() <= Date.now()) {
+    onEdit(row)
+    ElMessage.warning('请先更新已过期的有效期，再发布公告')
+    return
+  }
   if (!(await confirmAction(`确定发布「${row.title}」吗？发布后学生端立即可见。`, '发布确认', 'info'))) return
   await announcementApi.update(row.id, payload('PUBLISHED', row))
   ElMessage.success('公告已发布')
@@ -295,6 +98,11 @@ async function onPublish(row: AnnRow) {
 }
 
 async function onRelist(row: AnnRow) {
+  if (row.expire_time && new Date(row.expire_time).getTime() <= Date.now()) {
+    onEdit(row)
+    ElMessage.warning('请先更新已过期的有效期，再发布公告')
+    return
+  }
   if (!(await confirmAction(`确定重新上线「${row.title}」吗？上线后学生端可再次看到。`, '上线确认', 'info'))) return
   await announcementApi.update(row.id, payload('PUBLISHED', row))
   ElMessage.success('公告已重新上线')
@@ -309,17 +117,27 @@ async function onOffline(row: AnnRow) {
   await refresh()
 }
 
+const takingDown = ref(false)
 async function onBatchOffline() {
-  if (!selected.value.length) return
-  const targets = selected.value.filter((r) => r.status !== 'OFFLINE')
-  if (!targets.length) { ElMessage.warning('选中的公告都已下线'); return }
-  if (!(await confirmAction(`确定下线选中的 ${targets.length} 条公告吗？下线后不再对学生可见，可重新上线。`, '批量下线'))) return
-  for (const r of targets) await announcementApi.remove(r.id)
-  ElMessage.success(`已下线 ${targets.length} 条公告`)
-  await refresh()
+  if (takingDown.value) return
+  const targets = selected.value.filter(row => row.status === 'PUBLISHED')
+  if (!targets.length) return
+  if (!(await confirmAction(`确定下线选中的 ${targets.length} 条公告吗？下线后不再公开，可重新上线。`, '批量下线'))) return
+  takingDown.value = true
+  try {
+    let succeeded = 0
+    for (const item of targets) {
+      try {
+        await announcementApi.remove(item.id)
+        succeeded++
+      } catch { /* 单条失败由请求层提示，继续处理其余公告。 */ }
+    }
+    if (succeeded === targets.length) ElMessage.success(`已下线 ${succeeded} 条公告`)
+    else ElMessage.warning(`已下线 ${succeeded} 条，${targets.length - succeeded} 条未成功`)
+    await refresh()
+  } finally { takingDown.value = false }
 }
 
-/* ---------- 右侧表单 ---------- */
 const form = reactive({
   title: '',
   content: '',
@@ -353,7 +171,7 @@ function resetForm() {
 
 function onCreate() {
   resetForm()
-  ElMessage.info('请在右侧填写新公告')
+  editVisible.value = true
 }
 
 function onEdit(row: AnnRow) {
@@ -366,10 +184,9 @@ function onEdit(row: AnnRow) {
   editingId.value = row.id
   editingStatus.value = row.status
   editingPublishTime.value = row.publish_time
-  ElMessage.success('已载入公告，请在右侧编辑')
+  editVisible.value = true
 }
 
-function onCancel() { resetForm() }
 
 const submitting = ref(false)
 async function onSubmit(status: 'DRAFT' | 'PUBLISHED') {
@@ -378,6 +195,10 @@ async function onSubmit(status: 'DRAFT' | 'PUBLISHED') {
   if (form.content.trim().length < 2) { ElMessage.warning('公告内容至少 2 个字'); return }
   if (editingId.value && status === 'DRAFT' && editingStatus.value !== 'DRAFT') {
     ElMessage.warning('已发布/已下线的公告不能退回草稿，请改用「下线」')
+    return
+  }
+  if (status === 'PUBLISHED' && form.expireTime && new Date(form.expireTime + 'T23:59:59').getTime() <= Date.now()) {
+    ElMessage.warning('公告有效期已过，请修改日期或清空有效期')
     return
   }
   submitting.value = true
@@ -390,6 +211,7 @@ async function onSubmit(status: 'DRAFT' | 'PUBLISHED') {
       await announcementApi.create(body)
       ElMessage.success(status === 'DRAFT' ? '草稿已保存' : '公告已发布')
     }
+    editVisible.value = false
     resetForm()
     await refresh()
   } catch {
@@ -408,8 +230,7 @@ function onView(row: AnnRow) {
 }
 
 onMounted(() => {
-  load()
-  loadCounts()
+  refresh()
   const rawDraft = sessionStorage.getItem('ai_announcement_draft')
   if (rawDraft) {
     sessionStorage.removeItem('ai_announcement_draft')
@@ -422,234 +243,149 @@ onMounted(() => {
       form.content = String(parsed.content || '').slice(0, 5000)
       form.priority = parsed.priority === 'URGENT' || parsed.priority === 'IMPORTANT' ? parsed.priority : 'IMPORTANT'
       form.status = 'DRAFT'
+      editVisible.value = true
       ElMessage.info('已带入 AI 助手拟定的公告草稿，请核对修改后再保存或发布')
     } catch { /* 忽略格式异常 */ }
   }
 })
 </script>
 
+<template>
+  <div class="ann-page">
+    <header class="workspace-heading has-actions">
+      <div>
+        <h1>公告管理</h1>
+        <p>管理全校通知，保存草稿后可以继续编辑。</p>
+      </div>
+      <div class="workspace-actions">
+        <el-button @click="$router.push('/announcements')">查看公告中心</el-button>
+        <el-button type="primary" :icon="Plus" @click="onCreate">新增公告</el-button>
+      </div>
+    </header>
+
+    <div class="table-card">
+      <StatusFilters label="发布状态" :options="tabs" :value="query.status" @change="query.status = $event; onSearch()" />
+      <div class="record-tools">
+        <el-input v-model="query.keyword" aria-label="公告标题或内容" placeholder="搜索标题或公告内容"
+                  :prefix-icon="Search" clearable @input="scheduleSearch" @keyup.enter="onSearch" @clear="onSearch" />
+        <el-select v-model="query.priority" aria-label="优先级" placeholder="全部优先级" clearable @change="onSearch">
+          <el-option label="普通" value="NORMAL" />
+          <el-option label="重要" value="IMPORTANT" />
+          <el-option label="紧急" value="URGENT" />
+        </el-select>
+        <PageSelection v-model="selected" :rows="published" label="全选本页已发布公告" class="tool-end" :disabled="takingDown || loading" />
+        <el-button v-if="published.length" plain type="danger" :loading="takingDown" :disabled="!selected.length || loading" @click="onBatchOffline">批量下线</el-button>
+      </div>
+      <RecordTable label="公告管理" :rows="rows" :loading="loading" row-key="id" empty="暂无符合条件的公告"
+        :columns="[
+          { field: 'title', label: '公告标题', placement: 'title' },
+          { field: 'priority', label: '优先级', width: '10%' },
+          { field: 'publish_time', label: '发布时间', width: '15%' },
+          { field: 'expire_time', label: '有效期至', width: '12%' },
+          { field: 'status', label: '状态', width: '10%', placement: 'status' },
+          { field: 'actions', label: '操作', width: '20%', placement: 'actions' },
+        ]">
+        <template #title="{ row }">
+          <div class="notice-title">
+            <input v-if="row.status === 'PUBLISHED'" v-model="selected" type="checkbox" :value="row" :aria-label="'选择' + row.title" :disabled="takingDown || loading" />
+            <div>
+              <button type="button" @click="onView(row)">{{ row.title }}</button>
+              <small>{{ row.publisher_name || '发布人未登记' }}</small>
+            </div>
+          </div>
+        </template>
+        <template #priority="{ row }">
+          <el-tag :type="row.priority === 'URGENT' ? 'danger' : row.priority === 'IMPORTANT' ? 'warning' : 'info'" size="small">{{ row.priority_cn }}</el-tag>
+        </template>
+        <template #publish_time="{ row }">
+          {{ fmtTime(row.publish_time) }}
+        </template>
+        <template #expire_time="{ row }">
+          {{ row.expire_time ? fmtDate(row.expire_time) : '长期有效' }}
+        </template>
+        <template #status="{ row }">
+          <el-tag :type="row.status === 'PUBLISHED' ? 'success' : row.status === 'DRAFT' ? 'warning' : 'info'" size="small">{{ STATUS_CN[row.status] }}</el-tag>
+        </template>
+        <template #actions="{ row }">
+          <el-button link type="primary" size="small" @click="onView(row)">查看</el-button>
+          <el-button link type="primary" size="small" @click="onEdit(row)">编辑</el-button>
+          <el-button v-if="row.status === 'DRAFT'" link type="primary" size="small" @click="onPublish(row)">发布</el-button>
+          <el-button v-if="row.status === 'OFFLINE'" link type="success" size="small" @click="onRelist(row)">重新上线</el-button>
+          <el-button v-if="row.status === 'PUBLISHED'" :disabled="takingDown" link type="danger" size="small" @click="onOffline(row)">下线</el-button>
+        </template>
+      </RecordTable>
+      <el-pagination v-if="total > 10" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="[10, 20, 50]"
+                     :total="total" layout="total, sizes, prev, pager, next" :pager-count="5" @current-change="refresh" @size-change="onSearch" />
+    </div>
+
+    <el-drawer v-model="editVisible" size="min(540px, 100vw)" :title="editingId ? '编辑公告' : '新增公告'"
+               :close-on-click-modal="false" :close-on-press-escape="!submitting" :show-close="!submitting" @closed="resetForm">
+      <el-form label-position="top" :disabled="submitting" class="detail-form">
+        <el-form-item required>
+          <template #label>公告标题</template>
+          <el-input v-model="form.title" placeholder="请输入公告标题" maxlength="255">
+            <template #suffix><span class="counter">{{ form.title.length }}/255</span></template>
+          </el-input>
+        </el-form-item>
+        <el-form-item required>
+          <template #label>优先级</template>
+          <el-select v-model="form.priority" placeholder="请选择优先级" style="width: 100%">
+            <el-option label="普通" value="NORMAL" />
+            <el-option label="重要" value="IMPORTANT" />
+            <el-option label="紧急" value="URGENT" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <template #label>保存状态</template>
+          <el-radio-group v-model="form.status">
+            <el-radio value="DRAFT" :disabled="draftDisabled">存为草稿</el-radio>
+            <el-radio value="PUBLISHED">立即发布</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item required>
+          <template #label>公告内容</template>
+          <div class="editor">
+            <el-input
+              v-model="form.content" type="textarea" :rows="8"
+              placeholder="请输入公告内容" maxlength="5000"
+            />
+            <div class="editor-counter">{{ form.content.length }}/5000</div>
+          </div>
+        </el-form-item>
+        <el-form-item>
+          <template #label>有效期至</template>
+          <el-date-picker
+            v-model="form.expireTime" type="date" format="YYYY-MM-DD"
+            value-format="YYYY-MM-DD" placeholder="留空表示长期有效" style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item v-if="editingId">
+          <template #label>发布时间</template>
+          <span class="readonly-value">{{ fmtTime(editingPublishTime) }}（发布时自动记录）</span>
+        </el-form-item>
+      </el-form>
+
+      <p v-if="draftDisabled" class="form-hint">已发布或已下线的公告不可退回草稿，可在列表中下线或重新上线。</p>
+      <template #footer>
+        <el-button :disabled="submitting" @click="editVisible = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" :disabled="form.status === 'DRAFT' && draftDisabled" @click="onSubmit(form.status)">
+          {{ submitLabel }}
+        </el-button>
+      </template>
+    </el-drawer>
+
+    <el-dialog v-model="viewVisible" :title="viewing ? '公告预览 · ' + STATUS_CN[viewing.status] : '公告预览'" width="min(760px, 96vw)">
+      <AnnouncementArticle v-if="viewing" :notice="viewing" />
+    </el-dialog>
+  </div>
+</template>
+
 <style scoped>
-/* 筛选区 */
-.filter-card {
-  background: #fff;
-  border-radius: 8px;
-  padding: 10px 14px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-  margin-bottom: 12px;
-}
-.filter-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.filter-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.filter-item.grow { flex: 1; min-width: 0; }
-.filter-label {
-  font-size: 13px;
-  color: var(--gx-text-body);
-  white-space: nowrap;
-}
-.filter-input { width: 190px; }
-.filter-select { width: 118px; }
-.filter-date { width: 240px; }
-.filter-hint {
-  font-size: 11.5px;
-  color: var(--gx-text-sub);
-}
-.reset-btn { border: 1px solid var(--gx-border); color: var(--gx-text-main); }
-
-/* 两栏 */
-.main-cols {
-  display: flex;
-  gap: 12px;
-  align-items: stretch;
-}
-@media (max-width: 1100px) {
-  .main-cols {
-    flex-direction: column;
-  }
-  .detail-card {
-    width: 100% !important;
-  }
-}
-.table-card {
-  flex: 1;
-  min-width: 0;
-  background: #fff;
-  border-radius: 8px;
-  padding: 8px 14px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-}
-.list-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 0 10px;
-}
-.list-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--gx-text-main);
-}
-.horn-icon { width: 18px; height: 18px; color: var(--gx-primary); }
-.doc-icon { width: 17px; height: 17px; color: var(--gx-primary); }
-.list-actions { display: flex; gap: 8px; }
-.ghost-btn { border: 1px solid var(--gx-border); color: var(--gx-text-main); }
-
-.ann-table :deep(thead th) {
-  background: #f0f6ff;
-  color: var(--gx-text-main);
-  font-weight: 600;
-  font-size: 12px;
-  padding: 6px 0;
-}
-.ann-table :deep(td) {
-  font-size: 12px;
-  color: var(--gx-text-body);
-  padding: 5px 0;
-}
-.ann-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
-.ann-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
-.ann-table :deep(.el-button + .el-button) { margin-left: 6px; }
-.row-title { color: var(--gx-text-main); font-weight: 500; word-break: break-word; }
-
-/* 状态 / 优先级药丸 */
-.status-tag {
-  display: inline-block;
-  padding: 2px 10px;
-  border-radius: 10px;
-  font-size: 11px;
-  line-height: 18px;
-}
-.s-published { color: var(--gx-primary); background: var(--gx-primary-light); }
-.s-draft { color: var(--gx-warning); background: var(--gx-warning-bg); }
-.s-offline { color: var(--gx-text-sub); background: var(--gx-page-bg); }
-.p-normal { color: var(--gx-text-body); background: var(--gx-page-bg); }
-.p-important { color: var(--gx-warning); background: var(--gx-warning-bg); }
-.p-urgent { color: var(--gx-danger); background: var(--gx-danger-bg); }
-
-/* 分页 */
-.pagination-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 4px 2px;
-}
-.pager-group {
-  display: flex;
-  align-items: center;
-}
-.page-total {
-  font-size: 12px;
-  color: var(--gx-text-sub);
-  margin-right: 12px;
-}
-.page-size { width: 96px; margin-right: 12px; }
-
-/* 右侧详情表单 */
-.detail-card {
-  width: 368px;
-  flex-shrink: 0;
-  background: #fff;
-  border-radius: 8px;
-  padding: 14px 16px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-  display: flex;
-  flex-direction: column;
-}
-.detail-form { flex: 1; }
-.detail-form :deep(.el-form-item__label) {
-  font-size: 13px;
-  color: var(--gx-text-body);
-  font-weight: 500;
-  white-space: nowrap;
-}
-.detail-form :deep(.el-checkbox) {
-  margin-right: 10px;
-  height: auto;
-}
-.detail-form :deep(.el-checkbox__label) {
-  font-size: 12px;
-  padding-left: 5px;
-}
-.counter {
-  font-size: 11px;
-  color: var(--gx-text-sub);
-}
-.readonly-value {
-  font-size: 12px;
-  color: #6b7b90;
-  line-height: 1.6;
-}
-.form-hint {
-  font-size: 11.5px;
-  color: #b07b2c;
-  background: #fdf5e8;
-  border: 1px solid #f4e3c4;
-  border-radius: 6px;
-  padding: 6px 8px;
-  line-height: 1.6;
-  margin-bottom: 8px;
-}
-.editor {
-  width: 100%;
-  border: 1px solid var(--gx-border);
-  border-radius: 4px;
-  overflow: hidden;
-}
-.editor-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  background: var(--gx-surface-subtle);
-  border-bottom: 1px solid #e4e9f0;
-  font-size: 11px;
-  color: var(--gx-text-body);
-}
-.et-item { cursor: pointer; white-space: nowrap; }
-.et-sep {
-  width: 1px;
-  height: 12px;
-  background: #dde5f0;
-}
-.editor :deep(.el-textarea__inner) {
-  border: none;
-  box-shadow: none;
-  resize: none;
-  font-size: 12.5px;
-}
-.editor-counter {
-  text-align: right;
-  font-size: 11px;
-  color: var(--gx-text-sub);
-  padding: 3px 8px;
-  background: #fafbfd;
-  border-top: 1px solid var(--gx-border);
-}
-.detail-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  padding-top: 6px;
-  border-top: 1px solid var(--gx-border);
-}
-
-.view-content {
-  margin: 14px 0 0;
-  line-height: 1.8;
-  color: #4a5a70;
-  background: var(--gx-surface-subtle);
-  border-radius: 6px;
-  padding: 12px;
-  white-space: pre-wrap;
-}
+.notice-title { display: flex; gap: 10px; align-items: flex-start; }
+.notice-title input { width: 16px; height: 16px; flex: none; margin: 3px 0; cursor: pointer; accent-color: var(--gx-iris); }
+.notice-title button { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.notice-title button:hover { color: var(--gx-link); }
+.editor { width: 100%; }
+.counter, .editor-counter, .form-hint, .readonly-value { color: var(--gx-text-sub); font-size: 13px; line-height: 1.6; }
+.editor-counter { text-align: right; margin-top: 5px; }
 </style>
