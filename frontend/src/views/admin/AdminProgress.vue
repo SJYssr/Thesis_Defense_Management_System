@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import StatusFilters from '@/components/StatusFilters.vue'
+import RecordTable from '@/components/RecordTable.vue'
+import { academicYear, loadPublicConfig } from '@/stores/app'
+import { csvCell } from '@/utils/csv'
 import MetricStrip from '@/components/MetricStrip.vue'
 import { User, CircleCheck, Clock, Warning, Medal } from '@element-plus/icons-vue'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
@@ -9,13 +13,14 @@ import { downloadBlob } from '@/utils/download'
 import type { OverdueScanResult } from '@/types/api'
 
 interface Option { id: number; name: string; college_id?: number }
-interface ProgressRow { student_id: number; student_name: string; student_no: string; college_name: string | null; major_name: string | null; topic_title: string | null; teacher_name: string | null; current_stage: string; current_stage_cn: string; progress_percent: number; risk_level: string; risk_reason: string | null; updated_at: string | null; academic_year: string | null }
+interface ProgressRow { student_id: number; student_name: string; student_no: string; college_name: string | null; major_name: string | null; topic_title: string | null; teacher_name: string | null; completed_at: string | null; current_stage: string; current_stage_cn: string; progress_percent: number; risk_level: string; risk_reason: string | null; updated_at: string | null; academic_year: string | null }
 const loading = ref(false)
 const rows = ref<ProgressRow[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
-const selected = ref<ProgressRow[]>([])
+const checked = ref<number[]>([])
+watch(rows, () => { checked.value = [] }, { flush: 'sync' })
 const summary = ref<any>({ student_total: 0, process_total: 0, not_started: 0, normal: 0, warning: 0, high: 0, completed: 0, stages: [], trend: [] })
 const filters = ref<{ years: string[]; colleges: Option[]; majors: Option[]; teachers: Option[] }>({ years: [], colleges: [], majors: [], teachers: [] })
 const query = reactive({ year: '', collegeId: undefined as number | undefined, majorId: undefined as number | undefined,
@@ -35,13 +40,16 @@ const tabs = computed(() => [
   { label: '进度滞后', value: 'WARNING', count: summary.value.warning },
   { label: '严重滞后', value: 'HIGH', count: summary.value.high },
   { label: '已完成', value: 'COMPLETED', count: summary.value.completed },
-])
+].map(item => ({
+  ...item,
+  count: applied.value.collegeId || applied.value.majorId || applied.value.teacherId || applied.value.student ? null : item.count,
+})))
 const distribution = computed(() => [
-  { name: '正常', value: summary.value.normal, color: '#2e97fe' },
-  { name: '进度滞后', value: summary.value.warning, color: '#f59e0b' },
-  { name: '严重滞后', value: summary.value.high, color: '#ef4444' },
-  { name: '已完成', value: summary.value.completed, color: '#8b5cf6' },
-  { name: '未开始', value: summary.value.not_started, color: '#b8c4d4' },
+  { name: '正常', value: summary.value.normal, color: '#4556db' },
+  { name: '进度滞后', value: summary.value.warning, color: '#f3a35c' },
+  { name: '严重滞后', value: summary.value.high, color: '#d05a6c' },
+  { name: '已完成', value: summary.value.completed, color: '#9274d9' },
+  { name: '未开始', value: summary.value.not_started, color: '#d5dced' },
 ])
 const detail = ref<ProgressRow | null>(null)
 const detailVisible = ref(false)
@@ -110,33 +118,45 @@ const drawCharts = usePageCharts(chartOn => {
     xAxis: { type: 'category', data: summary.value.stages.map((s: any) => s.name), axisLabel: { fontSize: 10 } },
     yAxis: { type: 'value', minInterval: 1 },
     series: [{ type: 'bar', barMaxWidth: 24, data: summary.value.stages.map((s: any, i: number) => ({
-      value: s.value, itemStyle: { color: ['#2e97fe', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6'][i], borderRadius: [4, 4, 0, 0] } })) }] })
-  chartOn(distChartRef.value)?.setOption({ tooltip: { trigger: 'item' }, series: [{ type: 'pie', radius: ['55%', '78%'],
+      value: s.value, itemStyle: { color: ['#4556db', '#50c2a6', '#f3a35c', '#d05a6c', '#9274d9'][i], borderRadius: [4, 4, 0, 0] } })) }] })
+  chartOn(distChartRef.value)?.setOption({ tooltip: { trigger: 'item' }, series: [{ type: 'pie', radius: ['66%', '81%'], padAngle: 2, stillShowZeroSum: false,
     label: { show: false }, data: distribution.value.map(d => ({ name: d.name, value: d.value, itemStyle: { color: d.color } })) }] })
   chartOn(trendChartRef.value)?.setOption({ grid: { left: 35, right: 10, top: 22, bottom: 38 }, tooltip: { trigger: 'axis' },
     xAxis: { type: 'category', data: summary.value.trend.map((d: any) => d.date.slice(5)), axisLabel: { fontSize: 10 } },
     yAxis: { type: 'value', minInterval: 1 },
     series: [{ type: 'line', smooth: true, data: summary.value.trend.map((d: any) => d.value),
-      itemStyle: { color: '#2e97fe' }, areaStyle: { color: 'rgba(46,151,254,.12)' } }] })
+      itemStyle: { color: '#4556db' }, areaStyle: { color: 'rgba(69,86,219,.11)' } }] })
 })
 function params(extra: Record<string, unknown> = {}) {
   return { page: page.value, page_size: pageSize.value, academic_year: applied.value.year || undefined,
     college_id: applied.value.collegeId, major_id: applied.value.majorId, teacher_id: applied.value.teacherId,
     student: applied.value.student || undefined, risk_level: applied.value.status || undefined, ...extra }
 }
+let latestList = 0
 async function load() {
+  const request = ++latestList
   loading.value = true
-  try { const res = await progressApi.adminList(params()); rows.value = res.data.items || []; total.value = res.data.total || 0 }
-  finally { loading.value = false }
+  try {
+    const res = await progressApi.adminList(params())
+    if (request !== latestList) return
+    rows.value = res.data.items || []
+    total.value = res.data.total || 0
+  } finally {
+    if (request === latestList) loading.value = false
+  }
 }
+let latestSummary = 0
 async function loadSummary() {
-  // P7-B: 不传 academic_year 时后端按当前学年(academic_year_for)统计, 不再全学年累计
-  const res = await progressApi.adminSummary(query.year || undefined)
+  const request = ++latestSummary
+  const res = await progressApi.adminSummary(applied.value.year || undefined)
+  if (request !== latestSummary) return
   summary.value = res.data
   await nextTick()
   await drawCharts()
 }
 async function search() {
+  query.year ||= academicYear.value
+  query.status ||= ''
   applied.value = { ...query }
   if (page.value !== 1) {
     page.value = 1
@@ -167,7 +187,7 @@ async function runOverdueScan() {
     await Promise.all([load(), loadSummary()])
   } finally { scanning.value = false }
 }
-async function reset() { Object.assign(query, { year: filters.value.years[0] || '', collegeId: undefined, majorId: undefined,
+async function reset() { Object.assign(query, { year: academicYear.value || filters.value.years[0] || '', collegeId: undefined, majorId: undefined,
   teacherId: undefined, student: '', status: '' }); await search() }
 async function chooseTab(value: string) { query.status = value; await search() }
 watch(pageSize, () => {
@@ -176,13 +196,10 @@ watch(pageSize, () => {
 })
 watch(page, () => { load() })
 watch(() => query.collegeId, () => { query.majorId = undefined })
-function statusLabel(row: ProgressRow) { return row.current_stage === 'COMPLETED' ? '已完成' :
+function statusLabel(row: ProgressRow) { return row.completed_at ? '已完成' :
   row.risk_level === 'HIGH' ? '严重滞后' : row.risk_level === 'WARNING' ? '进度滞后' : '正常推进' }
-function statusClass(row: ProgressRow) { return row.current_stage === 'COMPLETED' ? 's-done' :
+function statusClass(row: ProgressRow) { return row.completed_at ? 's-done' :
   row.risk_level === 'HIGH' ? 's-failed' : row.risk_level === 'WARNING' ? 's-pending' : 's-normal' }
-function selectMobile(row: ProgressRow, checked: boolean) { selected.value = checked ?
-  [...selected.value.filter(item => item.student_id !== row.student_id), row] :
-  selected.value.filter(item => item.student_id !== row.student_id) }
 function openRemind(ids: number[]) {
   if (!ids.length) { ElMessage.warning('请先勾选要提醒的学生'); return }
   remindIds.value = [...new Set(ids)]; remindForm.content = ''; remindVisible.value = true
@@ -196,10 +213,9 @@ async function sendRemind() {
   }
   sending.value = true
   try { await progressApi.adminRemind({ student_ids: remindIds.value, title: remindForm.title, content: remindForm.content })
-    ElMessage.success('提醒已发送'); remindVisible.value = false; selected.value = [] }
+    ElMessage.success('提醒已发送'); remindVisible.value = false; checked.value = [] }
   finally { sending.value = false }
 }
-function csvCell(value: unknown) { return `"${String(value ?? '').replaceAll('"', '""')}"` }
 async function exportCsv() {
   // 导出范围以点击时为准，后续分页不再读取页面上的筛选条件。
   const exportParams = params({ page: 1, page_size: 100 })
@@ -217,21 +233,27 @@ async function exportCsv() {
 const exportingXlsx = ref(false)
 async function exportXlsx() {
   exportingXlsx.value = true
+  const exportYear = applied.value.year
   try {
     const res: any = await progressApi.exportXlsx({
       academic_year: applied.value.year || undefined,
-      risk_level: applied.value.status || undefined,
+      risk_level: applied.value.status === 'COMPLETED' ? undefined : applied.value.status || undefined,
+      stage: applied.value.status === 'COMPLETED' ? 'COMPLETED' : undefined,
       keyword: applied.value.student || undefined,
     })
-    downloadBlob(res instanceof Blob ? res : new Blob([res]), `毕设进度台账_${applied.value.year || '当前学年'}.xlsx`)
+    downloadBlob(res instanceof Blob ? res : new Blob([res]), `毕设进度台账_${exportYear || '当前学年'}.xlsx`)
   } catch { /* 已提示 */ }
   finally { exportingXlsx.value = false }
 }
 onMounted(async () => {
   try {
+    await loadPublicConfig()
     const res = await materialApi.adminFilters()
     filters.value = res.data
-    query.year = filters.value.years[0] || ''
+    if (academicYear.value && !filters.value.years.includes(academicYear.value)) {
+      filters.value.years.unshift(academicYear.value)
+    }
+    query.year = academicYear.value || filters.value.years[0] || ''
     applied.value = { ...query }
     await Promise.all([load(), loadSummary()])
   } catch { /* 请求层展示错误 */ }
@@ -240,6 +262,10 @@ onMounted(async () => {
 
 <template>
   <div class="progress-page">
+    <div class="year-overview">
+      <span>{{ applied.year ? applied.year + ' 学年概览' : '当前学年概览' }}</span>
+      <span>已建立流程 {{ summary.process_total }} 条，尚未开始 {{ summary.not_started }} 人</span>
+    </div>
     <MetricStrip :items="cards" />
     <div class="chart-grid">
       <section class="chart-card"><h3>各阶段完成情况</h3><div ref="stageChartRef" class="chart-box" /></section>
@@ -247,36 +273,67 @@ onMounted(async () => {
       <section class="chart-card"><h3>近 7 天流程更新</h3><div ref="trendChartRef" class="chart-box" /></section>
     </div>
     <div class="filter-card"><div class="filter-grid">
-      <label>学年<el-select v-model="query.year" clearable placeholder="当前学年"><el-option v-for="year in filters.years" :key="year" :label="year" :value="year" /></el-select></label>
+      <label>学年<el-select v-model="query.year" placeholder="当前学年" :aria-label="'学年 ' + (query.year || '当前学年')"><el-option v-for="year in filters.years" :key="year" :label="year" :value="year" /></el-select></label>
       <label>学院<el-select v-model="query.collegeId" clearable placeholder="全部学院"><el-option v-for="c in filters.colleges" :key="c.id" :label="c.name" :value="c.id" /></el-select></label>
       <label>专业<el-select v-model="query.majorId" clearable placeholder="全部专业"><el-option v-for="m in majorOptions" :key="m.id" :label="m.name" :value="m.id" /></el-select></label>
       <label>进度状态<el-select v-model="query.status" clearable placeholder="全部状态"><el-option v-for="tab in tabs.slice(1)" :key="tab.value" :label="tab.label" :value="tab.value" /></el-select></label>
       <label>学生姓名 / 学号<el-input v-model="query.student" clearable placeholder="输入姓名或学号" @keyup.enter="search" /></label>
       <label>指导教师<el-select v-model="query.teacherId" clearable placeholder="全部教师"><el-option v-for="t in filters.teachers" :key="t.id" :label="t.name" :value="t.id" /></el-select></label>
-    </div><div class="filter-actions"><el-button type="primary" @click="search">查询</el-button><el-button @click="reset">重置</el-button></div></div>
-    <div class="table-card"><div class="tab-bar"><div class="tabs"><button v-for="tab in tabs" :key="tab.label" class="tab" :class="{ active: applied.status === tab.value }" @click="chooseTab(tab.value)">{{ tab.label }}（{{ tab.count }}）</button></div><div class="tab-actions"><el-button type="primary" plain @click="openUnassignedDrawer">未选题调剂</el-button><el-button :loading="scanning" @click="runOverdueScan">逾期扫描</el-button><el-button :loading="exportingXlsx" @click="exportXlsx">导出进度台账（Excel）</el-button><el-button @click="exportCsv">导出 CSV</el-button><el-button @click="openRemind(selected.map(row => row.student_id))">批量提醒</el-button></div></div>
-      <p class="scope-note">{{ query.year || '当前学年' }} · 已建立流程 {{ summary.process_total }} 条，未开始 {{ summary.not_started }} 人。未开始的学生尚无流程记录。</p>
-      <el-table v-loading="loading" :data="rows" class="pg-table" empty-text="暂无符合条件的流程记录" @selection-change="(value: ProgressRow[]) => selected = value">
-        <el-table-column type="selection" width="38" />
-        <el-table-column type="index" label="序号" width="44" align="center" :index="(i: number) => (page - 1) * pageSize + i + 1" />
-        <el-table-column label="学生" min-width="102">
-          <template #default="{ row }"><div class="cell-stack"><strong>{{ row.student_name }}</strong><small>{{ row.student_no }}</small></div></template>
-        </el-table-column>
-        <el-table-column label="学院 / 专业" min-width="136">
-          <template #default="{ row }"><div class="cell-stack"><span>{{ row.major_name || '—' }}</span><small>{{ row.college_name || '—' }}</small></div></template>
-        </el-table-column>
-        <el-table-column prop="topic_title" label="题目名称" min-width="176">
-          <template #default="{ row }"><span class="wrap-text">{{ row.topic_title || '暂未选题' }}</span></template>
-        </el-table-column>
-        <el-table-column prop="teacher_name" label="指导教师" width="76" align="center" />
-        <el-table-column prop="current_stage_cn" label="当前阶段" width="84" align="center" />
-        <el-table-column label="进度" width="102" align="center"><template #default="{ row }"><el-progress :percentage="row.progress_percent || 0" :stroke-width="7" /></template></el-table-column>
-        <el-table-column label="状态" width="88" align="center">
-          <template #default="{ row }"><div class="cell-stack center"><span class="status-tag" :class="statusClass(row)">{{ statusLabel(row) }}</span><small>{{ row.updated_at?.slice(5, 10) || '' }}</small></div></template>
-        </el-table-column>
-        <el-table-column label="操作" width="86" align="center"><template #default="{ row }"><el-button link type="primary" size="small" @click="detail = row; detailVisible = true">查看</el-button><el-button link type="primary" size="small" @click="openRemind([row.student_id])">提醒</el-button></template></el-table-column>
-      </el-table>
-      <div class="progress-mobile-list"><div v-if="!rows.length" class="mobile-empty">暂无符合条件的流程记录</div><article v-for="row in rows" :key="row.student_id" class="progress-mobile-item"><div class="mobile-top"><el-checkbox :model-value="selected.some(item => item.student_id === row.student_id)" @change="(checked: string | number | boolean) => selectMobile(row, Boolean(checked))" /><strong>{{ row.student_name }} <small>{{ row.student_no }}</small></strong><span class="status-tag" :class="statusClass(row)">{{ statusLabel(row) }}</span></div><p>{{ row.topic_title || '尚未确定题目' }}</p><div class="mobile-meta">{{ row.current_stage_cn }} · {{ row.progress_percent }}% · {{ row.teacher_name || '待分配导师' }}</div><div class="mobile-actions"><el-button link type="primary" @click="detail = row; detailVisible = true">查看</el-button><el-button link type="primary" @click="openRemind([row.student_id])">提醒</el-button></div></article></div>
+      <div class="filter-actions">
+        <el-button type="primary" icon="Search" @click="search">查询</el-button>
+        <el-button icon="Refresh" @click="reset">重置</el-button>
+      </div>
+    </div></div>
+    <div class="table-card">
+      <StatusFilters label="按进度筛选" :value="applied.status" :options="tabs" @change="chooseTab" />
+      <div class="record-tools">
+        <el-checkbox v-if="rows.length" :model-value="checked.length === rows.length"
+          :indeterminate="!!checked.length && checked.length < rows.length"
+          @change="checked = $event ? rows.map(row => row.student_id) : []">全选本页</el-checkbox>
+        <el-button v-if="checked.length" type="primary" @click="openRemind(checked)">批量提醒（{{ checked.length }}）</el-button>
+        <el-button type="primary" plain @click="openUnassignedDrawer">未选题调剂</el-button>
+        <el-button :loading="scanning" @click="runOverdueScan">逾期扫描</el-button>
+        <el-button class="tool-end" :loading="exportingXlsx" @click="exportXlsx">导出进度台账（Excel）</el-button>
+        <el-button @click="exportCsv">导出 CSV</el-button>
+      </div>
+      <p v-if="applied.collegeId || applied.majorId || applied.teacherId" class="scope-note">
+        CSV 使用列表筛选。Excel 台账不按学院、专业或导师筛选。
+      </p>
+      <RecordTable label="毕设进度" :rows="rows" :loading="loading" empty="暂无符合条件的流程记录"
+        :columns="[
+          { field: 'person', label: '学生', width: '16%', placement: 'title' },
+          { field: 'department', label: '学院与专业', width: '15%' },
+          { field: 'topic', label: '题目' },
+          { field: 'teacher_name', label: '指导教师', width: '10%' },
+          { field: 'progress', label: '当前阶段', width: '15%' },
+          { field: 'status', label: '状态', width: '12%', placement: 'status' },
+          { field: 'actions', label: '操作', width: '12%', placement: 'actions' },
+        ]">
+        <template #person="{ row }">
+          <div class="check-person">
+            <input type="checkbox" v-model="checked" :value="row.student_id" :aria-label="'选择' + row.student_name" />
+            <div>{{ row.student_name }}<small>{{ row.student_no }}</small></div>
+          </div>
+        </template>
+        <template #department="{ row }">
+          {{ row.major_name || '—' }}<small class="sub">{{ row.college_name || '—' }}</small>
+        </template>
+        <template #topic="{ row }">
+          {{ row.topic_title || '暂未选题' }}
+        </template>
+        <template #progress="{ row }">
+          {{ row.current_stage_cn }}
+          <el-progress :percentage="row.progress_percent || 0" :stroke-width="6" />
+        </template>
+        <template #status="{ row }">
+          <span class="status-tag" :class="statusClass(row)">{{ statusLabel(row) }}</span>
+          <small class="sub">{{ row.updated_at?.slice(5, 10) || '' }}</small>
+        </template>
+        <template #actions="{ row }">
+          <el-button link type="primary" @click="detail = row; detailVisible = true">查看</el-button>
+          <el-button link type="primary" @click="openRemind([row.student_id])">提醒</el-button>
+        </template>
+      </RecordTable>
       <div class="pagination-bar"><span>共 {{ total }} 条流程记录</span><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[10, 20, 50]" layout="sizes, prev, pager, next" /></div>
     </div>
     <el-dialog v-model="detailVisible" :title="`${detail?.student_name || '学生'}的毕设进度`" width="620px"><el-descriptions :column="1" border><el-descriptions-item label="学号">{{ detail?.student_no }}</el-descriptions-item><el-descriptions-item label="题目">{{ detail?.topic_title || '—' }}</el-descriptions-item><el-descriptions-item label="指导教师">{{ detail?.teacher_name || '—' }}</el-descriptions-item><el-descriptions-item label="阶段">{{ detail?.current_stage_cn }}</el-descriptions-item><el-descriptions-item label="进度">{{ detail?.progress_percent }}%</el-descriptions-item><el-descriptions-item label="风险原因">{{ detail?.risk_reason || '无' }}</el-descriptions-item></el-descriptions></el-dialog>
@@ -349,17 +406,32 @@ onMounted(async () => {
 
 .chart-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-bottom:12px; }.chart-card { padding:16px; min-width:0; }.chart-card h3 { margin:0 0 8px; font-size:15px; }.chart-box { width:100%; height:220px; }
 .donut-wrap { display:flex; align-items:center; gap:12px; }.donut-box { width:55%; position:relative; min-width:0; }.donut-center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none; }.donut-center strong { font-size:26px; }.donut-center small { color:var(--gx-text-sub); }.donut-legend { flex:1; }.legend-row { display:flex; align-items:center; gap:6px; font-size:12px; padding:4px 0; }.legend-row i { width:8px; height:8px; border-radius:50%; }.legend-row span { flex:1; }.legend-row b { font-weight:600; }
-.filter-card { padding:18px; margin-bottom:12px; }.filter-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }.filter-grid label { display:grid; gap:7px; min-width:0; font-size:13px; color:var(--gx-text-body); }.filter-grid :deep(.el-select),.filter-grid :deep(.el-input) { width:100%; }.filter-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
-.table-card { padding:14px; min-width:0; }.tab-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; border-bottom:1px solid var(--gx-border); }.tabs { display:flex; gap:18px; overflow-x:auto; }.tab { border:0; background:transparent; white-space:nowrap; cursor:pointer; color:var(--gx-text-body); padding:8px 2px 10px; }.tab.active { color:var(--gx-primary); border-bottom:2px solid var(--gx-primary); font-weight:600; }.tab-actions { display:flex; gap:8px; }.scope-note { color:var(--gx-text-sub); font-size:12px; }.pg-table :deep(thead th) { background:var(--gx-surface-subtle); color:var(--gx-text-body); font-size:12px; }
-.pg-table :deep(thead th .cell) { white-space:nowrap; padding:0 6px; }
-.pg-table :deep(td) { font-size:12px; }
-.pg-table :deep(td .cell) { white-space:normal; line-height:1.45; padding:0 6px; }
-.cell-stack { display:flex; flex-direction:column; gap:1px; }
-.cell-stack.center { align-items:center; }
-.cell-stack small { font-size:11px; color:var(--gx-text-sub); font-variant-numeric:tabular-nums; }
-.wrap-text { word-break:break-word; }
-.status-tag { display:inline-block; padding:2px 8px; border-radius:5px; white-space:nowrap; font-size:11.5px; font-weight:500; }.s-normal { color:var(--gx-primary); background:var(--gx-primary-light); }.s-pending { color:var(--gx-warning); background:var(--gx-warning-bg); }.s-failed { color:var(--gx-danger); background:var(--gx-danger-bg); }.s-done { color:var(--gx-primary); background:var(--gx-primary-light); }
-.pagination-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; padding-top:12px; font-size:12px; color:var(--gx-text-sub); }.progress-mobile-list { display:none; }.remind-content { margin-top:12px; }
-@media (max-width:1200px) { .chart-grid { grid-template-columns:1fr; }.filter-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@media (max-width:640px) { .filter-grid { grid-template-columns:1fr; }.pg-table { display:none; }.progress-mobile-list { display:grid; gap:12px; }.progress-mobile-item { padding:14px; border:1px solid #e5eaf2; border-radius:8px; min-width:0; }.mobile-top { display:flex; align-items:center; gap:8px; }.mobile-top strong { flex:1; min-width:0; overflow-wrap:anywhere; }.mobile-top small,.mobile-meta { font-size:12px; color:var(--gx-text-sub); font-weight:400; }.mobile-top .status-tag { flex-shrink:0; }.progress-mobile-item p { overflow-wrap:anywhere; line-height:1.5; }.mobile-actions { display:flex; gap:12px; }.mobile-empty { padding:20px; text-align:center; color:var(--gx-text-sub); }.tab-actions { width:100%; } }
+.filter-card { padding: 18px; margin-bottom: 16px; }
+.filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.filter-grid label { display: grid; gap: 6px; min-width: 0; font-size: 13px; color: var(--gx-text-body); }
+.filter-actions { grid-column: span 2; align-self: end; display: flex; justify-content: flex-end; }
+.year-overview, .pagination-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--gx-text-sub); }
+.year-overview { margin-bottom: 12px; }
+.year-overview span:first-child { color: var(--gx-text-body); font-weight: 600; }
+.check-person { display: flex; align-items: center; gap: 10px; }
+.check-person input { margin: 0; width: 17px; height: 17px; cursor: pointer; accent-color: var(--gx-primary); flex: none; }
+.record-tools .el-checkbox { margin-right: 6px; }
+.scope-note, .sub { display: block; color: var(--gx-text-sub); font-size: 12px; }
+.status-tag { display: inline-block; padding: 3px 9px; white-space: nowrap; font-size: 12px; }
+.s-normal { color: var(--gx-success); background: var(--gx-success-bg); }
+.s-pending { color: var(--gx-warning); background: var(--gx-warning-bg); }
+.s-failed { color: var(--gx-danger); background: var(--gx-danger-bg); }
+.s-done { color: var(--gx-link); background: var(--gx-primary-light); }
+.remind-content { margin-top: 12px; }
+@media (max-width: 1200px) {
+  .chart-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chart-grid > :last-child { grid-column: 1/-1; }
+  .filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 740px) {
+  .chart-grid { grid-template-columns: 1fr; }
+  .chart-box { height: 185px; }
+  .filter-card { padding: 14px; }
+  .filter-actions .el-button { flex: 1; }
+}
 </style>

@@ -6,9 +6,15 @@ import { runInNewContext } from 'node:vm'
 
 const source = readFileSync(new URL('../src/views/admin/AdminProgress.vue', import.meta.url), 'utf8')
 const paramsSource = source.match(/^function params\([\s\S]*?^}/m)
-const exportSource = source.match(/^function csvCell\([\s\S]*?^async function exportCsv\(\) \{[\s\S]*?^}/m)
+const csvSource = readFileSync(new URL('../src/utils/csv.ts', import.meta.url), 'utf8').replace(/^export /m, '')
+const exportSource = source.match(/^async function exportCsv\(\) \{[\s\S]*?^}/m)
 assert.ok(paramsSource && exportSource, '应执行管理端页面的实际导出逻辑')
-const handlers = stripTypeScriptTypes(paramsSource[0] + '\n' + exportSource[0])
+const handlers = stripTypeScriptTypes(csvSource + '\n' + paramsSource[0] + '\n' + exportSource[0])
+
+const csvCell = runInNewContext(stripTypeScriptTypes(csvSource) + '\n;csvCell')
+assert.equal(csvCell('=1+1'), '"\'=1+1"')
+assert.equal(csvCell('甲,乙"丙'), '"甲,乙""丙"')
+assert.equal(csvCell(0), '"0"')
 
 function rows(college, offset, count) {
   return Array.from({ length: count }, (_, i) => ({

@@ -11,7 +11,7 @@ import { aiEnabled, workflowRevision } from '@/stores/app'
 import DashboardHeading from './DashboardHeading.vue'
 import MetricStrip from '@/components/MetricStrip.vue'
 import NoticeList from './NoticeList.vue'
-import StageDistribution from './StageDistribution.vue'
+import DistributionRing from '@/components/DistributionRing.vue'
 
 const router = useRouter()
 const home = usePageSection(async () => (await dashboardApi.home()).data)
@@ -169,7 +169,7 @@ const stages = computed(() => {
             <RouterLink class="dash-link" to="/teacher/students">完整名单 <el-icon><ArrowRight /></el-icon></RouterLink>
           </header>
           <SectionContent :status="activity.status" label="学生阶段" @retry="activity.load">
-            <StageDistribution :stages="stages" label="指导学生" />
+            <DistributionRing :stages="stages" label="指导学生" />
           </SectionContent>
         </section>
         <section class="dash-panel agenda">

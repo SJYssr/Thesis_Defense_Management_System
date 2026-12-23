@@ -4,6 +4,9 @@ import { computed } from 'vue'
 const props = defineProps<{
   stages: { name: string; value: number; color?: string }[]
   label: string
+  unit?: string
+  showShare?: boolean
+  empty?: string
 }>()
 const palette = ['#ffb473', '#4556db', '#8794ff', '#50c2a6', '#7142bc', '#db717b', '#596987']
 const visible = computed(() => props.stages.filter(stage => stage.value > 0))
@@ -33,11 +36,11 @@ const segments = computed(() => {
     </div>
     <ul>
       <li v-for="item in segments" :key="item.name">
-        <i :style="{ background: item.color }" />{{ item.name }}<b>{{ item.value }} 人</b>
+        <i :style="{ background: item.color }" />{{ item.name }}<b>{{ item.value }} {{ unit ?? '人' }}<small v-if="showShare"> · {{ Math.round(item.value / total * 100) }}%</small></b>
       </li>
     </ul>
   </div>
-  <p v-else class="dash-empty">暂无学生阶段数据</p>
+  <p v-else class="ring-empty">{{ empty || '暂无学生阶段数据' }}</p>
 </template>
 
 <style scoped>
@@ -46,7 +49,7 @@ const segments = computed(() => {
 .donut svg { width: 100%; position: absolute; inset: 0; transform: rotate(-90deg); }
 .donut strong { font-size: clamp(20px, 2.1vw, 30px); line-height: 1.35; }
 .donut span { font-size: 13px; color: var(--gx-text-sub); }
-ul { margin: 0; padding: 0; display: grid; gap: 12px; flex: 1; font-size: 13px; color: var(--gx-text-body); }
+ul { margin: 0; padding: 0; display: grid; gap: 12px; flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--gx-text-body); }
 li { display: flex; gap: 10px; align-items: center; }
 i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 b { margin-left: auto; white-space: nowrap; font-weight: 550; color: var(--gx-text-main); }
@@ -54,5 +57,12 @@ b { margin-left: auto; white-space: nowrap; font-weight: 550; color: var(--gx-te
   .stage-chart { gap: 14px; }
   li { gap: 6px; }
   ul, .donut span { font-size: 12px; }
+}
+.ring-empty { color: var(--gx-text-sub); text-align: center; font-size: 13px; padding-block: 40px; }
+small { font-size: 12px; color: var(--gx-text-sub); }
+@media (max-width: 470px) {
+  .donut { width: 38%; }
+  .stage-chart { gap: 12px; }
+  li { flex-wrap: wrap; gap: 4px; }
 }
 </style>

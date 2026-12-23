@@ -11,7 +11,7 @@ import SectionContent from '@/components/SectionContent.vue'
 import type { DashboardScopeMeta, DashboardStats } from '@/types/api'
 import DashboardHeading from './DashboardHeading.vue'
 import MetricStrip from '@/components/MetricStrip.vue'
-import StageDistribution from './StageDistribution.vue'
+import DistributionRing from '@/components/DistributionRing.vue'
 import NoticeList from './NoticeList.vue'
 
 const router = useRouter()
@@ -242,7 +242,7 @@ watch(workflowRevision, () => { void Promise.allSettled([statistics.load(), load
             <RouterLink class="dash-link" to="/admin/progress">毕设进度 <el-icon><ArrowRight /></el-icon></RouterLink>
           </header>
           <span class="dash-muted">{{ scopeLabelWithYear(stats, 'stage_distribution') }}</span>
-          <StageDistribution :stages="stats?.stage_distribution || []" label="阶段人数" />
+          <DistributionRing :stages="stats?.stage_distribution || []" label="阶段人数" />
           <div class="totals">
             <div><span>学生总数 · {{ scopeLabel(stats, 'student_total') }}</span><b>{{ yearTotals.student_total }}</b></div>
             <div><span>已选题 · {{ scopeLabel(stats, 'selected_total') }}</span><b>{{ yearTotals.selected_total }}</b></div>
