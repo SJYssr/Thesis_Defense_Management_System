@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { Check, Close, Document, Microphone, VideoCamera, VideoPlay } from '@element-plus/icons-vue'
+import { Check, Close, Document, Microphone, Monitor, VideoCamera, VideoPlay, View } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { aiApi } from '@/api/common'
 import { createObservationRecorder, syncObservations, type ObservationSignal } from '@/api/practiceObservations'
 import PracticeMedia from '@/components/PracticeMedia.vue'
 import SectionContent from '@/components/SectionContent.vue'
+import { formatDateTime } from '@/utils/datetime'
 import { useUserStore } from '@/stores/user'
 import type { PracticeSession, PracticeSpeechCapabilities, PracticeTurn } from '@/types/api'
 import { speakLocally, primePracticeVoice, releasePracticeVoice } from '@/utils/practiceVoice'
@@ -16,6 +17,8 @@ const router = useRouter()
 const route = useRoute()
 const user = useUserStore()
 const history = usePageSection<PracticeSession[]>(async () => (await aiApi.sessions()).data)
+// 练习开始前的装饰波形，未访问任何设备。
+const coverBars = [4, 6, 12, 18, 17, 20, 41, 54, 49, 28, 42, 54, 49, 30, 14, 19, 15, 9, 4, 4, 9, 16, 19, 13, 32, 50, 53, 39, 32, 51, 54, 39, 18, 19, 18, 12, 6, 4, 6, 13, 18, 16, 22, 43, 54, 47, 25, 44, 55]
 const deviceError = ref('')
 const observe = ref(false)
 const dialog = ref<HTMLDialogElement | null>(null)
@@ -266,54 +269,107 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <header class="student-heading"><h1>AI 模拟答辩</h1></header>
-  <section class="page-card lobby">
-    <div class="lobby-icon" aria-hidden="true"><el-icon><VideoCamera /></el-icon></div>
-    <h2>视频答辩</h2>
-    <p>听完老师提问就可以回答。讲完后停顿两到三秒，系统会自动转写并继续。</p>
-    <SectionContent :status="materialStatus" label="练习材料" :rows="1" @retry="loadMaterials">
-      <p v-if="problem" role="status">
-        材料状态更新失败，当前显示上次结果。
-        <el-button link type="primary" @click="loadMaterials">重新读取</el-button>
-      </p>
-      <p v-else-if="pending" role="status" aria-live="polite">
-        正在准备 {{ pending }} 份材料，就绪后自动更新。{{ ready.length ? '现在开始仅使用已就绪的材料。' : '' }}
-      </p>
-      <p v-if="failed" role="status">{{ failed }} 份材料未能完成索引，请在「AI 知识准备」查看原因。</p>
-      <template v-if="ready.length">
-        <p aria-live="polite">已就绪 <strong>{{ ready.length }}</strong> 份本期材料，出题和评分只使用下方材料。</p>
-        <div class="ready-doc-list">
-          <span v-for="doc in ready" :key="doc.id" class="ready-doc-chip">
-            {{ doc.document_name }}<small>（{{ doc.chunk_count }} 片段）</small>
-          </span>
-        </div>
-      </template>
-      <p v-else-if="!pending && !failed && !problem">请先在「AI 知识准备」上传本人的报告或源码。</p>
-    </SectionContent>
-    <details class="environment">
-      <summary>设备与数据使用</summary>
-      <p>镜头画面在本机预览。回答录音发送给系统绑定的转写服务，相关材料与转写文字用于模型评阅。</p>
-      <el-checkbox v-model="observe">在练习报告中记录镜头人数和切页提醒</el-checkbox>
-    </details>
-    <p v-if="deviceError || unavailable" role="alert" class="lobby-error">{{ deviceError || '这场练习不可用，请从本人的练习记录进入。' }}</p>
-    <div class="lobby-actions">
-      <el-button v-if="requestedSession?.status === 'FINISHED'" type="primary" @click="openReport(requestedSession.id)">查看练习报告</el-button>
-      <el-button v-else-if="requestedSession" type="primary" @click="enter(requestedSession.id)">继续视频答辩</el-button>
-      <el-button v-else-if="route.query.session === undefined" type="primary" :disabled="materialStatus !== 'ready' || problem || !ready.length" @click="enter()">开始视频答辩</el-button>
-      <el-button v-else-if="unavailable" type="primary" @click="router.replace({ query: {} })">返回练习列表</el-button>
-      <el-button @click="router.push('/student/ai-knowledge')">管理练习材料</el-button>
+  <header class="workspace-heading has-actions">
+    <div>
+      <h1>模拟答辩</h1>
+      <p>围绕本期课题进行视频问答，练习结果仅供复习参考。</p>
     </div>
-  </section>
-  <section v-if="history.status !== 'ready' || history.data?.length" class="page-card history">
-    <h2>练习记录</h2>
-    <SectionContent :status="history.status" label="练习记录" :rows="2" @retry="history.load">
-      <div v-for="s in history.data" :key="s.id" class="session-row">
-        <span>答辩 #{{ s.id }}</span><span>已回答 {{ s.answered_count }} / {{ s.question_count }} 题</span>
-        <el-button v-if="s.status === 'FINISHED'" link type="primary" @click="openReport(s.id)">查看报告</el-button>
-        <el-button v-else link type="primary" @click="enter(s.id)">继续视频答辩</el-button>
-      </div>
-    </SectionContent>
-  </section>
+    <div class="workspace-actions">
+      <el-button :icon="Document" @click="router.push('/student/ai-report')">查看练习报告</el-button>
+    </div>
+  </header>
+
+  <div class="lobby">
+    <div class="preparation">
+      <section class="practice-cover">
+        <div class="cover-wave" aria-hidden="true">
+          <i v-for="(height, index) in coverBars" :key="index" :style="{ height: height + 'px' }"></i>
+        </div>
+        <h2>{{ requestedSession?.status === 'FINISHED' ? '本次练习已结束' : requestedSession ? '继续上次的模拟答辩' : '准备好回答第一道问题了吗？' }}</h2>
+        <p>听完问题后直接回答，停顿 2 至 3 秒后自动转写。</p>
+      </section>
+      <section class="table-card ready-materials">
+        <header>
+          <h2>本次练习材料</h2>
+          <el-button link type="primary" @click="router.push('/student/ai-knowledge')">管理材料</el-button>
+        </header>
+        <SectionContent :status="materialStatus" label="练习材料" :rows="2" @retry="loadMaterials">
+          <p v-if="problem" role="status" class="lobby-error">
+            材料状态更新失败，当前显示上次结果。
+            <el-button link type="primary" @click="loadMaterials">重新读取</el-button>
+          </p>
+          <p v-if="ready.length" aria-live="polite" class="ready-count">已就绪 {{ ready.length }} 份</p>
+          <article v-for="doc in ready" :key="doc.id" class="source">
+            <el-icon><Document /></el-icon>
+            <div>
+              <h3>{{ doc.document_name }}</h3>
+              <p>{{ doc.practice_upload ? '个人练习材料' : '本期课题材料' }} · {{ doc.chunk_count }} 个片段</p>
+            </div>
+          </article>
+          <p v-if="pending" role="status" aria-live="polite" class="preparing">
+            正在准备 {{ pending }} 份材料，就绪后自动更新。{{ ready.length ? '现在开始仅使用已就绪的材料。' : '' }}
+          </p>
+          <p v-if="failed" role="status" class="lobby-error">{{ failed }} 份材料未能完成索引，请在知识准备中查看原因。</p>
+          <div v-if="!ready.length && !pending && !failed && !problem" class="no-material">
+            <p>先上传报告草稿或项目源码，材料就绪后即可开始练习。</p>
+            <el-button type="primary" plain @click="router.push('/student/ai-knowledge')">前往知识准备</el-button>
+          </div>
+        </SectionContent>
+        <p v-if="deviceError || unavailable" role="alert" class="lobby-error">{{ deviceError || '这场练习不可用，请从本人的练习记录进入。' }}</p>
+        <div class="lobby-actions">
+          <span><el-icon><VideoCamera /></el-icon>相机与麦克风尚未开启</span>
+          <el-button v-if="requestedSession?.status === 'FINISHED'" type="primary" @click="openReport(requestedSession.id)">查看练习报告</el-button>
+          <el-button v-else-if="requestedSession" type="primary" @click="enter(requestedSession.id)">继续视频答辩</el-button>
+          <el-button v-else-if="route.query.session === undefined" type="primary" :icon="VideoPlay"
+            :disabled="materialStatus !== 'ready' || problem || !ready.length" @click="enter()">开始视频答辩</el-button>
+          <el-button v-else-if="unavailable" type="primary" @click="router.replace({ query: {} })">返回练习列表</el-button>
+        </div>
+      </section>
+    </div>
+
+    <aside>
+      <section class="table-card settings">
+        <h2>设备与隐私</h2>
+        <article>
+          <el-icon><Monitor /></el-icon>
+          <div><h3>本机预览</h3><p>镜头画面只在本机显示。</p></div>
+        </article>
+        <article>
+          <el-icon><Microphone /></el-icon>
+          <div><h3>录音与转写</h3><p>录音发送至转写服务，转写文字与材料用于模型评阅。</p></div>
+        </article>
+        <article>
+          <el-icon><View /></el-icon>
+          <div>
+            <h3>环境提醒 · {{ observe ? '已开启' : '已关闭' }}</h3>
+            <p>在本机检测镜头人数，将人数异常和切页提醒记录在练习报告中。</p>
+          </div>
+          <el-switch v-model="observe" aria-label="在练习报告中记录镜头人数和切页提醒" />
+        </article>
+      </section>
+      <section class="table-card history">
+        <header>
+          <h2>历史练习</h2>
+          <el-button link type="primary" @click="router.push('/student/ai-report')">全部报告</el-button>
+        </header>
+        <SectionContent :status="history.status" label="练习记录" :rows="2" @retry="history.load">
+          <p v-if="!history.data?.length" class="no-history">暂无练习记录</p>
+          <button v-for="s in history.data" :key="s.id" type="button" class="session-row"
+            @click="s.status === 'FINISHED' ? openReport(s.id) : enter(s.id)">
+            <b v-if="s.overall_score != null">{{ s.overall_score }}</b>
+            <el-icon v-else><Document v-if="s.status === 'FINISHED'" /><VideoPlay v-else /></el-icon>
+            <span>
+              <strong>练习 #{{ s.id }}</strong>
+              <small v-if="s.status === 'FINISHED' && s.finished_at">{{ formatDateTime(s.finished_at) }}</small>
+              <small v-else>已回答 {{ s.answered_count }} / {{ s.question_count }} 题</small>
+            </span>
+            <span>{{ s.status === 'FINISHED' ? '查看报告' : '继续练习' }}</span>
+          </button>
+        </SectionContent>
+      </section>
+    </aside>
+  </div>
+
   <Teleport to="body">
     <dialog v-if="room" ref="dialog" class="oral-room" aria-label="视频模拟答辩" @cancel.prevent="leaveRoom">
       <section v-if="finished" class="room-overlay" aria-label="答辩已结束">
@@ -340,29 +396,65 @@ onBeforeUnmount(() => {
 
 <style scoped>
 :global(body:has(dialog.oral-room[open]) #app) { visibility: hidden; }
-.lobby, .history { padding: clamp(18px, 3vw, 32px); }
-.lobby-icon { color: #1b5e4a; font-size: 28px; }
-.ready-doc-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
-.ready-doc-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 10px;
-  border-radius: 6px;
-  background: #edf5f1;
-  border: 1px solid #cfe3d9;
-  color: #1b5e4a;
-  font-size: 12.5px;
+.lobby { display: grid; grid-template-columns: minmax(0, 1fr) minmax(306px, 33%); align-items: start; gap: 20px; }
+.preparation, .lobby aside { display: grid; gap: 20px; min-width: 0; }
+.lobby section { margin: 0; min-width: 0; }
+.lobby h2, .lobby h3, .lobby p { margin: 0; line-height: 1.65; }
+.lobby h2 { font-size: 18px; font-weight: 600; }
+.lobby h3 { font-size: 15px; font-weight: 550; overflow-wrap: anywhere; }
+.lobby p, .lobby small { color: var(--gx-text-sub); font-size: 13px; }
+.practice-cover {
+  min-height: 210px; padding: 20px; text-align: center; background: var(--gx-navy); color: white;
+  display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; align-content: center; gap: 10px; border-radius: 16px;
 }
-.ready-doc-chip small { color: #52525b; margin-left: 2px; }
-.lobby h2, .history h2 { margin: 10px 0; font-size: 20px; }
-.lobby p, .session-row { color: #455a70; line-height: 1.6; }
-.lobby .lobby-error { color: #a93c23; }
-.environment { margin: 12px 0; color: #58687c; font-size: 14px; }
-.environment summary { cursor: pointer; width: fit-content; }
-.lobby-actions, .session-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.lobby-actions .el-button, .session-row .el-button { margin: 0; }
-.history { margin-top: 16px; }
-.session-row { padding: 9px 0; border-bottom: 1px solid #e6ebee; }
+.cover-wave { display: flex; align-items: center; justify-content: center; gap: min(0.7vw, 4px); width: min(100%, 420px); height: 68px; }
+.cover-wave i { min-width: 0; width: 4px; background: var(--gx-apricot); border-radius: 2px; }
+.cover-wave i:nth-child(n+37) { background: var(--gx-text-muted); }
+.practice-cover h2 { font: 600 24px/1.5 var(--gx-serif); }
+.practice-cover p { color: var(--gx-cloud); font-size: 14px; }
+.lobby header, .lobby-actions, .lobby-actions span, .lobby article, .session-row { display: flex; align-items: center; gap: 12px; }
+.lobby header, .lobby-actions { justify-content: space-between; flex-wrap: wrap; }
+.lobby .ready-count { color: var(--gx-success); margin-top: 8px; }
+.lobby article { padding: 16px 0; }
+.lobby article > div { flex: 1; min-width: 0; }
+.lobby article > .el-icon, .session-row b, .session-row > .el-icon {
+  color: var(--gx-link); font-size: 20px; width: 40px; height: 40px; border-radius: 11px;
+  background: var(--gx-wash); display: grid; place-items: center; flex: none;
+}
+.session-row b { font-size: 17px; font-weight: 600; }
+.lobby .source + .source, .session-row + .session-row { border-top: 1px solid var(--gx-border); }
+.lobby .preparing, .lobby .lobby-error, .no-material { padding: 12px 16px; border-radius: 10px; margin-top: 12px; }
+.no-material { display: grid; gap: 16px; padding-block: 32px; justify-items: center; background: var(--gx-surface-subtle); }
+.lobby .preparing { color: var(--gx-link); background: var(--gx-wash); }
+.lobby .lobby-error { color: var(--gx-danger); background: var(--gx-danger-bg); }
+.lobby-actions { margin-top: 16px; padding-top: 18px; border-top: 1px solid var(--gx-border); }
+.lobby-actions span { color: var(--gx-text-sub); font-size: 13px; }
+.lobby-actions .el-icon { font-size: 18px; }
+.lobby-actions .el-button { height: 48px; font-size: 15px; padding: 0 24px; }
+.lobby .settings article { align-items: flex-start; padding-bottom: 0; }
+.lobby .settings .el-icon { width: 32px; height: 32px; font-size: 17px; }
+.history header { margin-bottom: 8px; }
+.history .no-history { margin-top: 18px; }
+.session-row {
+  padding: 14px 0; border: 0; font: inherit; font-size: 13px; width: 100%; text-align: left; background: none;
+  cursor: pointer; color: var(--gx-link); overflow-wrap: anywhere;
+}
+.session-row strong { font-size: 14px; color: var(--gx-text-main); font-weight: 550; }
+.session-row small { display: block; margin-top: 5px; font-size: 12px; }
+.session-row span:last-child { margin-left: auto; flex: none; }
+.session-row:hover strong { color: var(--gx-link); }
+@media (max-width: 1090px) {
+  .lobby { grid-template-columns: minmax(0, 1fr); }
+  .lobby aside { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+@media (max-width: 700px) {
+  .lobby, .preparation, .lobby aside { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .lobby h2 { font-size: 16px; }
+  .practice-cover { min-height: 178px; padding: 14px; gap: 6px; }
+  .practice-cover h2 { font-size: 19px; }
+  .practice-cover p { font-size: 13px; }
+  .lobby-actions .el-button { width: 100%; }
+}
 .oral-room { position: fixed; inset: 0; width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; background: #10191c; color: white; overflow: hidden; }
 .oral-room::backdrop { background: #10191c; }
 .room-overlay { height: 100%; display: grid; align-content: center; justify-items: center; gap: 32px; }
