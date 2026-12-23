@@ -2,169 +2,138 @@
   <div class="topics-page">
     <MetricStrip :items="statCards" />
 
-    <!-- 顶部标签切换：我的出题 / 学生自拟审批 -->
-    <div class="mode-tabs">
-      <button class="mode-tab" :class="{ active: activeTab === 'mine' }" @click="activeTab = 'mine'">
-        我的出题（{{ summary.total }}）
-      </button>
-      <button class="mode-tab" :class="{ active: activeTab === 'proposals' }" @click="switchToProposals">
-        学生自拟审批
-        <span v-if="pendingProposalsCount" class="mode-badge">{{ pendingProposalsCount }}</span>
-      </button>
-    </div>
+    <div class="table-card">
+      <StatusFilters label="题目来源" :value="activeTab" :options="[
+        { value: 'mine', label: '我的出题', count: summary.total },
+        { value: 'proposals', label: '学生自拟审批', count: pendingProposalsCount },
+      ]" @change="$event === 'mine' ? activeTab = 'mine' : switchToProposals()" />
 
-    <!-- 学生自拟审批面板 -->
-    <div v-if="activeTab === 'proposals'" class="table-card">
-      <div class="proposal-toolbar">
-        <el-input v-model="propQuery.keyword" placeholder="搜索学生姓名 / 学号 / 自拟题目" clearable style="width: 260px" @keyup.enter="searchProposals" />
-        <el-select v-model="propQuery.status" placeholder="全部状态" clearable style="width: 140px" @change="searchProposals">
-          <el-option label="待审批" value="PROPOSED" />
-          <el-option label="已批准立项" value="CLOSED" />
-          <el-option label="已退回" value="PROPOSAL_REJECTED" />
-          <el-option label="已撤回" value="PROPOSAL_WITHDRAWN" />
-        </el-select>
-        <el-button type="primary" @click="searchProposals">查询</el-button>
-      </div>
-      <el-table v-loading="propLoading" :data="proposalRows" class="topic-table" empty-text="暂无学生自拟题目申报">
-        <el-table-column label="申报学生" width="130">
-          <template #default="{ row }">
+      <template v-if="activeTab === 'proposals'">
+        <div class="record-tools">
+          <el-input v-model="propQuery.keyword" placeholder="搜索学生姓名 / 学号 / 自拟题目" clearable prefix-icon="Search" @keyup.enter="searchProposals" />
+          <el-select v-model="propQuery.status" placeholder="全部状态" clearable @change="searchProposals">
+            <el-option label="待审批" value="PROPOSED" />
+            <el-option label="已批准立项" value="CLOSED" />
+            <el-option label="已退回" value="PROPOSAL_REJECTED" />
+            <el-option label="已撤回" value="PROPOSAL_WITHDRAWN" />
+          </el-select>
+          <el-button type="primary" @click="searchProposals">查询</el-button>
+        </div>
+        <RecordTable label="学生自拟审批" :loading="propLoading" :rows="proposalRows" row-key="id" empty="暂无符合条件的自拟题目"
+          :columns="[
+            { field: 'person', label: '申报学生', width: '15%', placement: 'title' },
+            { field: 'topic', label: '自拟题目与背景', placement: 'wide' },
+            { field: 'direction', label: '方向与难度', width: '14%' },
+            { field: 'submitted', label: '申报时间', width: '16%' },
+            { field: 'status', label: '状态', width: '12%', placement: 'status' },
+            { field: 'actions', label: '操作', width: '11%', placement: 'actions' },
+          ]">
+          <template #person="{ row }">
             <div class="stu-cell">
               <strong>{{ row.proposer_student_name || '—' }}</strong>
               <small>{{ row.proposer_student_no || '' }}</small>
             </div>
           </template>
-        </el-table-column>
-        <el-table-column label="自拟题目与背景" min-width="260">
-          <template #default="{ row }">
+          <template #topic="{ row }">
             <div class="prop-cell">
               <span class="topic-title">{{ row.title }}</span>
               <p v-if="row.description" class="prop-desc">{{ row.description }}</p>
               <p v-if="row.proposal_comment" class="prop-comment">审核意见：{{ row.proposal_comment }}</p>
             </div>
           </template>
-        </el-table-column>
-        <el-table-column label="方向 / 难度" width="110" align="center">
-          <template #default="{ row }">
+          <template #direction="{ row }">
             <span>{{ row.topic_type || '综合' }}</span>
             <small class="prop-sub">{{ DIFF_CN[row.difficulty || ''] || '中等' }}</small>
           </template>
-        </el-table-column>
-        <el-table-column label="状态" width="96" align="center">
-          <template #default="{ row }">
+          <template #submitted="{ row }">
+            {{ (row.created_at || '').replace('T', ' ').slice(0, 19) || '—' }}
+          </template>
+          <template #status="{ row }">
             <span class="status-tag" :class="row.status === 'PROPOSED' ? 's-pending' : row.status === 'CLOSED' ? 's-published' : 's-closed'">
               {{ proposalLabel(row.status) }}
             </span>
           </template>
-        </el-table-column>
-        <el-table-column label="申报时间" width="152" align="center">
-          <template #default="{ row }">{{ (row.created_at || '').replace('T', ' ').slice(0, 19) || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="150" align="center">
-          <template #default="{ row }">
+          <template #actions="{ row }">
             <el-button link type="primary" size="small" @click="openProposal(row)">
               {{ row.status === 'PROPOSED' ? '审核申报' : '查看详情' }}
             </el-button>
           </template>
-        </el-table-column>
-      </el-table>
-      <el-pagination v-model:current-page="propPage" :page-size="propSize" :total="propTotal"
-        layout="total, prev, pager, next" hide-on-single-page @current-change="loadProposals" />
-    </div>
+        </RecordTable>
+        <el-pagination v-model:current-page="propPage" :page-size="propSize" :total="propTotal"
+          layout="total, prev, pager, next" hide-on-single-page @current-change="loadProposals" />
+      </template>
 
-    <!-- 主体两栏 -->
-    <div v-else class="topic-layout">
-      <div class="topic-main">
-        <!-- 筛选区 -->
-        <div class="filter-card">
-          <div class="filter-row">
-            <div class="filter-item grow">
-              <span class="filter-label">题目名称</span>
-              <el-input v-model="query.keyword" placeholder="请输入题目名称" clearable class="filter-input" @keyup.enter="onSearch" />
-            </div>
-            <div class="filter-item">
-              <span class="filter-label">题目方向</span>
-              <el-select v-model="query.topicType" class="filter-select" clearable placeholder="全部方向">
-                <el-option v-for="t in typeOptions" :key="t" :label="t" :value="t" />
-              </el-select>
-            </div>
-            <div class="filter-item">
-              <span class="filter-label">发布状态</span>
-              <el-select v-model="query.status" class="filter-select" clearable placeholder="全部状态">
-                <el-option label="已发布" value="PUBLISHED" />
-                <el-option label="待发布" value="DRAFT" />
-                <el-option label="已关闭" value="CLOSED" />
-              </el-select>
-            </div>
-            <div class="filter-actions">
-              <el-button type="primary" @click="onSearch"><el-icon><Search /></el-icon>&nbsp;查询</el-button>
-              <el-button class="reset-btn" @click="onReset"><el-icon><Refresh /></el-icon>&nbsp;重置</el-button>
-            </div>
-          </div>
+      <template v-else>
+        <div class="record-tools">
+          <el-input v-model="query.keyword" :prefix-icon="Search" placeholder="搜索题目名称" clearable @clear="onSearch" @keyup.enter="onSearch" />
+          <el-select v-model="query.topicType" clearable placeholder="全部方向" aria-label="题目方向" @change="onSearch">
+            <el-option v-for="t in typeOptions" :key="t" :label="t" :value="t" />
+          </el-select>
+          <el-select v-model="query.status" clearable placeholder="全部状态" aria-label="发布状态" @change="onSearch">
+            <el-option label="已发布" value="PUBLISHED" />
+            <el-option label="待发布" value="DRAFT" />
+            <el-option label="已关闭" value="CLOSED" />
+          </el-select>
+          <el-button @click="onSearch">查询</el-button>
+          <el-button :icon="Refresh" @click="onReset">重置</el-button>
+          <el-button type="primary" class="tool-end" :icon="Plus" @click="openCreate">新建题目</el-button>
+        </div>
+        <div v-if="pagedRows.length" class="record-tools batch">
+          <el-checkbox :model-value="checked.length === pagedRows.length" :indeterminate="!!checked.length && checked.length < pagedRows.length"
+            @change="checked = $event ? pagedRows.map(row => row.id) : []">全选本页</el-checkbox>
+          <template v-if="selected.length">
+            <el-button type="primary" link @click="onBatchPublish">批量发布</el-button>
+            <el-button type="warning" link @click="onBatchClose">批量下架</el-button>
+            <el-button type="danger" link @click="onBatchDelete">批量删除</el-button>
+          </template>
+          <el-button link class="tool-end" @click="oldestFirst = !oldestFirst">本页按创建时间{{ oldestFirst ? ' ↑' : ' ↓' }}</el-button>
         </div>
 
-        <!-- 表格卡 -->
-        <div class="table-card">
-          <div class="table-toolbar">
-            <div class="toolbar-left">
-              <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>&nbsp;新增题目</el-button>
-              <el-button type="success" @click="onBatchPublish"><el-icon><VideoPlay /></el-icon>&nbsp;批量发布</el-button>
-              <el-button type="warning" plain @click="onBatchClose">批量下架</el-button>
-              <el-button type="danger" plain @click="onBatchDelete"><el-icon><Delete /></el-icon>&nbsp;批量删除</el-button>
+        <RecordTable label="我的出题" :rows="visibleRows" row-key="id" :loading="loading" empty="暂无符合条件的题目"
+          :columns="[
+            { field: 'topic', label: '课题与研究方向', placement: 'title' },
+            { field: 'difficultyCn', label: '难度', width: '9%' },
+            { field: 'count', label: '已选 / 上限', width: '10%' },
+            { field: 'pending_count', label: '待审申请', width: '10%' },
+            { field: 'date', label: '创建时间', width: '12%' },
+            { field: 'status', label: '发布状态', width: '12%', placement: 'status' },
+            { field: 'actions', label: '操作', width: '18%', placement: 'actions' },
+          ]">
+          <template #topic="{ row }">
+            <div class="topic-check">
+              <input type="checkbox" v-model="checked" :value="row.id" :aria-label="'选择' + row.title" />
+              <div>
+                <button type="button" class="topic-title" @click="viewDetail(row)">{{ row.title }}</button>
+                <small>{{ row.topic_type || '综合' }}</small>
+              </div>
             </div>
-          </div>
+          </template>
+          <template #count="{ row }">
+            {{ row.approved_count }} / {{ row.max_students }}
+          </template>
+          <template #date="{ row }">
+            <span class="date-cell" :title="row.createdAt">{{ (row.createdAt || '').slice(0, 10) || '—' }}</span>
+          </template>
+          <template #status="{ row }">
+            <span class="status-tag" :class="row.statusClass">{{ row.statusCn }}</span>
+          </template>
+          <template #actions="{ row }">
+            <el-button v-if="row.origin !== 'STUDENT' && row.status !== 'CLOSED'" link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="primary" @click="viewDetail(row)">详情</el-button>
+            <el-dropdown v-if="row.origin !== 'STUDENT'" trigger="click" class="more-drop">
+              <el-button link type="primary">更多<el-icon><ArrowDown /></el-icon></el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="row.status === 'DRAFT'" @click="onPublish(row)">发布</el-dropdown-item>
+                  <el-dropdown-item v-if="row.status === 'PUBLISHED'" @click="onClose(row)">下架</el-dropdown-item>
+                  <el-dropdown-item v-if="row.status !== 'PUBLISHED'" @click="onDelete(row)">删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </template>
+        </RecordTable>
 
-          <el-table v-loading="loading" :data="pagedRows" class="topic-table" empty-text="暂无符合条件的题目" @selection-change="onSelectionChange">
-            <el-table-column type="selection" width="38" />
-            <el-table-column prop="index" label="序号" width="44" align="center" />
-            <el-table-column prop="title" label="题目名称" min-width="220">
-              <template #default="{ row }">
-                <span class="topic-title">{{ row.title }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="topic_type" label="题目方向" width="96" align="center">
-              <template #default="{ row }">
-                <span v-if="row.topic_type" class="type-tag" :class="row.typeClass">{{ row.topic_type }}</span>
-                <span v-else class="muted">—</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="选题人数" width="76" align="center">
-              <template #default="{ row }">{{ row.approved_count }}/{{ row.max_students }}</template>
-            </el-table-column>
-            <el-table-column label="待审申请" width="72" align="center">
-              <template #default="{ row }">
-                <el-badge v-if="row.pending_count" :value="row.pending_count" type="warning" />
-                <span v-else class="muted">0</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="发布状态" width="80" align="center">
-              <template #default="{ row }">
-                <span class="status-tag" :class="row.statusClass">{{ row.statusCn }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="createdAt" label="创建时间" width="110" align="center" sortable sort-by="createdAt">
-              <template #default="{ row }">
-                <span class="date-cell" :title="row.createdAt">{{ (row.createdAt || '').slice(0, 10) || '—' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="134" align="center">
-              <template #default="{ row }">
-                <el-button v-if="row.origin !== 'STUDENT' && row.status !== 'CLOSED'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-                <el-button link type="primary" size="small" @click="viewDetail(row)">详情</el-button>
-                <el-dropdown v-if="row.origin !== 'STUDENT'" trigger="hover" class="more-drop">
-                  <el-button link type="primary" size="small">更多<el-icon><ArrowDown /></el-icon></el-button>
-                  <template #dropdown>
-                    <el-dropdown-menu>
-                      <el-dropdown-item v-if="row.status === 'DRAFT'" @click="onPublish(row)">发布</el-dropdown-item>
-                      <el-dropdown-item v-if="row.status === 'PUBLISHED'" @click="onClose(row)">下架</el-dropdown-item>
-                      <el-dropdown-item v-if="row.status !== 'PUBLISHED'" @click="onDelete(row)">删除</el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
-              </template>
-            </el-table-column>
-          </el-table>
-
-          <div class="pagination-bar">
+        <div class="pagination-bar">
             <span class="page-total">共 {{ filteredTotal }} 条数据</span>
             <el-select v-model="pageSize" size="small" class="page-size" @change="onSearch">
               <el-option label="10条/页" :value="10" />
@@ -175,12 +144,9 @@
               background layout="prev, pager, next, jumper" class="pager" @current-change="loadRows"
             />
           </div>
-        </div>
-      </div>
-
+      </template>
     </div>
 
-    <!-- 新增/编辑题目: 弹窗（不再常驻右侧占位） -->
     <el-dialog v-model="formVisible" :title="form.id ? '编辑题目' : '新增题目'" width="640px"
                append-to-body destroy-on-close @closed="resetForm">
         <div class="panel-body">
@@ -296,10 +262,12 @@
 </template>
 
 <script setup lang="ts">
+import StatusFilters from '@/components/StatusFilters.vue'
+import RecordTable from '@/components/RecordTable.vue'
 import MetricStrip from '@/components/MetricStrip.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, Refresh, Plus, VideoPlay, Delete, ArrowDown, Files, CircleCheck, Clock, CircleClose } from '@element-plus/icons-vue'
+import { Search, Refresh, Plus, ArrowDown, Files, CircleCheck, Clock, CircleClose } from '@element-plus/icons-vue'
 import TopicAuditSuggestion from '@/components/TopicAuditSuggestion.vue'
 import { topicApi } from '@/api/business'
 import { useRoute, useRouter } from 'vue-router'
@@ -316,14 +284,11 @@ interface TopicItem {
   publish_time: string | null; created_at: string | null
 }
 interface TopicRow extends TopicItem {
-  index: number; statusCn: string; statusClass: string; typeClass: string
+  statusCn: string; statusClass: string
   difficultyCn: string; createdAt: string
 }
 
-const TYPE_CLASS: Record<string, string> = {
-  软件开发: 't-blue', 硬件设计: 't-cyan', 算法研究: 't-green', 应用研究: 't-purple', 其他: 't-gray',
-}
-const TYPE_PRESETS = Object.keys(TYPE_CLASS).filter(t => t !== '其他')
+const TYPE_PRESETS = ['软件开发', '硬件设计', '算法研究', '应用研究']
 const DIFF_CN: Record<string, string> = { EASY: '简单', MEDIUM: '中等', HARD: '困难' }
 
 const saving = ref(false)
@@ -398,7 +363,8 @@ async function decide(approve: boolean) {
     }
   } finally { deciding.value = false }
 }
-const selected = ref<TopicRow[]>([])
+const checked = ref<number[]>([])
+const oldestFirst = ref(false)
 const summary = reactive({ total: 0, published: 0, draft: 0, closed: 0 })
 const query = reactive({ keyword: '', topicType: '', status: '' })
 
@@ -416,17 +382,16 @@ function pct(value: number, total: number) { return total ? Math.round((value / 
 const typeOptions = computed(() =>
   [...new Set([...TYPE_PRESETS, ...rows.value.map(r => r.topic_type || '').filter(Boolean)])])
 
-const { page, pageSize, rows, total: filteredTotal, rowOffset, loading, load: loadRows, reload, search: onSearch } =
+const { page, pageSize, rows, total: filteredTotal, loading, load: loadRows, reload, search: onSearch } =
   usePagedList<TopicItem>(topicApi.teacherList, () => ({
     status: query.status || undefined, topic_type: query.topicType || undefined,
     keyword: query.keyword.trim() || undefined,
   }), 10)
 const pagedRows = computed<TopicRow[]>(() => {
-  return rows.value.map((r, i) => ({
-    ...r, index: rowOffset.value + i + 1,
+  return rows.value.map(r => ({
+    ...r,
     statusCn: r.status === 'PUBLISHED' ? '已发布' : r.status === 'DRAFT' ? '待发布' : '已关闭',
     statusClass: r.status === 'DRAFT' ? 's-pending' : r.status === 'PUBLISHED' ? 's-published' : 's-closed',
-    typeClass: TYPE_CLASS[r.topic_type || ''] || 't-gray',
     difficultyCn: DIFF_CN[r.difficulty || ''] || '—',
     createdAt: (r.created_at || '').replace('T', ' ').slice(0, 16) || '—',
   }))
@@ -447,7 +412,10 @@ function onReset() {
   Object.assign(query, { keyword: '', topicType: '', status: '' })
   return onSearch()
 }
-function onSelectionChange(sel: TopicRow[]) { selected.value = sel }
+const selected = computed(() => pagedRows.value.filter(row => checked.value.includes(row.id)))
+const visibleRows = computed(() => [...pagedRows.value].sort((a, b) =>
+  a.createdAt.localeCompare(b.createdAt) * (oldestFirst.value ? 1 : -1)))
+watch([activeTab, rows], () => { checked.value = [] }, { flush: 'sync' })
 
 /* ---------- 新增 / 编辑表单 ---------- */
 const topicLimit = 500
@@ -566,69 +534,16 @@ onMounted(() => {
 </script>
 
 <style scoped>
-/* 主体两栏 */
-.topic-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
-}
-.topic-main { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-
-/* 筛选区 */
-.filter-card {
-  background: #fff;
-  border-radius: 8px;
-  padding: 12px 14px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-}
-.filter-row { display: flex; align-items: center; gap: 14px; }
-.filter-item { display: flex; align-items: center; gap: 8px; }
-.filter-item.grow { flex: 1; min-width: 0; }
-.filter-label { font-size: 13px; color: var(--gx-text-body); white-space: nowrap; }
-.filter-input { width: 220px; }
-.filter-select { width: 140px; }
-.filter-actions { margin-left: auto; display: flex; gap: 8px; }
-.reset-btn { border: 1px solid var(--gx-border); color: var(--gx-text-body); }
-
-/* 表格卡 */
-.table-card {
-  background: #fff;
-  border-radius: 8px;
-  padding: 12px 14px 8px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-}
-.table-toolbar { display: flex; align-items: center; margin-bottom: 10px; }
-.toolbar-left { display: flex; gap: 8px; flex-wrap: wrap; }
-.topic-table :deep(thead th) {
-  background: var(--gx-surface-subtle);
-  color: var(--gx-text-body);
-  font-weight: 600;
-  font-size: 12px;
-  padding: 8px 0;
-}
-.topic-table :deep(thead th .cell) { white-space: nowrap; padding: 0 6px; }
-.topic-table :deep(td) { font-size: 12.5px; color: var(--gx-text-body); padding: 8px 0; }
-.topic-table :deep(td .cell) { white-space: normal; line-height: 1.45; padding: 0 6px; }
-.topic-table :deep(.el-button + .el-button) { margin-left: 6px; }
-.topic-title { color: var(--gx-text-main); font-weight: 500; word-break: break-word; }
-.date-cell { font-size: 12px; color: var(--gx-text-sub); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.muted { color: var(--gx-border-strong); }
-.more-drop { margin-left: 6px; vertical-align: middle; }
-
-/* 类型标签 */
-.type-tag {
-  display: inline-block;
-  padding: 2px 10px;
-  border-radius: 3px;
-  font-size: 11px;
-  line-height: 18px;
-}
-.t-blue { color: var(--gx-primary); background: #e3effe; }
-.t-cyan { color: #0e7490; background: #dcf5fb; }
-.t-green { color: #0e9f6e; background: #def7ec; }
-.t-purple { color: var(--gx-purple); background: #ede9fe; }
-.t-gray { color: var(--gx-text-sub); background: var(--gx-border); }
+.batch { font-size: 13px; margin: -3px 0 8px; }
+.batch .el-checkbox { margin: 0; }
+.topic-check { display: flex; align-items: center; gap: 10px; }
+.topic-check input { width: 17px; height: 17px; flex: none; margin: 0; accent-color: var(--gx-primary); cursor: pointer; }
+.topic-title { background: none; border: none; padding: 0; margin: 0; font: inherit; color: var(--gx-text-main); overflow-wrap: anywhere; text-align: left; }
+button.topic-title { cursor: pointer; }
+button.topic-title:hover { color: var(--gx-primary); }
+.prop-desc, .prop-comment, .prop-sub { color: var(--gx-text-sub); margin: 4px 0 0; display: block; font-size: 12px; }
+.prop-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.date-cell { font-size: 12px; color: var(--gx-text-sub); }
 
 /* 状态标签 */
 .status-tag {
@@ -648,26 +563,7 @@ onMounted(() => {
 .page-size { width: 96px; margin-right: 12px; }
 .pager { margin-left: auto; }
 
-/* 右侧表单面板 */
-.topic-form-panel {
-  background: #fff;
-  border-radius: 8px;
-  box-shadow: 0 1px 4px rgb(24 41 88 / 5%);
-  display: flex;
-  flex-direction: column;
-  min-height: 620px;
-}
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 16px 12px;
-  border-bottom: 1px solid var(--gx-border);
-}
-.panel-head h3 { font-size: 15px; color: var(--gx-text-main); margin: 0; }
-.panel-close { color: var(--gx-text-sub); cursor: pointer; }
-.panel-close:hover { color: var(--gx-primary); }
-.panel-body { flex: 1; padding: 14px 16px; overflow-y: auto; }
+.panel-body { max-height: 62dvh; overflow-y: auto; padding: 4px 8px; }
 .form-item { margin-bottom: 14px; }
 .form-label {
   display: block;
@@ -697,27 +593,10 @@ onMounted(() => {
   line-height: 1.7;
 }
 
-@media (max-width: 1200px) {
-  .topic-layout { grid-template-columns: 1fr; }
-  .topic-form-panel { min-height: 0; }
-}
-@media (max-width: 900px) {
-
-  .filter-row { flex-wrap: wrap; }
-  .filter-item { flex: 1 1 220px; min-width: 0; }
-  .filter-item.grow { flex: 1 1 220px; }
-  .filter-item :deep(.el-input), .filter-item :deep(.el-select) { width: 100%; }
-  .filter-actions { margin-left: 0; }
-}
 @media (max-width: 600px) {
-
-  .filter-item { flex-basis: 100%; }
   .pagination-bar { flex-wrap: wrap; gap: 10px; }
   .pager { margin-left: 0; max-width: 100%; overflow-x: auto; }
+  .form-row2 { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .panel-footer { padding: 12px 0 0; flex-wrap: wrap; }
 }
-
-/* 题目表单弹窗: 内容区自管滚动 */
-:deep(.el-dialog__body) { padding-top: 6px; }
-:deep(.el-dialog .panel-body) { max-height: 62vh; overflow-y: auto; }
-:deep(.el-dialog .panel-footer) { padding-top: 12px; }
 </style>
