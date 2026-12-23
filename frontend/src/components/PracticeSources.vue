@@ -16,9 +16,9 @@ defineProps<{ sources?: PracticeSource[]; label?: string }>()
 </template>
 
 <style scoped>
-.sources { margin: 12px 0; font-size: 13px; color: #40546d; }
-summary { color: #235eaa; cursor: pointer; width: fit-content; }
-article { padding: 10px 12px; border-left: 2px solid #95b8e7; margin-top: 8px; background: #f5f8fd; overflow-wrap: anywhere; }
+.sources { margin: 12px 0; font-size: 13px; color: var(--gx-text-body); }
+summary { color: var(--gx-link); cursor: pointer; width: fit-content; }
+article { padding: 10px 12px; border-left: 2px solid var(--gx-lavender); margin-top: 8px; background: var(--gx-surface-subtle); overflow-wrap: anywhere; }
 small { display: block; margin-top: 4px; }
 pre { margin: 6px 0 0; white-space: pre-wrap; font: inherit; line-height: 1.6; }
 </style>

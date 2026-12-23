@@ -371,6 +371,13 @@ function verificationVisible(m: Message): boolean {
 }
 
 onMounted(async () => {
+  // 复盘问题仅在本次登录的内存中传递，由学生核对后主动发送。
+  const reviewing = isStudent.value && !!aiTasks.chat.reviewDraft
+  if (reviewing) {
+    aiTasks.startNewConversation()
+    input.value = aiTasks.chat.reviewDraft
+    aiTasks.chat.reviewDraft = ''
+  }
   const list = listRef.value
   const conversation = conversationRef.value
   if (list && conversation) {
@@ -393,7 +400,7 @@ onMounted(async () => {
     aiTasks.chat.capabilities = capRes.value?.data ?? null
   }
   if (
-    !aiTasks.chat.sending &&
+    !reviewing && !aiTasks.chat.sending &&
     aiTasks.chat.messages.length === 0 &&
     aiTasks.chat.activeConversationId === null &&
     aiTasks.chat.conversations.length > 0

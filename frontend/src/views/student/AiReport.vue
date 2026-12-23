@@ -3,17 +3,22 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { aiApi } from '@/api/common'
 import { syncObservations } from '@/api/practiceObservations'
-import type { PracticeReadyReport } from '@/types/api'
+import { Reading, RefreshRight } from '@element-plus/icons-vue'
+import type { PracticeReadyReport, PracticeSession, PracticeTurn } from '@/types/api'
 import { useUserStore } from '@/stores/user'
-import MarkdownViewer from '@/components/MarkdownViewer.vue'
-import PracticeAssessment from '@/components/PracticeAssessment.vue'
-import PracticeSources from '@/components/PracticeSources.vue'
+import { aiEnabled } from '@/stores/app'
+import { useAiTasksStore } from '@/stores/aiTasks'
+import { formatDateTime } from '@/utils/datetime'
+import PracticeTurnReview from '@/components/PracticeTurnReview.vue'
+import StatusFilters from '@/components/StatusFilters.vue'
+
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const observationsPending = ref(false)
 const DIM_CN: Record<string, string> = { accuracy: '知识准确性', logic: '逻辑完整性', clarity: '表达清晰度', depth: '技术深度' }
-const sessions = ref<any[]>([])
+const aiTasks = useAiTasksStore()
+const sessions = ref<PracticeSession[]>([])
 const sessionsReady = ref(false)
 const sessionsFailed = ref(false)
 const selected = computed(() => {
@@ -27,19 +32,52 @@ function selectReport(id: number) {
   void router.push({ query: { ...route.query, session: String(id) } })
 }
 const report = ref<PracticeReadyReport | null>(null)
-// 折叠面板默认也会渲染插槽，只为读过的轮次创建 Markdown、要点和来源。
-const openedTurns = ref(new Set<number>())
-function rememberOpened(turns: (string | number)[]) {
-  for (const turn of turns) openedTurns.value.add(Number(turn))
+const turnIndex = ref(0)
+const groups = computed(() => {
+  const items: { main: PracticeTurn; followUps: PracticeTurn[] }[] = []
+  for (const turn of report.value?.turns || []) {
+    const previous = items.at(-1)
+    if (turn.is_follow_up && previous) previous.followUps.push(turn)
+    else items.push({ main: turn, followUps: [] })
+  }
+  return items
+})
+const turnTabs = computed(() => groups.value.map(({ main }, index) => ({
+  value: String(index), label: main.is_follow_up ? '追问' : `第 ${index + 1} 题`,
+})))
+const active = computed(() => groups.value[turnIndex.value])
+const session = computed(() => sessions.value.find(s => s.id === selected.value))
+const subtitle = computed(() => {
+  const turns = report.value?.turns || []
+  const follow = turns.filter(t => t.is_follow_up).length
+  return [
+    session.value?.finished_at ? formatDateTime(session.value.finished_at) : '',
+    session.value ? '练习 #' + session.value.id : '',
+    turns.length ? `${turns.length - follow} 道主问题，${follow} 次追问` : '',
+  ].filter(Boolean).join('　/　') || '选择一份报告，核对回答、评分依据与复习建议。'
+})
+const reviewSections = computed(() => [
+  { title: '建议优先复习', items: report.value?.suggestions },
+  { title: '需要补强', items: report.value?.weaknesses },
+  { title: '建议再练的问题', items: report.value?.risky_questions },
+  { title: '优势表现', items: report.value?.strengths },
+].filter(s => s.items?.length))
+const canAsk = computed(() => !aiTasks.chat.sending && !aiTasks.chat.messagesLoading)
+function askAboutTurn() {
+  if (!canAsk.value || !active.value || !aiEnabled.value) return
+  const question = active.value.main.question.slice(0, 600)
+  aiTasks.chat.reviewDraft = `我想复习模拟答辩中的问题「${question}」。请结合我的课题材料，指出回答时需要说明的要点，并列出可以核对的依据。`
+  void router.push('/student/ai-chat')
 }
 const reportStatus = ref<'pending' | 'failed' | null>(null)
 const requeueFailed = ref(false)
 const requeueBusy = ref(false)
 const loading = ref(false)
 const dimensions = computed(() => Object.entries(report.value?.dimension_scores || {}).map(([key, value]) => ({ key, label: DIM_CN[key] || key, value: Number(value) })))
+const score = computed(() => Math.max(0, Math.min(100, report.value?.overall_score ?? 0)))
 const weakest = computed(() => {
   const dims = dimensions.value
-  return dims.length ? dims.reduce((min, d) => (d.value < min.value ? d : min)).key : null
+  return new Set(dims.map(d => d.value)).size > 1 ? dims.reduce((min, d) => (d.value < min.value ? d : min)).key : null
 })
 let reportRequest: AbortController | null = null
 let pollTimer: ReturnType<typeof setTimeout> | undefined
@@ -54,7 +92,7 @@ function stopReport() {
 async function loadReport() {
   stopReport()
   const sessionId = selected.value
-  openedTurns.value.clear()
+  turnIndex.value = 0
   report.value = reportStatus.value = null
   loadFailed.value = requeueFailed.value = requeueBusy.value = observationsPending.value = false
   loading.value = Boolean(sessionId)
@@ -113,7 +151,7 @@ async function retryReport() {
 async function loadSessions() {
   sessionsFailed.value = false
   try {
-    sessions.value = (await aiApi.sessions()).data.filter((s: any) => s.status === 'FINISHED')
+    sessions.value = (await aiApi.sessions()).data.filter((s: PracticeSession) => s.status === 'FINISHED')
     sessionsReady.value = true
   } catch {
     sessionsFailed.value = true
@@ -123,39 +161,78 @@ watch(selected, loadReport, { flush: 'sync' })
 onMounted(loadSessions)
 onBeforeUnmount(stopReport)
 </script>
+
 <template>
-  <header class="student-heading report-heading"><div><h1>AI 模拟答辩报告</h1><p>基于答辩表现整理能力评估与复习建议（练习结果，不计入正式成绩）</p></div><el-select v-if="sessions.length" :model-value="selected" placeholder="选择本人的报告" style="width:230px" @change="selectReport"><el-option v-for="s in sessions" :key="s.id" :value="s.id" :label="`答辩 #${s.id} · ${(s.finished_at || '').slice(0, 10)}`" /></el-select></header>
-  <div v-loading="loading" v-if="report">
-    <div class="report-top">
-      <section class="page-card score-card"><h3 class="block-title">综合得分</h3><p v-if="report.score_basis === 'main_questions'" class="report-summary score-basis">只按主问题计分，追问单独反馈。</p><strong>{{ report.overall_score }}</strong><span>{{ report.overall_score >= 80 ? '良好' : report.overall_score >= 60 ? '合格' : '继续加油' }}</span></section>
-      <section class="page-card">
-        <h3 class="block-title">能力维度</h3>
-        <div v-for="d in dimensions" :key="d.key" class="dimension">
-          <span>{{ d.label }}</span>
-          <el-progress :percentage="d.value" :stroke-width="12" color="#1878fd" />
-          <em>{{ d.value }}</em>
-          <el-tag v-if="d.key === weakest" size="small" type="warning">建议继续训练</el-tag>
+  <header class="workspace-heading has-actions report-heading">
+    <div>
+      <h1>模拟答辩报告</h1>
+      <p>{{ subtitle }}</p>
+    </div>
+    <div class="workspace-actions">
+      <el-select v-if="sessions.length" :model-value="selected" aria-label="选择练习报告" placeholder="选择本人的报告" @change="selectReport">
+        <el-option v-for="s in sessions" :key="s.id" :value="s.id" :label="`练习 #${s.id} · ${s.finished_at?.slice(0, 10) || '已完成'}`" />
+      </el-select>
+      <el-button v-if="report" type="primary" :icon="RefreshRight" @click="router.push('/student/ai-defense')">再练一次</el-button>
+    </div>
+  </header>
+  <div v-if="report" class="report">
+    <section class="score-card" aria-label="模拟答辩评分">
+      <div class="score" :style="{ '--portion': score + '%' }">
+        <strong>{{ report.overall_score ?? '—' }}</strong>
+        <span>练习得分</span>
+      </div>
+      <div class="summary">
+        <h2>练习总评</h2>
+        <p>{{ report.summary }}</p>
+        <p>练习分不计入正式成绩。</p>
+      </div>
+      <dl v-if="dimensions.length" class="dimensions">
+        <div v-for="d in dimensions" :key="d.key" :class="{ weakest: d.key === weakest }">
+          <dt>{{ d.label }}</dt>
+          <dd><meter min="0" max="100" :value="d.value" :aria-label="d.label"></meter><b>{{ d.value }}</b></dd>
         </div>
-        <p class="report-summary">{{ report.summary }}</p>
+      </dl>
+    </section>
+
+    <div class="report-grid">
+      <section class="table-card review-turns">
+        <header>
+          <h2>逐题复盘</h2>
+          <span v-if="report.score_basis === 'main_questions'">只按主问题计分，追问单独反馈。</span>
+        </header>
+        <template v-if="active">
+          <StatusFilters label="切换练习题" :options="turnTabs" :value="String(turnIndex)" @change="turnIndex = Number($event)" />
+          <div :key="active.main.turn_no">
+            <h3>{{ active.main.question }}</h3>
+            <PracticeTurnReview :turn="active.main" />
+            <details v-for="turn in active.followUps" :key="turn.turn_no" class="follow-up">
+              <summary>追问 · {{ turn.question }}</summary>
+              <PracticeTurnReview :turn="turn" />
+            </details>
+          </div>
+        </template>
+        <p v-else>这份报告没有逐题记录。</p>
       </section>
+      <aside class="table-card advice">
+        <section v-for="section in reviewSections" :key="section.title">
+          <h2>{{ section.title }}</h2>
+          <ul>
+            <li v-for="(text, index) in section.items" :key="index">
+              <el-icon><Reading /></el-icon>
+              <span>{{ text }}</span>
+            </li>
+          </ul>
+        </section>
+        <p v-if="!reviewSections.length">暂无额外建议，可在逐题记录中查看反馈。</p>
+        <template v-if="aiEnabled && active">
+          <el-button type="primary" plain :disabled="!canAsk" @click="askAboutTurn">围绕本题提问</el-button>
+          <small>{{ canAsk ? '在知识问答中确认并发送问题。' : '请等待当前对话完成。' }}</small>
+        </template>
+      </aside>
     </div>
-    <div class="report-bottom">
-      <section class="page-card">
-        <h3 v-if="report.weaknesses?.length" class="block-title">需要补强</h3>
-        <p v-for="(text, i) in report.weaknesses" :key="i" class="advice">{{ text }}</p>
-        <h3 v-if="report.suggestions?.length" class="block-title">复习建议</h3>
-        <p v-for="(text, i) in report.suggestions" :key="i" class="muted-row">{{ text }}</p>
-        <h3 v-if="report.strengths?.length" class="block-title">优势表现</h3>
-        <p v-for="(text, i) in report.strengths" :key="i" class="muted-row">{{ text }}</p>
-      </section>
-      <section class="page-card">
-        <h3 class="block-title">建议再练的问题</h3>
-        <div v-for="(text, i) in report.risky_questions" :key="i" class="muted-row">{{ Number(i) + 1 }}. {{ text }}</div>
-        <el-button type="primary" class="report-action" @click="$router.push('/student/ai-defense')">继续模拟答辩</el-button>
-      </section>
-    </div>
-    <section v-if="report.observation_counts || observationsPending" class="page-card review-turns">
-      <h3 class="block-title">练习环境回顾</h3>
+
+    <section v-if="report.observation_counts || observationsPending" class="table-card environment">
+      <h2>练习环境回顾</h2>
       <p v-if="observationsPending" role="status">本机还有未同步的提醒。<el-button link type="primary" @click="loadReport">重试同步</el-button></p>
       <template v-if="report.observation_counts">
         <dl class="observation-counts">
@@ -165,20 +242,6 @@ onBeforeUnmount(stopReport)
         </dl>
         <p class="report-summary">仅统计你启用观察期间的提示，光线、遮挡也会影响识别。此记录仅供本人复盘，不参与评分。</p>
       </template>
-    </section>
-    <section class="page-card review-turns">
-      <h3 class="block-title">逐轮回顾</h3>
-      <el-collapse @change="rememberOpened">
-        <el-collapse-item v-for="t in report.turns" :key="t.turn_no" :name="t.turn_no" :title="`第 ${t.turn_no} 轮 · ${t.is_follow_up ? '追问 · ' : ''}${t.question}`">
-          <template v-if="openedTurns.has(t.turn_no)">
-            <b>你的回答</b><p class="answer">{{ t.student_answer }}</p>
-            <b>本轮反馈<span v-if="t.total_score != null"> · {{ t.total_score }} 分</span></b>
-            <PracticeAssessment :assessment="t.assessment" :sources="t.sources" />
-            <MarkdownViewer :content="t.ai_feedback || ''" />
-            <PracticeSources :sources="t.sources" />
-          </template>
-        </el-collapse-item>
-      </el-collapse>
     </section>
   </div>
   <section v-else-if="sessionsFailed" class="page-card" role="status">
@@ -202,35 +265,74 @@ onBeforeUnmount(stopReport)
   </section>
   <section v-else class="page-card"><el-empty description="完成一次模拟答辩后生成报告"><el-button type="primary" @click="$router.push('/student/ai-defense')">开始模拟答辩</el-button></el-empty></section>
 </template>
+
 <style scoped>
-.report-heading { display: flex; justify-content: space-between; gap: 20px; }
-.report-top, .report-bottom { overflow-wrap: anywhere; }
-.report-top { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 22px; margin-bottom: 22px; }
-.score-card .score-basis { text-align: center; }
-.score-card strong { font-size: 64px; color: #1878fd; display: block; text-align: center; margin-top: 25px; }
-.score-card > span { display: block; text-align: center; color: #16b782; margin-bottom: 25px; }
-.dimension { display: flex; align-items: center; gap: 16px; margin: 14px 0; }
-.dimension > span { width: 85px; font-size: 12px; color: #8a93a5; flex-shrink: 0; }
-.dimension .el-progress { flex: 1; }
-.dimension em { font-style: normal; font-size: 13px; color: #586478; width: 26px; text-align: right; }
-.report-summary { color: #8a93a5; font-size: 12px; line-height: 1.8; }
-.report-bottom { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
-.advice { background: #f8f9fc; padding: 16px; margin-bottom: 14px; font-size: 13px; }
-.advice p { color: #949baa; font-size: 12px; line-height: 1.8; margin-bottom: 0; }
-.report-action { margin-top: 24px; }
-.review-turns { margin-top: 22px; overflow-wrap: anywhere; }
-.observation-counts { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 12px 0; }
-.observation-counts dt { font-size: 13px; color: #586478; }
-.observation-counts dd { margin: 4px 0 0; font-weight: 600; }
-.review-turns :deep(.el-collapse-item__title) { min-width: 0; line-height: 1.6; padding-block: 10px; }
-.review-turns :deep(.markdown-body pre) { overflow-x: auto; }
-.review-turns .answer { white-space: pre-wrap; }
-.report-heading { flex-wrap: wrap; }
-@media (max-width: 800px) {
-  .report-top, .report-bottom { grid-template-columns: minmax(0, 1fr); }
-  .dimension { flex-wrap: wrap; row-gap: 6px; gap: 8px; }
-  .dimension > span { width: auto; flex-shrink: 0; }
-  .dimension .el-progress { min-width: 120px; }
-  .dimension .el-tag { flex-basis: 100%; width: fit-content; }
+.report-heading .el-select { width: 218px; max-width: 100%; }
+.report, .advice { display: grid; gap: 20px; min-width: 0; overflow-wrap: anywhere; }
+.report .table-card { margin: 0; min-width: 0; }
+.report h2, .report h3 { margin: 0; font-weight: 600; font-size: 18px; line-height: 1.7; }
+.report h3 { font-size: 16px; }
+.report p { line-height: 1.8; margin: 8px 0 0; font-size: 14px; }
+.score-card {
+  display: flex; align-items: center; gap: clamp(18px, 2.2vw, 32px); min-height: 206px; padding: 26px 28px;
+  background: var(--gx-navy); color: white; border-radius: var(--gx-radius-lg);
+}
+.score {
+  position: relative; isolation: isolate; width: 142px; aspect-ratio: 1; flex: none; border-radius: 50%;
+  display: grid; justify-items: center; align-content: center; font-size: 13px; gap: 4px;
+  background: conic-gradient(var(--gx-apricot) var(--portion), var(--gx-slate) 0);
+}
+.score::before { content: ''; position: absolute; inset: 8px; background: var(--gx-navy); border-radius: 50%; z-index: -1; }
+.score strong { font-size: 34px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.summary { flex: 1; min-width: 0; }
+.summary p { color: var(--gx-cloud); }
+.dimensions { flex: 1.25; display: grid; gap: 15px; margin: 0; min-width: 0; }
+.dimensions div, .dimensions dd { display: flex; align-items: center; gap: 16px; font-size: 13px; }
+.dimensions dt { width: 6.5em; }
+.dimensions dd { flex: 1; min-width: 0; margin: 0; }
+.dimensions b { width: 2em; font-variant-numeric: tabular-nums; }
+meter {
+  appearance: none; height: 8px; width: 100%; border: none; background: var(--gx-slate); border-radius: 12px;
+  min-width: 0; --ink: #909dff;
+}
+.weakest meter { --ink: var(--gx-apricot); }
+meter::-webkit-meter-bar { border: none; background: var(--gx-slate); height: 8px; }
+meter::-webkit-meter-optimum-value { background: var(--ink); border-radius: 12px; }
+meter::-moz-meter-bar { background: var(--ink); border-radius: 12px; }
+.report-grid { display: grid; grid-template-columns: minmax(0, 1.76fr) minmax(292px, 1fr); align-items: start; gap: 20px; }
+.review-turns header { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; margin-bottom: 18px; }
+.review-turns header span, .report-summary, small { color: var(--gx-text-sub); font-size: 13px; }
+.follow-up { border-radius: 12px; border: 1px solid var(--gx-border); margin-top: 14px; padding: 14px; }
+.follow-up summary { font-size: 14px; font-weight: 550; cursor: pointer; line-height: 1.7; }
+.follow-up summary::marker { color: var(--gx-primary); }
+.advice ul { display: grid; gap: 10px; padding: 0; list-style: none; margin: 14px 0 0; }
+.advice li { display: flex; gap: 12px; padding: 12px; border-radius: 12px; color: var(--gx-text-body); background: var(--gx-surface-subtle); font-size: 14px; line-height: 1.7; }
+.advice .el-icon { flex: none; width: 32px; height: 32px; background: var(--gx-wash); color: var(--gx-link); font-size: 16px; border-radius: 10px; }
+.advice .el-button { min-height: 42px; width: 100%; }
+.advice small { margin-top: -12px; text-align: center; }
+.observation-counts { display: flex; flex-wrap: wrap; gap: 14px 26px; font-size: 14px; }
+.observation-counts div { display: flex; gap: 10px; color: var(--gx-text-body); }
+.observation-counts dd { margin: 0; font-weight: 600; }
+@media (max-width: 1180px) {
+  .score { width: 108px; }
+  .score strong { font-size: 28px; }
+  .score-card { padding: 20px; }
+  .dimensions div, .dimensions dd { gap: 8px; }
+}
+@media (max-width: 1000px) {
+  .report-grid { grid-template-columns: minmax(0, 1fr); }
+  .score-card { flex-wrap: wrap; }
+  .dimensions { flex-basis: 100%; }
+}
+@media (max-width: 700px) {
+  .report, .report-grid { gap: 14px; }
+  .report h2 { font-size: 16px; }
+  .score-card { padding: 16px; gap: 14px; }
+  .score { width: 84px; font-size: 11px; }
+  .score strong { font-size: 22px; }
+  .score::before { inset: 5px; }
+  .summary p { font-size: 13px; }
+  .report-heading .workspace-actions { width: 100%; }
+  .report-heading .el-select { flex: 1 1 150px; min-width: 0; }
 }
 </style>

@@ -153,6 +153,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     capabilities: null as SuperAgentCapabilities | null,
     routePath: '/student/ai-chat',
     lastQuestion: '',
+    reviewDraft: '',
     completedUnread: false,
   })
   let chatAbort: AbortController | null = null
@@ -200,6 +201,7 @@ export const useAiTasksStore = defineStore('aiTasks', () => {
     chat.messagesLoading = false
     chat.sending = false
     chat.capabilities = null
+    chat.reviewDraft = ''
     chat.lastQuestion = ''
     chat.completedUnread = false
 

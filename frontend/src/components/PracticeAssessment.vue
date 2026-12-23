@@ -23,9 +23,10 @@ function locations(ids: number[]) {
 </template>
 <style scoped>
 .marking { margin: 16px 0; overflow-wrap: anywhere; }
+.marking h3 { font-size: 14px; margin: 0; }
 .marking ol { padding-left: 22px; }
 .marking li + li { margin-top: 12px; }
-.marking blockquote { border-left: 2px solid #93b2cf; margin: 5px 0; padding-left: 9px; white-space: pre-wrap; }
-.marking small { color: #51667a; }
+.marking blockquote { border-left: 2px solid var(--gx-lavender); margin: 5px 0; padding-left: 9px; white-space: pre-wrap; }
+.marking small { color: var(--gx-text-sub); }
 .marking p { margin: 5px 0; }
 </style>
