@@ -17,4 +17,69 @@
   --gx-font: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', 'HarmonyOS Sans SC', sans-serif;
   --gx-serif: 'Noto Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
   --gx-mono: 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace;
+  --gx-primary: var(--gx-iris);
+  --gx-primary-hover: var(--gx-link);
+  --gx-primary-active: var(--gx-deep);
+  --gx-primary-light: var(--gx-wash);
+  --gx-primary-border: var(--gx-lavender);
+  --gx-ink-cta: var(--gx-iris);
+  --gx-ink-cta-hover: var(--gx-link);
+  --gx-sidebar-bg: #fff;
+  --gx-sidebar-hover: var(--gx-wash);
+  --gx-page-bg: #f3f5fb;
+  --gx-surface: #fff;
+  --gx-surface-subtle: #f8f9fd;
+  --gx-text-main: #18213d;
+  --gx-text-body: #414c67;
+  --gx-text-sub: #66718b;
+  --gx-text-muted: #8590a8;
+  --gx-border: #e2e6f1;
+  --gx-border-strong: #d4dae9;
+  --gx-danger: #b84248;
+  --gx-danger-bg: #ffecee;
+  --gx-warning: #995308;
+  --gx-warning-bg: #fff1de;
+  --gx-success: #10755f;
+  --gx-success-bg: #e0f6ef;
+
+  --gx-radius-sm: 8px;
+  --gx-radius-md: 10px;
+  --gx-radius-lg: 16px;
+  --gx-shadow-xs: none;
+  --gx-shadow-sm: 0 3px 10px rgb(26 41 89 / 5%);
+  --gx-shadow-md: 0 8px 24px -8px rgb(26 41 89 / 12%);
+}
+
+/* 保证按需加载的 Element Plus 样式与初次渲染共用相同令牌。 */
+html:root {
+  --el-color-primary: var(--gx-primary);
+  --el-color-primary-light-3: #7380ec;
+  --el-color-primary-light-5: #8595ff;
+  --el-color-primary-light-7: var(--gx-lavender);
+  --el-color-primary-light-8: var(--gx-cloud);
+  --el-color-primary-light-9: var(--gx-wash);
+  --el-color-primary-dark-2: var(--gx-deep);
+  --el-color-success: var(--gx-success);
+  --el-color-success-light-9: var(--gx-success-bg);
+  --el-color-warning: var(--gx-warning);
+  --el-color-warning-light-9: var(--gx-warning-bg);
+  --el-color-danger: var(--gx-danger);
+  --el-color-danger-light-9: var(--gx-danger-bg);
+  --el-color-error: var(--gx-danger);
+  --el-color-info: var(--gx-text-sub);
+  --el-border-color: var(--gx-border-strong);
+  --el-border-color-light: var(--gx-border);
+  --el-border-color-lighter: var(--gx-border);
+  --el-border-radius-base: var(--gx-radius-md);
+  --el-border-radius-small: var(--gx-radius-sm);
+  --el-text-color-primary: var(--gx-text-main);
+  --el-text-color-regular: var(--gx-text-body);
+  --el-text-color-secondary: var(--gx-text-sub);
+  --el-text-color-placeholder: var(--gx-text-muted);
+  --el-fill-color-light: var(--gx-page-bg);
+  --el-fill-color-lighter: var(--gx-surface-subtle);
+  --el-bg-color-page: var(--gx-page-bg);
+  --el-font-family: var(--gx-font);
+  --el-font-size-base: 14px;
+  --el-component-size: 38px;
 }
