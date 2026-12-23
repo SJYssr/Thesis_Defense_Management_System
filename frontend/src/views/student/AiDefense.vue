@@ -21,6 +21,25 @@ const history = usePageSection<PracticeSession[]>(async () => (await aiApi.sessi
 const coverBars = [4, 6, 12, 18, 17, 20, 41, 54, 49, 28, 42, 54, 49, 30, 14, 19, 15, 9, 4, 4, 9, 16, 19, 13, 32, 50, 53, 39, 32, 51, 54, 39, 18, 19, 18, 12, 6, 4, 6, 13, 18, 16, 22, 43, 54, 47, 25, 44, 55]
 const deviceError = ref('')
 const observe = ref(false)
+const showQuestion = ref(false)
+const elapsed = ref(0)
+let timer: ReturnType<typeof setInterval> | undefined
+let resumedAt: number | null = null
+let spent = 0
+
+function startClock() {
+  resumedAt = performance.now()
+  timer = setInterval(() => {
+    if (resumedAt != null) elapsed.value = Math.floor((spent + performance.now() - resumedAt) / 1000)
+  }, 1000)
+}
+
+function stopClock() {
+  clearInterval(timer)
+  if (resumedAt != null) spent += performance.now() - resumedAt
+  resumedAt = null
+}
+
 const dialog = ref<HTMLDialogElement | null>(null)
 const room = ref(false)
 const { ready, pending, failed, status: materialStatus, problem, load: loadMaterials } =
@@ -57,6 +76,7 @@ function recordObservation(signal: ObservationSignal) {
 }
 
 function stopDevices() {
+  stopClock()
   deviceRequest++
   stream.value?.getTracks().forEach(track => { track.onended = null; track.stop() })
   stream.value = null
@@ -225,6 +245,7 @@ async function acquire() {
     }
     if (!turn.value && !pendingAnswer)
       audibleStart = { name: 'practice:devices-ready-to-question-audio-start', start: performance.now() }
+    startClock()
     stream.value = devices
     devices.getTracks().forEach(track => { track.onended = pauseRoom })
     if (!turn.value || pendingAnswer || parentError.value) await advance()
@@ -241,6 +262,7 @@ async function acquire() {
 
 function enter(id: number | null = null) {
   if (room.value) return
+  spent = elapsed.value = 0
   sessionId.value = id
   turn.value = null
   pendingAnswer = parentError.value = deviceError.value = ''
@@ -346,6 +368,14 @@ onBeforeUnmount(() => {
           </div>
           <el-switch v-model="observe" aria-label="在练习报告中记录镜头人数和切页提醒" />
         </article>
+        <article>
+          <el-icon><Document /></el-icon>
+          <div>
+            <h3>题目字幕</h3>
+            <p>默认只听语音。开启后同时显示当前提问，仍需口头作答。</p>
+          </div>
+          <el-switch v-model="showQuestion" aria-label="显示题目字幕" />
+        </article>
       </section>
       <section class="table-card history">
         <header>
@@ -374,20 +404,25 @@ onBeforeUnmount(() => {
     <dialog v-if="room" ref="dialog" class="oral-room" aria-label="视频模拟答辩" @cancel.prevent="leaveRoom">
       <section v-if="finished" class="room-overlay" aria-label="答辩已结束">
         <el-icon class="complete-icon"><Check /></el-icon>
+        <h2>本次练习已结束</h2>
+        <p>摄像头和麦克风已关闭。可前往报告查看评阅进度。</p>
         <div class="room-buttons">
-          <button class="room-button" aria-label="查看练习报告" @click="sessionId && openReport(sessionId)"><el-icon><Document /></el-icon></button>
-          <button class="room-button leave" aria-label="退出视频答辩" @click="leaveRoom"><el-icon><Close /></el-icon></button>
+          <button class="room-button" aria-label="查看练习报告" @click="sessionId && openReport(sessionId)"><el-icon><Document /></el-icon>查看练习报告</button>
+          <button class="room-button leave" aria-label="退出视频答辩" @click="leaveRoom"><el-icon><Close /></el-icon>退出练习</button>
         </div>
       </section>
       <PracticeMedia v-else-if="stream && !paused" :stream="stream" :session-id="sessionId" :turn-no="turn?.turn_no ?? null"
+                     :follow-up="turn?.is_follow_up" :elapsed="elapsed" :show-question="showQuestion" @pause="pauseRoom"
                      :question="turn?.question || ''" :active="!!turn && !busy && !parentError" :parent-error="parentError"
                      :observe="observe" :get-capabilities="getCapabilities" @audio-start="questionAudioStarted"
                      @answer="submitSpeech" @retry="advance" @leave="leaveRoom" @signal="recordObservation" />
       <section v-else class="room-overlay" :aria-label="paused ? '已暂停答辩' : '等待摄像头和麦克风授权'">
         <el-icon class="device-icon"><Microphone /></el-icon>
+        <h2>{{ paused ? '练习已暂停' : '正在等待设备授权' }}</h2>
+        <p>{{ paused ? '摄像头和麦克风已关闭，未提交的回答需重新录制。' : '请在浏览器中允许访问摄像头和麦克风。' }}</p>
         <div class="room-buttons">
-          <button v-if="paused" class="room-button" aria-label="恢复视频答辩" @click="acquire"><el-icon><VideoPlay /></el-icon></button>
-          <button class="room-button leave" aria-label="退出视频答辩" @click="leaveRoom"><el-icon><Close /></el-icon></button>
+          <button v-if="paused" class="room-button" aria-label="恢复视频答辩" @click="acquire"><el-icon><VideoPlay /></el-icon>恢复练习</button>
+          <button class="room-button leave" aria-label="退出视频答辩" @click="leaveRoom"><el-icon><Close /></el-icon>退出练习</button>
         </div>
       </section>
     </dialog>
@@ -455,12 +490,14 @@ onBeforeUnmount(() => {
   .practice-cover p { font-size: 13px; }
   .lobby-actions .el-button { width: 100%; }
 }
-.oral-room { position: fixed; inset: 0; width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; background: #10191c; color: white; overflow: hidden; }
-.oral-room::backdrop { background: #10191c; }
-.room-overlay { height: 100%; display: grid; align-content: center; justify-items: center; gap: 32px; }
-.room-buttons { display: flex; gap: 16px; }
-.room-button { cursor: pointer; background: #264b55; color: white; border: 0; border-radius: 50%; width: 58px; height: 58px; font-size: 24px; }
-.room-button.leave { background: #b53b3c; }
+.oral-room { position: fixed; inset: 0; width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; background: var(--gx-night); color: white; overflow: hidden; }
+.oral-room::backdrop { background: var(--gx-night); }
+.room-overlay { height: 100%; display: grid; align-content: center; justify-items: center; gap: 18px; padding: 18px; text-align: center; }
+.room-overlay h2, .room-overlay p { margin: 0; }
+.room-overlay p { color: var(--gx-cloud); font-size: 14px; }
+.room-buttons { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+.room-button { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; background: white; color: var(--gx-navy); border: 0; border-radius: 10px; height: 46px; font-size: 14px; padding: 0 14px; }
+.room-button.leave { background: var(--gx-slate); color: white; }
 .room-button:focus-visible { outline: 3px solid white; outline-offset: 4px; }
-.complete-icon, .device-icon { color: #9dd6cf; font-size: 44px; }
+.complete-icon, .device-icon { color: var(--gx-mint); font-size: 44px; }
 </style>

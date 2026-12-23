@@ -33,9 +33,17 @@ export function prepareAnswerRecorder(context: AudioContext): Promise<void> {
   return load
 }
 
+export interface RecordingLevel {
+  type: 'level'
+  rms: number
+  started: boolean
+  seconds: number
+}
+
 /** The room owns the MediaStream and unlocked AudioContext for its entire visit. */
 export async function recordAnswer(stream: MediaStream, context: AudioContext, maxSeconds: number,
-                                   signal: AbortSignal, ready: () => void): Promise<Blob | null> {
+                                   signal: AbortSignal, ready: (finish: () => void) => void,
+                                   onLevel?: (reading: RecordingLevel) => void): Promise<Blob | null> {
   signal.throwIfAborted()
   if (context.state !== 'running') throw new Error('录音设备尚未就绪')
   await prepareAnswerRecorder(context)
@@ -44,7 +52,7 @@ export async function recordAnswer(stream: MediaStream, context: AudioContext, m
   if (!track || track.readyState !== 'live') throw new Error('麦克风连接已中断')
   const source = context.createMediaStreamSource(stream)
   const node = new AudioWorkletNode(context, 'practice-answer-recorder', {
-    channelCount: 1, channelCountMode: 'explicit', processorOptions: { maxSeconds },
+    channelCount: 1, channelCountMode: 'explicit', processorOptions: { maxSeconds, meter: !!onLevel },
   })
   let watchdog: ReturnType<typeof setTimeout> | undefined
   let rejectCapture: (error: Error) => void
@@ -57,13 +65,17 @@ export async function recordAnswer(stream: MediaStream, context: AudioContext, m
       track.addEventListener('ended', lost, { once: true })
       node.onprocessorerror = () => reject(new Error('录音处理失败'))
       node.port.onmessage = ({ data }) => {
+        if (data?.type === 'level') {
+          if (!signal.aborted) onLevel?.(data)
+          return
+        }
         if (!(data instanceof Int16Array)) { reject(new Error('录音处理失败')); return }
         resolve(data.length ? pcmWave(data) : null)
       }
       watchdog = setTimeout(() => reject(new Error('录音设备超时')), (maxSeconds + 45) * 1000)
       source.connect(node)
       node.connect(context.destination) // The processor outputs silence.
-      ready()
+      ready(() => { if (!signal.aborted) node.port.postMessage('finish') })
     })
   } finally {
     signal.removeEventListener('abort', aborted)

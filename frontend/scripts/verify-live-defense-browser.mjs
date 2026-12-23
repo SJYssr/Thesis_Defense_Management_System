@@ -21,6 +21,8 @@ const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const profile = await mkdtemp(path.join(tmpdir(), 'practice-browser-'))
 const user = { id: 17, username: 'test-student', real_name: '模拟学生', role: 'STUDENT' }
 const calls = []
+// PRACTICE_CONTROLS=1 exercises opt-in captions, pause/resume and early submission.
+const controls = process.env.PRACTICE_CONTROLS === '1'
 const offline = process.env.OFFLINE_TTS === '1'
 const rateLimited = process.env.OFFLINE_TTS === 'rate-limit'
 const serverOnly = process.env.OFFLINE_TTS === 'server-only'
@@ -195,7 +197,7 @@ const server = createServer(async (req, res) => {
     const file = url.pathname.startsWith('/student/') || url.pathname === '/'
       ? path.join(dist, 'index.html') : path.join(dist, url.pathname)
     assert.ok(file.startsWith(dist))
-    const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' }
+    const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' }
     const contents = await readFile(file)
     res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' })
       .end(file.endsWith('index.html') ? contents.toString().replace('<head>', '<head><script>' + deviceScript + '</script>') : contents)
@@ -265,6 +267,10 @@ try {
   assert.ok(await evaluate('!document.body.innerText.includes("开始视频答辩")'))
   await click('返回练习列表')
   await until(() => evaluate('document.body?.innerText.includes("开始视频答辩")'), 'student defense lobby')
+  if (controls) {
+    await evaluate('document.querySelector(\'input[aria-label="显示题目字幕"]\').click()')
+    await until(() => evaluate('document.querySelector(\'input[aria-label="显示题目字幕"]\').checked'), 'caption preference')
+  }
   await click('开始视频答辩')
   await until(() => evaluate("Boolean(document.querySelector('dialog[open] video')?.srcObject)"), 'camera self-view')
   assert.equal(await evaluate("document.querySelector('.oral-stage').dataset.phase"), 'waiting')
@@ -274,7 +280,29 @@ try {
     assert.doesNotMatch(await visible(), new RegExp(`${opener}|${followup}|Redis`))
     assert.equal(await evaluate("!!document.querySelector('dialog textarea, dialog input')"), false)
   }
-  if (leaveEarly) {
+  if (controls) {
+    await until(async () => await phase() === 'listening', 'initial capture')
+    assert.ok((await visible()).includes(opener))
+    assert.ok(await evaluate('document.querySelector("dialog .room-action.primary").disabled'))
+    await click('暂停练习')
+    await until(() => evaluate('!!document.querySelector(\'dialog [aria-label="已暂停答辩"]\')'), 'paused room')
+    assert.ok(await evaluate('window.practiceTestDevices.getTracks().every(track => track.readyState === "ended")'))
+    assert.equal(calls.filter(x => x.endpoint.endsWith('/transcription')).length, 0)
+    await click('恢复视频答辩')
+    await until(async () => await phase() === 'listening', 'resumed capture')
+    await evaluate('window.practiceTestSpeak()')
+    await until(() => evaluate('!document.querySelector("dialog .room-action.primary").disabled'), 'voice detected')
+    await click('结束回答并转写')
+    await until(async () => (await visible())?.includes(followup), 'follow-up caption')
+    assert.ok(!(await visible()).includes('Redis'), 'transcripts remain private')
+    assert.equal(calls.filter(x => x.endpoint.endsWith('/transcription')).length, 1)
+    assert.equal(calls.filter(x => x.endpoint.endsWith('/live/advance')).length, 1)
+    assert.equal(calls.filter(x => x.endpoint.endsWith('/live/start')).length, 1)
+    await click('离开答辩')
+    await until(() => evaluate('!document.querySelector("dialog[open]")'), 'exit after manual end')
+    assert.ok(await evaluate('window.practiceTestDevices.getTracks().every(track => track.readyState === "ended")'))
+    console.log('PASS — captions, silence protection, pause and release, resume, manual finish, single submission')
+  } else if (leaveEarly) {
     await until(() => calls.some(c => c.endpoint.endsWith('/speech')), 'pending server speech')
     await click('离开答辩')
     await wait(3800)

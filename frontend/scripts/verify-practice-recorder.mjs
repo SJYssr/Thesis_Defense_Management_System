@@ -94,5 +94,18 @@ for (const sampleRate of [16000, 44100, 48000]) {
   const tail = frames[7]
   assert.ok(tail.filter(sample => sample === Math.round(0.006 * 32767)).length >= 0.64 * 16000,
     'a soft ending is preserved in the submitted recording')
+
+  const manual = new Recorder({ processorOptions: { maxSeconds: 20, meter: true } })
+  feed(manual, 0.5, 0)
+  const silent = frames.splice(8)
+  assert.ok(silent.length >= 5 && silent.every(x => x.type === 'level' && !x.started && x.rms === 0))
+  feed(manual, 1, 0.12)
+  const levels = frames.splice(8)
+  assert.ok(levels.length <= 13 && levels.some(x => x.started && x.rms > 0.11 && x.seconds > 0.5))
+  manual.port.onmessage({ data: 'finish' })
+  manual.port.onmessage({ data: 'finish' })
+  feed(manual, 1, 0.12)
+  assert.equal(frames.length, 9, 'manual finish emits a single recording and stops the meter')
+  assert.ok(frames[8].length > 15000 && frames[8].length < 25000)
 }
 console.log('PASS — 16/44.1/48 kHz capture, onset, pause adaptation, transients, soft endings and silence timeout')

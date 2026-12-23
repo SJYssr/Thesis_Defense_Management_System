@@ -12,6 +12,10 @@ class AnswerRecorder extends AudioWorkletProcessor {
     this.sinceStrongVoice = 0
     this.pauseLimit = Math.round(sampleRate * 2.2)
     this.noiseFloor = 0.002
+    // Only opted-in room UIs receive envelope data. Keep the PCM on this thread until finish().
+    this.meter = options.processorOptions.meter
+    this.meterSamples = 0
+    this.peak = 0
     this.started = false
     this.done = false
     this.port.onmessage = ({ data }) => { if (data === 'finish') this.finish() }
@@ -80,6 +84,14 @@ class AnswerRecorder extends AudioWorkletProcessor {
     const take = Math.min(mono.length, this.input.length - this.length)
     this.input.set(mono.subarray(0, take), this.length)
     this.length += take
+    if (this.meter) {
+      this.peak = Math.max(this.peak, rms)
+      this.meterSamples += mono.length
+      if (this.meterSamples >= sampleRate / 12) {
+        this.port.postMessage({ type: 'level', rms: this.peak, started: this.started, seconds: this.length / sampleRate })
+        this.meterSamples = this.peak = 0
+      }
+    }
     // Give a hesitant "嗯…" time to become an answer. For fluent speech the
     // normal window still tolerates a two-second thinking pause.
     const pauseLimit = this.voiceSamples < sampleRate * 0.8 ? sampleRate * 3 : this.pauseLimit
