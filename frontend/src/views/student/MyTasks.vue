@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Search } from '@element-plus/icons-vue'
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
 import SectionContent from '@/components/SectionContent.vue'
 import ViewModeToggle from '@/components/ViewModeToggle.vue'
@@ -7,22 +8,31 @@ import { usePageSection } from '@/utils/usePageSection'
 import { useRouter } from 'vue-router'
 import { taskApi } from '@/api/defense'
 
+const smallScreen = window.matchMedia('(max-width: 800px)')
 function readViewMode(key: string): 'table' | 'card' {
   try {
-    return localStorage.getItem(key) === 'card' ? 'card' : 'table'
-  } catch {
-    return 'table'
-  }
+    const saved = localStorage.getItem(key)
+    if (saved === 'table' || saved === 'card') return saved
+  } catch { /* 存储受限时根据屏幕宽度选择视图。 */ }
+  return smallScreen.matches ? 'card' : 'table'
 }
 
 const router = useRouter()
-const viewMode = ref<'table' | 'card'>(readViewMode('gx:view:student-tasks'))
+const viewStorageKey = () => smallScreen.matches ? 'gx:view:student-tasks:compact' : 'gx:view:student-tasks'
+const viewKey = ref(viewStorageKey())
+const viewMode = ref(readViewMode(viewKey.value))
+function adaptView() {
+  viewKey.value = viewStorageKey()
+  viewMode.value = readViewMode(viewKey.value)
+}
+onMounted(() => smallScreen.addEventListener('change', adaptView))
+onBeforeUnmount(() => smallScreen.removeEventListener('change', adaptView))
 const section = usePageSection(async () => (await taskApi.mine()).data)
 const tasks = computed(() => section.data?.tasks || [])
 const year = computed(() => section.data?.academic_year)
 
 const buckets = [
-  { key: 'ALL', label: '当前学年任务' }, { key: 'TODO', label: '待我处理' },
+  { key: 'ALL', label: '全部任务' }, { key: 'TODO', label: '待我处理' },
   { key: 'IN_REVIEW', label: '等待审核' }, { key: 'WAITING', label: '待开放或解锁' },
   { key: 'OVERDUE', label: '已逾期' }, { key: 'DONE', label: '已完成' },
 ]
@@ -31,10 +41,27 @@ const cards = computed(() => buckets.map(item => ({
   ...item,
   count: item.key === 'ALL' ? tasks.value.length : tasks.value.filter((t: any) => t.work_state === item.key).length,
 })))
+const search = ref('')
+const stage = ref('')
+const dueFirst = ref(false)
+const stages = computed<string[]>(() => Array.from(new Set<string>(tasks.value.map((t: any) => t.stage_cn).filter(Boolean))))
+function clearFilters() {
+  selected.value = 'ALL'
+  stage.value = ''
+  search.value = ''
+  dueFirst.value = false
+}
 const visibleTasks = computed(() => {
   const order = ['OVERDUE', 'TODO', 'IN_REVIEW', 'WAITING', 'DONE']
-  return tasks.value.filter((t: any) => selected.value === 'ALL' || t.work_state === selected.value)
-    .sort((a: any, b: any) => order.indexOf(a.work_state) - order.indexOf(b.work_state))
+  const keyword = search.value.trim().toLowerCase()
+  return tasks.value.filter((t: any) =>
+    (selected.value === 'ALL' || t.work_state === selected.value)
+      && (!stage.value || stage.value === t.stage_cn)
+      && (!keyword || [t.title, t.description, ...(t.requirements || [])].some(value => value?.toLowerCase().includes(keyword))))
+    .sort((a: any, b: any) => {
+      if (dueFirst.value) return (a.due_at || '9999').localeCompare(b.due_at || '9999')
+      return order.indexOf(a.work_state) - order.indexOf(b.work_state)
+    })
 })
 
 watch(cards, list => {
@@ -113,20 +140,32 @@ function goStage(t: any) {
     <header class="page-head-row">
       <div class="student-heading">
         <h1>我的任务</h1>
-        <p>按学年发布的阶段任务、截止时间与所需材料</p>
+        <p>查看本学年的指导任务、截止时间与反馈。</p>
       </div>
-      <ViewModeToggle v-model="viewMode" storage-key="gx:view:student-tasks" />
+      <el-button @click="router.push('/student/progress')">全流程进度</el-button>
     </header>
 
-    <div v-if="tasks.length" class="stat-cards" role="group" aria-label="按任务状态筛选">
-      <button v-for="item in cards" :key="item.key" type="button" class="stat-card"
-        :disabled="!item.count" :aria-pressed="selected === item.key" @click="selected = item.key">
-        <span class="label">{{ item.label }}</span>
-        <span class="value" :class="{ ok: item.key === 'DONE', danger: item.key === 'OVERDUE' && item.count }">
-          {{ item.count }}
-        </span>
-      </button>
-    </div>
+    <section v-if="tasks.length" class="task-filter page-card">
+      <div class="task-tabs" role="group" aria-label="按任务状态筛选">
+        <button v-for="item in cards" :key="item.key" type="button" class="task-tab"
+          :disabled="!item.count" :aria-pressed="selected === item.key" @click="selected = item.key">
+          <span class="label">{{ item.label }}</span>
+          <span class="value">{{ item.count }}</span>
+        </button>
+      </div>
+      <div class="task-filters">
+        <el-input v-model="search" :prefix-icon="Search" aria-label="搜索任务或材料" placeholder="搜索任务或材料名称" clearable />
+        <el-select v-model="stage" clearable aria-label="所属阶段" placeholder="全部阶段">
+          <el-option v-for="title in stages" :key="title" :label="title" :value="title" />
+        </el-select>
+        <el-select v-model="dueFirst" aria-label="任务排序">
+          <el-option label="优先级" :value="false" />
+          <el-option label="截止时间" :value="true" />
+        </el-select>
+        <el-button link type="primary" @click="clearFilters">重置</el-button>
+        <ViewModeToggle v-model="viewMode" :storage-key="viewKey" />
+      </div>
+    </section>
 
     <SectionContent :status="section.status" label="阶段任务" @retry="section.load">
       <section v-if="!tasks.length" class="page-card">
@@ -138,6 +177,9 @@ function goStage(t: any) {
         </el-empty>
       </section>
 
+      <div v-else-if="!visibleTasks.length" class="page-card empty-result">
+        没有符合筛选条件的任务。<el-button link type="primary" @click="clearFilters">清除筛选</el-button>
+      </div>
       <Transition v-else name="view-fade" mode="out-in">
         <!-- 列表视图（默认，与教师端「指导任务」一致） -->
         <div v-if="viewMode === 'table'" key="table" class="table-card">
@@ -220,7 +262,7 @@ function goStage(t: any) {
               <div class="req-list">
                 所需材料：
                 <el-tag v-for="r in t.requirements" :key="r" size="small" effect="plain" class="req-tag">{{ r }}</el-tag>
-                <span v-if="!t.requirements.length" class="muted">以任务说明为准</span>
+                <span v-if="!t.requirements?.length" class="muted">以任务说明为准</span>
               </div>
               <div class="material-state">
                 <span>提交状态：<el-tag size="small" :type="statusType(t.material_status)">{{ t.material_status_cn }}</el-tag></span>
@@ -233,7 +275,8 @@ function goStage(t: any) {
             </div>
             <div class="task-foot">
               <span v-if="t.overdue && t.late_policy === 'DENY'" class="late-hint">该任务逾期不允许补交</span>
-              <el-button size="small" type="primary" plain @click="goStage(t)">
+              <el-button size="small" @click="openDetail(t)">详情</el-button>
+              <el-button size="small" type="primary" @click="goStage(t)">
                 {{ t.action?.cta_label || '查看任务' }}
               </el-button>
             </div>
@@ -294,41 +337,36 @@ function goStage(t: any) {
 }
 .page-head-row .student-heading { margin-bottom: 0; }
 
-.stat-cards {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 14px;
-}
-.stat-card {
-  display: grid; gap: 4px; padding: 12px 14px; text-align: left; font: inherit; background: #fff;
-  border: 1px solid #e3e8f0; border-radius: 10px; cursor: pointer;
-}
-.stat-card:not(:disabled):hover { border-color: #94baf5; }
-.stat-card[aria-pressed="true"] { border-color: #2563eb; background: #f5f9ff; }
-.stat-card:disabled { cursor: default; }
-.stat-card:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-@media (max-width: 1100px) { .stat-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-.stat-card .label { font-size: 12.5px; color: #71717a; }
-.stat-card .value { font-size: 24px; font-weight: 600; color: #18181b; margin-top: 2px; font-variant-numeric: tabular-nums; }
-.stat-card .value.ok { color: #1b5e4a; }
-.stat-card .value.danger { color: #b4232c; }
-
+.task-filter { margin-bottom: 18px; }
+.task-tabs, .task-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; }
+.task-tabs { margin-bottom: 16px; border-bottom: 1px solid var(--gx-border); }
+.task-tab { display: flex; align-items: center; gap: 8px; padding: 0 0 14px; color: var(--gx-text-body); font: inherit;
+  border: none; background: none; border-bottom: 3px solid transparent; cursor: pointer; }
+.task-tab[aria-pressed="true"] { color: var(--gx-link); border-color: currentColor; font-weight: 550; }
+.task-tab:not(:disabled):hover { color: var(--gx-link); }
+.task-tab:disabled { color: var(--gx-text-sub); cursor: default; }
+.value { background: var(--gx-page-bg); padding: 2px 7px; border-radius: 7px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.task-tab[aria-pressed="true"] .value { background: var(--gx-wash); }
+.task-filters { gap: 12px; }
+.task-filters .el-input { width: 270px; }
+.task-filters .el-select { width: 154px; }
+.task-filters .view-toggle { margin-left: auto; }
+.empty-result { text-align: center; color: var(--gx-text-sub); }
 .tasks-table :deep(.el-table__row) { cursor: pointer; }
-.task-name-cell strong { color: #18181b; font-size: 13.5px; font-weight: 600; }
-.task-sub { margin: 3px 0 0; font-size: 12px; color: #71717a; line-height: 1.5; }
-.due-cell { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: #3f3f46; font-variant-numeric: tabular-nums; }
-.due-cell.overdue { color: #b4232c; font-weight: 500; }
+.task-name-cell strong { color: var(--gx-text-main); font-size: 13.5px; font-weight: 600; }
+.task-sub { margin: 3px 0 0; font-size: 12px; color: var(--gx-text-sub); line-height: 1.5; }
+.due-cell { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--gx-text-body); font-variant-numeric: tabular-nums; }
+.due-cell.overdue { color: var(--gx-danger); font-weight: 500; }
 .due-cell small { font-size: 11px; }
 
 .task-list { display: flex; flex-direction: column; gap: 14px; }
-.task-card { min-width: 0; overflow-wrap: anywhere; border-left: 3px solid #18181b; }
-.task-card.overdue { border-left-color: #b43c44; }
-.task-card.done { border-left-color: #1b5e4a; }
+.task-card { min-width: 0; overflow-wrap: anywhere; border-left: 3px solid var(--gx-primary-border); }
+.task-card.overdue { border-left-color: var(--gx-danger); }
+.task-card.done { border-left-color: var(--gx-success); }
 .task-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
 .task-title { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; align-items: center; gap: 10px; font-size: 15px; }
-.task-due { font-size: 13px; color: #52525b; }
-.task-desc { font-size: 13px; color: #52525b; margin: 10px 0; line-height: 1.65; }
+.task-due { font-size: 13px; color: var(--gx-text-body); }
+.task-desc { font-size: 13px; color: var(--gx-text-body); margin: 10px 0; line-height: 1.65; }
 .task-meta { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 13px; }
 .req-list, .material-state { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .req-list { gap: 4px 6px; }
@@ -336,12 +374,12 @@ function goStage(t: any) {
 .req-tag :deep(.el-tag__content) { min-width: 0; line-height: 1.4; }
 .material-state { gap: 4px 16px; }
 .task-foot { margin-top: 12px; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; }
-.late-hint { color: #b4232c; font-size: 12px; }
-.muted { color: #a1a1aa; font-size: 12.5px; }
+.late-hint { color: var(--gx-danger); font-size: 12px; }
+.muted { color: var(--gx-text-muted); font-size: 12.5px; }
 
 .drawer-body { display: flex; flex-direction: column; gap: 16px; }
-.drawer-block h4 { margin: 0 0 6px; font-size: 13.5px; color: #18181b; }
-.drawer-block p { margin: 0; font-size: 13.5px; color: #3f3f46; line-height: 1.75; white-space: pre-wrap; }
+.drawer-block h4 { margin: 0 0 6px; font-size: 13.5px; color: var(--gx-text-main); }
+.drawer-block p { margin: 0; font-size: 13.5px; color: var(--gx-text-body); line-height: 1.75; white-space: pre-wrap; }
 .drawer-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding-top: 8px; }
 
 .view-fade-enter-active,
@@ -352,7 +390,14 @@ function goStage(t: any) {
 .view-fade-leave-to { opacity: 0; transform: translateY(-2px); }
 
 @media (max-width: 760px) {
-  .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-tabs { gap: 10px 15px; }
+  .task-tab { padding: 0 0 7px; gap: 4px; font-size: 13px; }
+  .task-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .task-filters .el-input { width: 100%; grid-column: 1 / 3; }
+  .task-filters .el-select { width: 100%; }
+  .task-filters .el-button { justify-self: start; }
+  .task-filters .view-toggle { justify-self: end; white-space: nowrap; }
+  .task-filters :deep(.vt-btn) { padding-inline: 7px; }
   .task-head, .task-meta { flex-direction: column; align-items: flex-start; gap: 8px; }
 }
 </style>

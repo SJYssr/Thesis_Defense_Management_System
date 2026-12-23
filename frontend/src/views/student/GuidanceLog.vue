@@ -1,78 +1,71 @@
 <template>
-  <div class="gl-page" v-loading="loading">
-    <header class="page-head">
+  <div class="gl-page">
+    <header class="student-heading">
       <div>
-        <h1>过程指导记录与周报</h1>
-        <p>上传本周的周报文件，预览并提交后可在这里查看导师反馈。</p>
+        <h1>过程指导周报</h1>
+        <p>周报经指导教师确认后计入指导次数。</p>
       </div>
       <div class="head-actions">
         <ReportTemplateButton kind="weekly" />
-        <el-button v-if="data.has_topic" plain :loading="exporting" @click="exportDocx">导出记录表（Word）</el-button>
-        <el-button v-if="data.has_topic" type="primary" @click="openCreate">{{ data.draft_file ? '继续提交周报' : '上传周报' }}</el-button>
+        <el-button v-if="data.has_topic" :loading="exporting" @click="exportDocx">导出指导记录</el-button>
+        <el-button v-if="data.has_topic" type="primary" :icon="Plus" :disabled="failed || loading" @click="openCreate">
+          {{ data.draft_file ? '继续提交周报' : '新增周报' }}
+        </el-button>
       </div>
     </header>
-
-    <div v-if="data.has_topic" class="stat-strip">
-      <div class="stat-box">
-        <span class="sb-label">已获导师确认</span>
-        <strong class="sb-num green">{{ data.confirmed_count }}</strong>
-        <span v-if="data.min_required > 0" class="sb-sub">终期最低要求 {{ data.min_required }} 次</span>
-        <span v-else class="sb-sub">教务未设置最低指导次数</span>
-      </div>
-      <div class="stat-box">
-        <span class="sb-label">待导师批阅</span>
-        <strong class="sb-num amber">{{ data.pending_count }}</strong>
-        <span class="sb-sub">提交后系统自动提醒导师</span>
-      </div>
-      <div class="stat-box">
-        <span class="sb-label">累计记录总数</span>
-        <strong class="sb-num">{{ data.items.length }}</strong>
-        <span class="sb-sub">全部计入过程指导档案</span>
-      </div>
-    </div>
-
-    <div v-if="!loading && !data.has_topic" class="table-card">
-      <el-empty description="您尚未完成选题，确定题目后即可开始提交过程指导周报">
-        <el-button type="primary" @click="$router.push('/student/topics')">前往题目中心</el-button>
-      </el-empty>
-    </div>
-
-    <div v-else class="table-card">
-      <el-table :data="data.items" empty-text="暂无过程指导记录，点击右上角提交本周进展">
-        <el-table-column label="周次 / 日期" width="136">
-          <template #default="{ row }">
-            <div class="cell-stack">
-              <strong>第 {{ row.week_no }} 周</strong>
-              <small>{{ row.guidance_date || '—' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="指导方式" width="102" align="center">
-          <template #default="{ row }">
-            <span class="mode-chip">{{ row.mode_cn }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="周报 / 指导记录" min-width="260">
-          <template #default="{ row }">
-            <div v-if="row.file" class="cell-stack">
-              <span class="wrap-text">{{ row.file.original_name }}</span>
-              <FileDownload :key="row.file.file_id" :file-id="row.file.file_id" :filename="row.file.original_name" />
-            </div>
-            <div v-else class="wrap-text">{{ row.student_summary || '—' }}</div>
-          </template>
-        </el-table-column>
-        <el-table-column label="导师指导意见" min-width="240">
-          <template #default="{ row }">
-            <div v-if="row.teacher_feedback" class="wrap-text feedback">{{ row.teacher_feedback }}</div>
-            <span v-else class="muted">等待导师批阅</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="108" align="center">
-          <template #default="{ row }">
-            <span class="status-tag" :class="row.status === 'CONFIRMED' ? 's-done' : 's-pending'">{{ row.status_cn }}</span>
-          </template>
-        </el-table-column>
-      </el-table>
+    <p v-if="failed" role="status">周报读取失败。<el-button type="primary" link @click="load">重新读取</el-button></p>
+    <el-skeleton v-else-if="loading && !data.has_topic" :rows="5" aria-busy="true" />
+    <section v-else-if="!data.has_topic" class="page-card empty">
+      <el-icon><Notebook /></el-icon>
+      <h2>选题通过后，可以开始提交周报</h2>
+      <el-button type="primary" @click="$router.push('/student/topics')">前往题目中心</el-button>
+    </section>
+    <div v-else class="guidance-layout">
+      <section class="page-card index">
+        <header><h2>本期周报</h2><span class="verified">{{ data.confirmed_count }} 次已确认</span></header>
+        <small v-if="data.min_required > 0">终期至少需 {{ data.min_required }} 次指导</small>
+        <div class="summary">
+          <span>共 {{ data.items.length }} 份记录</span>
+          <span>{{ data.pending_count }} 份待批阅</span>
+        </div>
+        <button v-if="data.draft_file" type="button" class="week draft" @click="openCreate">
+          <span class="number"><el-icon><Notebook /></el-icon></span>
+          <span><b>{{ data.draft_file.original_name }}</b><small>已保存草稿，继续提交</small></span>
+        </button>
+        <nav v-if="data.items.length" aria-label="本期周报列表">
+          <button v-for="item in data.items" :key="item.id" type="button" class="week"
+            :aria-current="current?.id === item.id ? 'true' : undefined" @click="selectedId = item.id">
+            <span class="number">{{ String(item.week_no).padStart(2, '0') }}</span>
+            <span><b>{{ item.file?.original_name || item.student_summary || '第 ' + item.week_no + ' 周指导记录' }}</b>
+              <small>{{ item.guidance_date }}　·　{{ item.mode_cn }}　·　{{ item.status_cn }}</small>
+            </span>
+          </button>
+        </nav>
+        <el-select v-if="data.items.length" :model-value="current?.id" class="week-select" aria-label="选择周报" @change="selectedId = $event">
+          <el-option v-for="item in data.items" :key="item.id"
+            :label="'第 ' + item.week_no + ' 周　' + item.guidance_date + '　' + item.status_cn" :value="item.id" />
+        </el-select>
+        <p v-if="!data.items.length && !data.draft_file" class="muted">提交后可在这里按周查阅历史记录。</p>
+      </section>
+      <section v-if="current" :key="current.id" class="page-card detail">
+        <header>
+          <h2>第 {{ current.week_no }} 周指导记录</h2>
+          <el-tag :type="current.status === 'CONFIRMED' ? 'success' : 'warning'">{{ current.status_cn }}</el-tag>
+        </header>
+        <p class="meta">{{ current.guidance_date }}　/　{{ current.mode_cn }}<span v-if="current.teacher_name">　/　{{ current.teacher_name }}</span></p>
+        <div class="feedback" :class="{ reviewed: current.teacher_feedback }">
+          <header><b>指导教师意见</b><small v-if="current.confirmed_at">{{ current.confirmed_at.slice(0, 16).replace('T', ' ') }}</small></header>
+          <p>{{ current.teacher_feedback || (current.status === 'CONFIRMED' ? '教师已确认本次指导。' : '等待指导教师批阅。') }}</p>
+        </div>
+        <ReportDocument v-if="current.file" label="周报" :file="current.file" />
+        <p v-else-if="current.student_summary" class="summary-text">{{ current.student_summary }}</p>
+      </section>
+      <section v-else class="page-card empty">
+        <el-icon><Notebook /></el-icon>
+        <h2>{{ data.draft_file ? '草稿已保存，尚未提交' : '记录第一次指导' }}</h2>
+        <p>填写周次与日期，上传周报原件，预览核对后提交给导师。</p>
+        <el-button type="primary" plain @click="openCreate">{{ data.draft_file ? '查看草稿' : '上传本周周报' }}</el-button>
+      </section>
     </div>
 
     <el-dialog v-model="dialogVisible" title="提交周报" width="min(900px, 96vw)" top="4vh" append-to-body destroy-on-close
@@ -111,16 +104,19 @@
 
 <script setup lang="ts">
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import FileDownload from '@/components/FileDownload.vue'
+import { Notebook, Plus } from '@element-plus/icons-vue'
 import ReportTemplateButton from '@/components/ReportTemplateButton.vue'
 import ReportDocument from '@/components/ReportDocument.vue'
 import { guidanceApi } from '@/api/business'
 import type { ReportFile } from '@/types/api'
 import { downloadBlob } from '@/utils/download'
 
-const loading = ref(false)
+const loading = ref(true)
+const failed = ref(false)
+const selectedId = ref<number>()
+const current = computed(() => data.items.find(item => item.id === selectedId.value) || data.items[0])
 const submitting = ref(false)
 const stale = ref(false)
 const progress = ref<number | null>(null)
@@ -161,6 +157,9 @@ async function load() {
     const res = await guidanceApi.studentMine()
     Object.assign(data, { draft_file: null, cycle_id: 0 }, res.data || {})
     stale.value = false
+    failed.value = false
+  } catch {
+    failed.value = true
   } finally {
     loading.value = false
   }
@@ -199,7 +198,8 @@ async function submit() {
   if (submitting.value || stale.value || !data.draft_file) return
   submitting.value = true
   try {
-    await guidanceApi.studentCreate({ ...form, expected_cycle_id: data.cycle_id, file_id: data.draft_file.file_id })
+    const res = await guidanceApi.studentCreate({ ...form, expected_cycle_id: data.cycle_id, file_id: data.draft_file.file_id })
+    selectedId.value = res.data?.id
     data.draft_file = null
     ElMessage.success('过程周报已提交，已通知导师批阅')
     dialogVisible.value = false
@@ -216,29 +216,42 @@ useWorkflowRefresh(load,
 </script>
 
 <style scoped>
-.gl-page { min-width: 0; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
-.head-actions :deep(.el-button + .el-button) { margin-left: 0; }
-.page-head h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; color: #18181b; }
-.page-head p { margin: 0; font-size: 13px; color: #71717a; }
-.head-actions { display: flex; gap: 10px; flex-wrap: wrap; }
-.stat-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-.stat-box { background: #fff; border: 1px solid #e6e6e1; border-radius: 10px; padding: 14px 18px; display: flex; flex-direction: column; gap: 4px; }
-.sb-label { font-size: 12.5px; color: #71717a; }
-.sb-num { font-size: 24px; font-weight: 700; color: #18181b; font-variant-numeric: tabular-nums; }
-.sb-num.green { color: #1b5e4a; }
-.sb-num.amber { color: #b45309; }
-.sb-sub { font-size: 11.5px; color: #8a97ad; }
-.table-card { background: #fff; border: 1px solid #e6e6e1; border-radius: 10px; padding: 16px; }
-.cell-stack { display: flex; flex-direction: column; gap: 1px; }
-.cell-stack small { font-size: 11px; color: #71717a; }
-.mode-chip { display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 11.5px; color: #3f3f46; background: #f3f3ef; white-space: nowrap; }
-.wrap-text { white-space: pre-wrap; word-break: break-word; line-height: 1.6; font-size: 13px; color: #27272a; }
-.wrap-text.feedback { color: #1b5e4a; }
-.muted { color: #a1a1aa; font-size: 12.5px; }
-.status-tag { display: inline-block; padding: 2px 9px; border-radius: 5px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
-.s-done { color: #1b5e4a; background: #edf5f1; }
-.s-pending { color: #925b0a; background: #fdf6e7; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-@media (max-width: 720px) { .stat-strip, .grid2 { grid-template-columns: 1fr; } }
+.gl-page { overflow-wrap: anywhere; }
+.guidance-layout { display: grid; grid-template-columns: minmax(305px, 1fr) minmax(0, 1.95fr); gap: 20px; align-items: start; }
+header, .head-actions, .summary, .week { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+header, .summary { justify-content: space-between; }
+.head-actions .el-button { margin: 0; }
+h2 { font-size: 17px; line-height: 1.6; margin: 0; }
+.verified { background: var(--gx-success-bg); color: var(--gx-success); padding: 5px 9px; border-radius: 8px; font-size: 12px; }
+.summary, .meta, .muted, .empty p { color: var(--gx-text-sub); font-size: 13px; }
+.summary { padding: 14px 0; border-bottom: 1px solid var(--gx-border); margin-bottom: 12px; }
+nav { display: grid; gap: 6px; max-height: 60dvh; overflow: auto; }
+.week { width: 100%; flex-wrap: nowrap; padding: 12px; border: 0; border-radius: 11px; background: white; font: inherit; text-align: left; color: var(--gx-text-main); cursor: pointer; }
+.week > span:last-child { flex: 1; min-width: 0; }
+.week b { display: -webkit-box; overflow: hidden; font-size: 14px; line-height: 1.6; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.week:hover { background: var(--gx-surface-subtle); }
+.week[aria-current] { background: var(--gx-wash); color: var(--gx-link); }
+.week.draft { background: var(--gx-warning-bg); margin-bottom: 12px; }
+.number { width: 33px; height: 33px; border-radius: 10px; background: var(--gx-page-bg); display: grid; place-items: center; font: 550 14px var(--gx-mono); }
+.week[aria-current] .number { background: var(--gx-primary); color: white; }
+.index .week-select { display: none; }
+small { display: block; color: var(--gx-text-sub); margin-top: 4px; font-size: 12px; }
+.feedback { border-radius: 10px; background: var(--gx-surface-subtle); margin: 18px 0; padding: 14px 16px; }
+.feedback.reviewed { background: var(--gx-success-bg); }
+.feedback.reviewed b { color: var(--gx-success); }
+.feedback p, .summary-text { white-space: pre-wrap; line-height: 1.8; margin: 8px 0 0; color: var(--gx-text-body); }
+.empty { display: grid; justify-items: center; align-content: center; text-align: center; min-height: 320px; gap: 12px; }
+.empty .el-icon { color: var(--gx-link); background: var(--gx-wash); font-size: 28px; padding: 16px; box-sizing: content-box; border-radius: 16px; }
+.empty p { margin: 0 0 8px; }
+.grid2 { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+@media (max-width: 1040px) {
+  .guidance-layout { grid-template-columns: minmax(0,1fr); gap: 14px; }
+  nav { display: none; }
+  .index .week-select { display: block; }
+}
+@media (max-width: 520px) {
+  .grid2 { grid-template-columns: minmax(0,1fr); gap: 0; }
+  .head-actions { gap: 8px; }
+  .head-actions :deep(.el-button) { padding-inline: 12px; }
+}
 </style>
