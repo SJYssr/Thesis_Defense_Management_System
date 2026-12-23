@@ -1,0 +1,20 @@
+/* Figma「答辩季」的共用色板，按用途映射到各组件。 */
+:root {
+  --gx-navy: #182958;
+  --gx-night: #111e43;
+  --gx-slate: #2b3d70;
+  --gx-cloud: #e4e9ff;
+  --gx-lavender: #c5cdff;
+  --gx-iris: #4556db;
+  --gx-deep: #303db0;
+  --gx-link: #3c4fc9;
+  --gx-wash: #ebeeff;
+  --gx-apricot: #ffb473;
+  --gx-butter: #ffe4b9;
+  --gx-mint: #50c2a6;
+  --gx-purple: #7142bc;
+  --gx-lilac: #f0e9ff;
+  --gx-font: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', 'HarmonyOS Sans SC', sans-serif;
+  --gx-serif: 'Noto Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
+  --gx-mono: 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace;
+}

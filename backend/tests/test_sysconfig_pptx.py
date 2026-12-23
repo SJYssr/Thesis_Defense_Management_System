@@ -1,4 +1,5 @@
 """系统配置单测(roadmap 八十五章)."""
+import json
 import unittest
 
 from sqlalchemy import create_engine
@@ -6,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.db.base import Base
 from app.models import all as _all_models  # noqa: F401
+from app.models.business import GraduationSchedule
+from app.modules.sysconfig.router import public_config
 from app.shared.sysconfig import SystemConfigError, _load_from_db, update_configs
 
 
@@ -23,6 +26,16 @@ class SysConfigTest(unittest.TestCase):
         values = _load_from_db(self.db)
         self.assertEqual(values["system_name"], "毕业设计管理系统")
         self.assertEqual(values["ai_defense_enabled"], "true")
+
+    def test_login_only_exposes_active_year_and_public_fields(self):
+        self.db.add_all([
+            GraduationSchedule(id=1, academic_year="2031-2032", is_active=1),
+            GraduationSchedule(id=2, academic_year="2032-2033", is_active=0),
+        ])
+        self.db.commit()
+        data = json.loads(public_config(self.db).body)["data"]
+        self.assertEqual(data["academic_year"], "2031-2032")
+        self.assertEqual(set(data), {"school_name", "system_name", "academic_year", "ai_defense_enabled"})
 
     def test_update_and_persist(self):
         values = update_configs(self.db, {"system_name": "新名称", "ai_defense_enabled": "false"}, updater_id=1)

@@ -14,6 +14,7 @@ from app.core.exceptions import BusinessException
 from app.core.permissions import CurrentUser, require_admin
 from app.core.response import ResponseUtil
 from app.db.session import get_db
+from app.shared.cycle import academic_year_for
 from app.shared.sysconfig import (
     FIELDS,
     SystemConfigError,
@@ -32,6 +33,7 @@ def public_config(db: Session = Depends(get_db)):
     return ResponseUtil.success({
         "system_name": cfg["system_name"],
         "school_name": cfg["school_name"],
+        "academic_year": academic_year_for(db),
         "ai_defense_enabled": cfg["ai_defense_enabled"] == "true",
     })
 
