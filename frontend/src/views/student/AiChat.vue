@@ -2,9 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElDrawer, ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowRight, ChatLineSquare, Clock, CopyDocument, Delete, Document, Download, EditPen, InfoFilled, Loading, MoreFilled, Plus, Promotion, Search } from '@element-plus/icons-vue'
+import { ArrowRight, ChatLineSquare, Clock, CopyDocument, Delete, Download, EditPen, InfoFilled, Loading, MoreFilled, Plus, Promotion, Search } from '@element-plus/icons-vue'
 import ChatComposer from '@/components/ChatComposer.vue'
-import MarkdownViewer from '@/components/MarkdownViewer.vue'
+import AnswerEvidence from '@/components/AnswerEvidence.vue'
+import { answerTopic, answerWithEvidence, markdownText } from '@/utils/answerEvidence'
 import { authorizedFetch } from '@/api/sse'
 import { aiApi, healthApi } from '@/api/common'
 import { useUserStore } from '@/stores/user'
@@ -14,7 +15,6 @@ import { promptsForRoute } from '@/utils/aiWorkflow'
 import { downloadBlob } from '@/utils/download'
 import {
   aiAvailabilityNotice,
-  citationLine,
   stepKindMeta,
   stepText,
   toolDisplayLabel,
@@ -23,7 +23,6 @@ import {
 } from '@/utils/aiService'
 import type {
   AiChatStep,
-  AiCitationSource,
   AiChatDonePayload,
   AiHealthSnapshot,
 } from '@/types/api'
@@ -132,12 +131,9 @@ function emptyAssistant(): Message {
   }
 }
 
-/** 折叠标题: 运行中给当前步数, 结束后给总步数(降级作答额外标注) */
 function stepTitle(m: Message): string {
-  const count = m.steps.length
-  if (m.streaming) return count > 0 ? `思考中… (第 ${count} 步)` : '思考中…'
-  const suffix = m.degraded ? '(降级作答)' : ''
-  return `已完成 ${count} 步${suffix}`
+  if (m.streaming) return m.steps.at(-1)?.thought || '正在查找校内依据'
+  return '查看查询过程（' + m.steps.length + ' 步）'
 }
 
 /** 一步的副标题: 耗时 */
@@ -173,7 +169,12 @@ async function copyMessage(content: string) {
 function sendToAnnouncementDraft(msg: Message) {
   const currentConv = conversations.value.find((c) => c.id === activeConversationId.value)
   const title = `【教务通知】${(currentConv?.title || '毕业设计进展提醒').slice(0, 48)}`
-  aiTasks.chat.announcementDraft = { title, content: msg.content.slice(0, 5000) }
+  const content = answerWithEvidence(msg)
+  if (content.length > 5000) {
+    ElMessage.warning('回答与来源超过公告字数上限，请复制后选择需要的结论和对应来源。')
+    return
+  }
+  aiTasks.chat.announcementDraft = { title, content }
   void router.push('/admin/announcements')
 }
 
@@ -182,7 +183,7 @@ function exportConversationMarkdown() {
   const currentConv = conversations.value.find((c) => c.id === activeConversationId.value)
   const title = currentConv?.title || pageTitle.value
   const lines: string[] = [
-    `# ${title}`,
+    `# ${markdownText(title)}`,
     '',
     `- 导出时间：${formatDateTime(new Date().toISOString())}`,
     `- 助手模式：${pageTitle.value}`,
@@ -192,18 +193,11 @@ function exportConversationMarkdown() {
   ]
   for (const m of messages.value) {
     if (m.role === 'user') {
-      lines.push(`## 提问`, '', m.content, '')
+      lines.push(`## 提问`, '', markdownText(m.content), '')
     } else {
-      lines.push(`## AI 回复${m.specialistLabel ? `（${m.specialistLabel}）` : ''}`, '', m.content, '')
-      const refs = citationSources(m)
-      if (refs.length) {
-        lines.push('### 引用来源', '')
-        refs.forEach((s, idx) => {
-          const line = citationLine(s)
-          lines.push(`${idx + 1}. **${line.meta}** ${line.body}`)
-        })
-        lines.push('')
-      }
+      const topic = answerTopic(m)
+      const role = topic ? '（' + markdownText(topic) + '）' : ''
+      lines.push('## AI 回复' + role, '', markdownText(answerWithEvidence(m)), '')
     }
   }
   const safeTitle = title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || 'AI对话记录'
@@ -352,6 +346,10 @@ function handleEvent(msg: Message, eventType: string, data: any) {
     case 'citations': {
       if (!data || typeof data !== 'object') return
       msg.citations = {
+        faithfulness: data.faithfulness,
+        supported: data.supported,
+        rejected: data.rejected,
+        checks: Array.isArray(data.checks) ? data.checks : [],
         sources: Array.isArray(data.sources) ? data.sources : [],
         checked: data.checked === true,
         regenerated: data.regenerated === true,
@@ -394,18 +392,6 @@ function followLatest() {
   if (!followingLatest) return
   list.scrollTop = list.scrollHeight
   lastScrollTop = list.scrollTop
-}
-
-/** 新路径来源(citations)优先; 没有 citations 时回落到旧路径 meta.sources */
-function citationSources(m: Message): AiCitationSource[] {
-  const fromCitations = m.citations?.sources
-  if (fromCitations && fromCitations.length) return fromCitations
-  return m.sources ?? []
-}
-
-/** checked=false 表示核验未执行: 只有 checked 为 true 时才显示重写/移除提示 */
-function verificationVisible(m: Message): boolean {
-  return m.citations?.checked === true
 }
 
 let mounted = false
@@ -553,7 +539,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <article v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
+            <article v-for="(m, i) in messages" :key="(activeConversationId ?? 'new') + '-' + i" class="msg" :class="m.role">
               <template v-if="m.role === 'user'">
                 <time v-if="m.createdAt">{{ formatDateTime(m.createdAt).slice(-8, -3) }}</time>
                 <div class="question">{{ m.content }}</div>
@@ -562,7 +548,7 @@ onBeforeUnmount(() => {
                 <span class="spark" aria-hidden="true"></span>
                 <div class="response">
                   <div class="response-by">
-                    <strong>AI 助手</strong><span v-if="m.specialistLabel">{{ m.specialistLabel }}</span>
+                    <strong>AI 助手</strong><span v-if="answerTopic(m)">{{ answerTopic(m) }}</span>
                   </div>
                   <!-- 思考过程: 只有真的收到 step 事件才渲染, 单轮路径不出现空区块; 默认折叠 -->
                   <el-collapse v-if="m.steps.length" v-model="m.openSteps" class="step-collapse">
@@ -574,7 +560,7 @@ onBeforeUnmount(() => {
                         </span>
                       </template>
                       <div class="step-list">
-                        <div v-for="step in m.steps" :key="step.index" class="step-row" :class="{ forced: step.kind === 'forced' }">
+                        <div v-for="(step, pos) in m.steps" :key="pos" class="step-row" :class="{ forced: step.kind === 'forced' }">
                           <el-tag :type="stepKindMeta(step.kind).type" size="small" effect="light">
                             {{ stepKindMeta(step.kind).label }}
                           </el-tag>
@@ -587,48 +573,14 @@ onBeforeUnmount(() => {
                     </el-collapse-item>
                   </el-collapse>
 
-                  <MarkdownViewer v-if="m.content" :content="m.content" />
-                  <span v-if="m.streaming" class="cursor" role="status"><el-icon class="is-loading"><Loading /></el-icon> 正在生成</span>
-                  <section v-if="!m.streaming && citationSources(m).length" class="citations" aria-label="引用来源">
-                    <div v-for="(s, idx) in citationSources(m)" :key="idx" class="citation-row">
-                      <span class="citation-icon"><el-icon><Document /></el-icon></span>
-                      <div>
-                        <strong>[{{ s.ref ?? idx + 1 }}] {{ citationLine(s).meta }}</strong>
-                        <p v-if="s.content && s.content.length <= 160">{{ s.content }}</p>
-                        <details v-else-if="s.content">
-                          <summary>展开引用原文</summary>
-                          <p>{{ s.content }}</p>
-                        </details>
-                      </div>
-                    </div>
-                  </section>
-                  <!-- citations.checked=false 表示核验未执行: 不显示"重写/移除"提示, 但也不许静默 -->
-                  <div v-if="!m.streaming && m.citations && !m.citations.checked" class="unverified-hint">
-                    本次回答中的引用尚未核验，请对照原文确认。
-                  </div>
-
-                  <!-- 核验提示: checked=false(未核验)时不显示 -->
-                  <el-alert
-                    v-if="!m.streaming && verificationVisible(m) && m.citations?.regenerated"
-                    type="success"
-                    :closable="false"
-                    show-icon
-                    class="verify-alert"
-                    title="回答已按引用核验重写"
-                  />
-                  <el-alert
-                    v-if="!m.streaming && verificationVisible(m) && m.citations && m.citations.invalid.length"
-                    type="warning"
-                    :closable="false"
-                    show-icon
-                    class="verify-alert"
-                    :title="`已移除无法核验的引用 [${m.citations.invalid.join(', ')}]`"
-                  />
-
-                  <div v-if="!m.streaming && m.degraded" class="degraded-hint">服务已降级，本次回答未经多步检索。</div>
+                  <AnswerEvidence v-if="m.content" :message="m" />
+                  <span v-if="m.streaming" class="cursor" role="status">
+                    <el-icon class="is-loading"><Loading /></el-icon>
+                    {{ m.citations ? '正在显示已核对的内容' : '正在查找与核对依据' }}
+                  </span>
 
                   <div v-if="!m.streaming && m.content" class="msg-actions">
-                    <el-button link size="small" :icon="CopyDocument" @click="copyMessage(m.content)">复制回答</el-button>
+                    <el-button link size="small" :icon="CopyDocument" @click="copyMessage(answerWithEvidence(m))">复制回答</el-button>
                     <el-button v-if="isAdmin" link size="small" type="primary" :icon="Promotion" @click="sendToAnnouncementDraft(m)">
                       带入公告草稿
                     </el-button>
@@ -639,7 +591,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <ChatComposer ref="composer" :scope="config.scope" :placeholder="config.placeholder" @send="send" />
-        <p class="chat-note">AI 生成的内容需核对来源，涉及审批与成绩的决定由相关人员确认。</p>
+        <p class="chat-note">仅查询校内资料。点击编号可核对原文，审批和成绩以正式记录为准。</p>
       </section>
     </div>
   </div>
@@ -695,7 +647,7 @@ aside.history-panel { flex: 0 0 250px; padding: 16px; }
 .chat-tools .el-button { margin: 0; font-size: 18px; height: 34px; width: 30px; }
 .agent-switch { gap: 6px; color: var(--gx-text-body); font-size: 13px; cursor: pointer; }
 .tool-info { margin-left: -8px; font-size: 15px; }
-.spark, .citation-icon { display: grid; flex-shrink: 0; place-items: center; border-radius: 12px; width: 34px; height: 34px; background: var(--gx-wash); color: var(--gx-link); }
+.spark { display: grid; flex-shrink: 0; place-items: center; border-radius: 12px; width: 34px; height: 34px; background: var(--gx-wash); color: var(--gx-link); }
 .spark::before { content: ""; width: 58%; height: 58%; mask: url('/art/spark.svg') no-repeat center / contain; background: currentColor; }
 .chat-stream { gap: 24px; min-height: 100%; padding: 8px 4px 12px 0; }
 .welcome-stage { width: min(530px, 100%); margin: auto; }
@@ -730,7 +682,7 @@ time, .chat-note, .response-by span, .step-meta { font-size: 12px; color: var(--
 .assistant .spark { width: 36px; height: 36px; background: var(--gx-navy); color: white; }
 .response { flex: 1; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
 .response-by { min-height: 32px; }
-.response .markdown-body { color: var(--gx-text-body); font-size: 15px; line-height: 1.85; }
+.response :deep(.markdown-body) { color: var(--gx-text-body); font-size: 15px; line-height: 1.85; }
 .response :deep(.markdown-body > :first-child) { margin-top: 0; }
 .response :deep(.markdown-body > :last-child) { margin-bottom: 0; }
 .response :deep(.markdown-body > ol) { list-style: none; padding-left: 0; counter-reset: item; }
@@ -750,16 +702,11 @@ time, .chat-note, .response-by span, .step-meta { font-size: 12px; color: var(--
 .step-collapse { --el-collapse-header-height: 32px; border: 0; }
 .step-collapse :deep(.el-collapse-item__header), .step-collapse :deep(.el-collapse-item__wrap) { border: 0; }
 .step-collapse :deep(.el-collapse-item__content) { padding: 6px 0; }
-.step-list, .citations { display: grid; gap: 9px; }
+.step-list { display: grid; gap: 9px; }
 .step-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: var(--gx-text-body); }
 .step-tool { color: var(--gx-link); }
 .step-meta { margin-left: auto; }
 .step-observation { width: 100%; color: var(--gx-text-sub); }
-.citation-row { display: flex; gap: 14px; align-items: flex-start; background: var(--gx-surface-subtle); border-radius: 12px; padding: 14px 16px; font-size: 14px; }
-.citation-icon { width: 38px; height: 38px; font-size: 20px; }
-.citation-row p, .citation-row summary { margin: 4px 0 0; font-size: 13px; line-height: 1.6; color: var(--gx-text-body); white-space: pre-wrap; }
-.citation-row summary { cursor: pointer; color: var(--gx-link); }
-.unverified-hint, .degraded-hint { color: var(--gx-warning); font-size: 13px; }
 .chat-note { margin: -6px auto 0; text-align: center; line-height: 1.55; }
 .ai-notice { flex-shrink: 0; max-height: 90px; overflow: auto; }
 @media (max-width: 1200px) {
@@ -788,7 +735,7 @@ time, .chat-note, .response-by span, .step-meta { font-size: 12px; color: var(--
   .response-by { padding-left: 40px; }
   .response { gap: 8px; }
   .response .markdown-body, .question { font-size: 14px; }
-  .citation-row, .prompt-card, .question { padding: 10px 12px; gap: 9px; }
+  .prompt-card, .question { padding: 10px 12px; gap: 9px; }
   .prompt-card small { display: none; }
   .welcome-stage h2 { font-size: 18px; margin: 10px 0 14px; }
   .welcome-stage .spark { width: 38px; height: 38px; border-radius: 12px; }

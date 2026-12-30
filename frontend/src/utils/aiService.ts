@@ -19,23 +19,10 @@
 import request from '@/api/request'
 import type {
   AiChatStep,
-  AiCitationSource,
   AiHealthBlock,
   AiHealthSnapshot,
   ApiEnvelope,
 } from '@/types/api'
-
-/** 文档类型中文名(与后端 AIDocumentType 枚举一一对应; AiChat 引用来源展示用) */
-export const DOCUMENT_TYPE_CN: Record<string, string> = {
-  THESIS: '论文', OPENING_REPORT: '开题报告', MIDTERM_REPORT: '中期报告', FINAL_REPORT: '终期报告',
-  TOPIC: '题目信息', TEACHER_COMMENT: '教师评语', DEFENSE_RULE: '答辩规范', REFERENCE: '参考资料',
-}
-
-export function documentTypeLabel(type?: string | null): string {
-  const key = String(type ?? '').trim()
-  if (!key) return '未知类型'
-  return DOCUMENT_TYPE_CN[key] ?? key
-}
 
 export type TagType = 'success' | 'warning' | 'info' | 'danger' | 'primary'
 
@@ -45,7 +32,9 @@ export const STEP_KIND_META: Record<string, { label: string; type: TagType }> = 
   plan: { label: '规划', type: 'info' },
   tool: { label: '查询', type: 'primary' },
   observe: { label: '观察', type: 'info' },
-  answer: { label: '作答', type: 'success' },
+  answer: { label: '整理', type: 'info' },
+  verify: { label: '核对依据', type: 'success' },
+  fallback: { label: '重试', type: 'warning' },
   forced: { label: '强制收束', type: 'warning' },
 }
 
@@ -99,13 +88,6 @@ export function truncate(text: string | null | undefined, max = 120): string {
 export function stepText(step: AiChatStep, max = 120): string {
   const primary = step.kind === 'forced' ? (step.observation || step.thought) : step.thought
   return truncate(primary, max)
-}
-
-/** 一条引用的摘要行: 编号 + 类型中文 + section + content 摘要 */
-export function citationLine(source: AiCitationSource, max = 160): { meta: string; body: string } {
-  const section = String(source?.section ?? '').trim()
-  const meta = section ? documentTypeLabel(source?.document_type) + ' · ' + section : documentTypeLabel(source?.document_type)
-  return { meta, body: truncate(source?.content, max) }
 }
 
 /** ------------------------------------------------------------ 系统配置(归一化) */

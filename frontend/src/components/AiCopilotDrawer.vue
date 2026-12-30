@@ -3,7 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Close, FullScreen, Loading, Plus } from '@element-plus/icons-vue'
 import ChatComposer from '@/components/ChatComposer.vue'
-import MarkdownViewer from '@/components/MarkdownViewer.vue'
+import AnswerEvidence from '@/components/AnswerEvidence.vue'
+import { answerTopic } from '@/utils/answerEvidence'
 import { authorizedFetch } from '@/api/sse'
 import { useAiSuggestionsStore } from '@/stores/aiSuggestions'
 import { useUserStore } from '@/stores/user'
@@ -108,6 +109,7 @@ function send() {
       }),
     onEvent: (msg, ev, data) => {
       if (ev === 'meta' && data && typeof data === 'object') {
+        msg.sources = Array.isArray(data.sources) ? data.sources : []
         if (data.specialist_label) msg.specialistLabel = String(data.specialist_label)
       } else if (ev === 'step' && data && typeof data === 'object') {
         msg.steps.push(data)
@@ -156,18 +158,15 @@ function openFullPage() {
           <button v-for="prompt in quickPrompts" :key="prompt" type="button" class="prompt-chip"
             @click="fillQuestion(prompt)">{{ prompt }}<el-icon><ArrowRight /></el-icon></button>
         </div>
-        <div v-for="(m, idx) in messages" :key="idx" class="msg-row" :class="m.role">
+        <div v-for="(m, idx) in messages" :key="(aiTasks.chat.activeConversationId ?? 'new') + '-' + idx" class="msg-row" :class="m.role">
           <template v-if="m.role === 'assistant'">
             <div class="spec-line">
               <img src="/art/spark.svg" alt="" />
-              <strong>{{ m.specialistLabel || 'AI 助手' }}</strong>
+              <strong>{{ answerTopic(m) || 'AI 助手' }}</strong>
               <span v-if="m.streaming"><el-icon class="is-loading"><Loading /></el-icon> 生成中</span>
             </div>
-            <MarkdownViewer :content="m.content || (m.streaming ? '正在整理回复…' : '')" />
-            <p v-if="m.degraded" class="degraded">服务已降级，本次回答未经多步检索。</p>
-            <el-button v-if="m.citations?.sources?.length || m.sources?.length" link type="primary" @click="openFullPage">
-              {{ m.citations?.checked === false ? '引用未核验，查看来源' : '查看引用来源' }}
-            </el-button>
+            <AnswerEvidence v-if="m.content" :message="m" />
+            <p v-else-if="m.streaming" role="status">正在查找与核对依据…</p>
           </template>
           <div v-else class="user-text">{{ m.content }}</div>
         </div>
@@ -179,7 +178,7 @@ function openFullPage() {
             class="mini-chip" @click="fillQuestion(prompt)">{{ prompt }}</button>
         </div>
         <ChatComposer ref="composer" :scope="pageTitle || '当前页面'" placeholder="询问当前页面的事项…" @send="send" />
-        <p>切换页面后会继续生成，请在使用前核对内容。</p>
+        <p>仅查询校内资料，点击回答中的编号可核对来源。</p>
       </footer>
     </div>
   </el-drawer>
@@ -220,7 +219,7 @@ h3 { font-size: 16px; margin: 0 0 14px; }
 .spec-line { color: var(--gx-link); }
 .spec-line span { color: var(--gx-text-sub); font-size: 12px; }
 .user-text { background: var(--gx-primary); color: white; width: fit-content; max-width: 92%; margin-left: auto; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; line-height: 1.7; }
-.degraded { color: var(--gx-warning); font-size: 13px; }
+.spec-line { margin-bottom: 8px; }
 footer { padding: 12px 20px 16px; border-top: 1px solid var(--gx-border); }
 footer p { font-size: 12px; margin-top: 8px; text-align: center; }
 .mini-chips { margin-bottom: 10px; }

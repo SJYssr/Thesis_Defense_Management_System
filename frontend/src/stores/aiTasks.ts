@@ -32,7 +32,7 @@ export interface ChatMessage {
   steps: AiChatStep[]
   /** citations 事件; checked=false 表示核验没跑, 此时不显示重写/移除提示 */
   citations: AiCitationsPayload | null
-  /** done.degraded === true: 降级作答(未经过多步检索) */
+  /** 降级可能由生成中断、拒绝部分断言或检索重试触发，核验情况另读 citations。 */
   degraded: boolean
   /** el-collapse 的展开项: 默认空数组 = 默认折叠 */
   openSteps: string[]

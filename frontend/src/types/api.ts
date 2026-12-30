@@ -343,7 +343,7 @@ export interface ArchiveSubmitPayload {
 /**
  * POST /ai/chat/stream 的 `step` 事件(Agent 多步问答)。
  * 旧单轮路径不产生该事件, 前端必须按"没有 step 就不渲染思考区块"处理。
- * 顺序: meta -> step(0..N) -> delta(0..N) -> citations -> done。
+ * 顺序: meta -> step(0..N) -> citations -> delta(0..N) -> done。
  */
 export interface AiChatStep {
   index: number
@@ -388,16 +388,30 @@ export interface SuperAgentCapabilities {
 
 /** citations 事件的单条来源 */
 export interface AiCitationSource {
-  ref: string | number | null
-  document_type: string
-  section: string
-  content: string
+  /** 服务端原始编号，过滤未用来源后可能不连续。ref 与 content 供历史对话使用。 */
+  index?: number
+  ref?: string | number | null
+  document_type?: string
+  document_name?: string
+  document_id?: number
+  chunk_id?: number
+  chunk_index?: number
+  section?: string
+  content?: string
+  kind?: 'record' | 'standard' | 'document'
+  quotes?: string[]
+  as_of?: string
+  revision?: string
 }
 
-/** citations 事件: checked=false 表示核验未执行, 前端不要渲染来源/重写/移除任何块 */
+/** checked 也存在于仅检查编号范围的历史记录。只有 faithfulness 能说明新回答的核验结果。 */
 export interface AiCitationsPayload {
   sources: AiCitationSource[]
   checked: boolean
+  faithfulness?: 'verified' | 'partial' | 'excerpt' | 'insufficient'
+  supported?: number
+  rejected?: number
+  checks?: Array<{ source: number; method: 'literal' | 'reviewed' | 'excerpt' }>
   /** 回答是否因引用核验不通过被重写 */
   regenerated: boolean
   /** 被判定无法核验的引用编号 */

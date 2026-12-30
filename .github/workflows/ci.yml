@@ -101,8 +101,9 @@ jobs:
       - name: 验证进度 CSV 导出
         run: node scripts/verify-admin-progress-csv.mjs
 
-      - name: 验证提醒与练习录音
+      - name: 验证回答依据、提醒与练习录音
         run: |
+          node scripts/verify-answer-evidence.mjs
           node scripts/verify-auto-suggestion.mjs
           node scripts/verify-workflow-navigation.mjs
           node scripts/verify-teacher-progress-reminder.mjs

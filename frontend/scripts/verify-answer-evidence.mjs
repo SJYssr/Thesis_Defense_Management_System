@@ -1,0 +1,37 @@
+// Run with Node >=22.18: node scripts/verify-answer-evidence.mjs
+import assert from 'node:assert/strict'
+import { answerTopic, answerWithEvidence, evidenceView, markdownText } from '../src/utils/answerEvidence.ts'
+
+const message = {
+  content: '甲组为48份 [2]。\n\n乙组为36份 [5]。',
+  citations: {
+    checked: true, faithfulness: 'verified', supported: 2,
+    checks: [{method: 'literal', source: 2}, {method: 'literal', source: 5}],
+    sources: [
+      {index: 2, kind: 'document', document_name: '实验.docx', section: '第2页', quotes: ['甲组为48份。']},
+      {index: 5, kind: 'record', document_name: '统计记录', section: '本学年', as_of: '2026-03-01T11:30:08', quotes: ['乙组为36份。']},
+    ],
+  },
+}
+const view = evidenceView(message)
+assert.equal(view.verified, true)
+assert.deepEqual(view.parts.filter(part => part.index).map(part => part.index), [2, 5])
+assert.equal(view.parts.map(part => part.text).join(''), message.content)
+assert.match(answerWithEvidence(message), /\[2\] 实验.docx · 第2页\n甲组为48份。/)
+assert.match(answerWithEvidence(message), /\[5\] 统计记录 · 本学年 · 查询于 2026-03-01 11:30:08/)
+assert.doesNotMatch(answerWithEvidence(message), /\[1\]/)
+for (const content of ['甲组为48份 [2]。', message.content + '\n\n连接中断', '甲组为48份 [5]。\n\n乙组为36份 [2]。']) {
+  assert.equal(evidenceView({...message, content}).verified, false)
+}
+for (const [faithfulness, expected] of [['partial', '仅保留有依据的结论'], ['excerpt', '仅展示原文'], ['insufficient', '依据不足']]) {
+  const result = evidenceView({...message, citations: {...message.citations, faithfulness}})
+  assert.equal(result.verified, false)
+  assert.equal(result.label, expected)
+}
+const legacy = {content: '仅核对了序号 [6]', citations: {checked: true, sources: [{ref: 6, content: '原文'}]}}
+assert.equal(evidenceView(legacy).label, '未做逐句核对')
+assert.equal(evidenceView(legacy).verified, false)
+assert.equal(evidenceView(legacy).rows[0].index, 6)
+assert.equal(answerTopic({specialistLabel: 'Agent-RAG 知识检索专家'}), '材料问答')
+assert.doesNotMatch(markdownText('![](https://example.org) <img>'), /!\[|<img>/)
+console.log('逐句引用、历史兼容、传输中断与复制导出的原始编号检查通过')
