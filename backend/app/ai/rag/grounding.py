@@ -51,7 +51,7 @@ class CheckedAnswer:
 def confirm_documents(db, student_id, answer: CheckedAnswer) -> CheckedAnswer:
     """最后一次推理完成后，核实实际用到的逐字摘录仍属于当前可见版本。"""
     from app.ai.rag.evidence import append_sources
-    from app.ai.rag.retriever import fetch_chunk_rows
+    from app.ai.rag.retriever import fetch_chunk_rows, readable_previews
 
     used = [ref for ref in answer.citations["sources"] if ref["kind"] == "document"]
     if not used:
@@ -67,11 +67,12 @@ def confirm_documents(db, student_id, answer: CheckedAnswer) -> CheckedAnswer:
     if not all(type(i) is int and i > 0 for i in ids):
         return changed()
     rows = fetch_chunk_rows(db, ids, student_id)
+    previews = readable_previews(db, [c for c, _, _ in rows], student_id)
     live = []
     append_sources(live, ({
         "chunk_id": c.id, "chunk_index": c.chunk_index, "document_id": c.document_id,
         "document_type": c.document_type, "document_name": name, "document_version": version,
-        "section": c.section_title, "content": c.content,
+        "section": c.section_title, "content": previews[c.id],
     } for c, name, version in rows), budget=64000)
     by_chunk = {s["chunk_id"]: s for s in live}
     identity = ("document_id", "document_version", "document_type", "document_name", "chunk_index", "section")

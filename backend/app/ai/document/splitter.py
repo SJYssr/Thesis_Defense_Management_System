@@ -24,6 +24,33 @@ def search_preview(text: str) -> str:
     return text if len(text) <= 1200 else text[:1199] + "…"
 
 
+def _shared_tail(left: str, right: str) -> int:
+    """旧版从上一块的最后 120 字开始，短段或清理过空格时可能更短。"""
+    width = min(DEFAULT_OVERLAP, len(left) - 1, len(right))
+    if width < 16:
+        return 0
+    start = left.find(right[:16], len(left) - width)
+    while start >= 0:
+        if right.startswith(left[start:]):
+            return len(left) - start
+        start = left.find(right[:16], start + 1)
+    return 0
+
+
+def intact_body(text: str, previous: str, following: str) -> str:
+    """旧索引兼容。相邻原文仅用于确定断点，不能补写或拼接当前片段的引文。"""
+    shared = _shared_tail(previous, text)
+    start = 0
+    if shared and not _BOUNDARY.match(previous, len(previous) - shared):
+        boundary = _BOUNDARY.search(text)
+        if not boundary:
+            return ""
+        start = boundary.end()
+    if _shared_tail(text, following) and not _BOUNDARY.match(text, len(text)):
+        text = complete_prefix(text, len(text) - 1)
+    return text[start:].strip()
+
+
 def split_section_content(content: str, chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP) -> list[str]:
     """按句子边界切分，重叠区不得造成在同一标点重复截断。"""
     if chunk_size < 1:

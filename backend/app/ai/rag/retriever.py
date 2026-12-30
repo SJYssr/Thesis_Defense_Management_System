@@ -3,10 +3,10 @@ import logging
 import math
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session, defer
 
-from app.ai.document.splitter import search_preview
+from app.ai.document.splitter import FRAGMENT_SUFFIX, intact_body, search_preview
 from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import resolve_system_prompt
@@ -129,6 +129,35 @@ def fetch_chunk_rows(db, candidate_ids, student_id, *, document_ids=None, docume
                        .execution_options(populate_existing=True))
     excluded = {d.id for d, file in files if not indexable_file(db, d, file)}
     return [r for r in rows if r[0].document_id not in excluded]
+
+
+def readable_previews(db, chunks, student_id):
+    """兼容固定字数重叠的既有索引。只读取同一授权文档、同一章节的相邻位置。"""
+    previews, bodies, neighbors = {}, {}, set()
+    for c in chunks:
+        previews[c.id] = search_preview(c.content)
+        title = c.section_title or ""
+        body = c.content.removeprefix(f"[{title}] ")
+        if c.chunk_index is None or title.endswith(FRAGMENT_SUFFIX) or len(body) < 16:
+            continue
+        bodies[c.id] = (c.document_id, c.chunk_index, title, body)
+        if c.chunk_index > 0:
+            neighbors.add((c.document_id, c.chunk_index - 1))
+        if not body.endswith(("。", "！", "？", "；", "!", "?", ";")):
+            neighbors.add((c.document_id, c.chunk_index + 1))
+    if not neighbors:
+        return previews
+
+    model = AIDocumentChunk
+    rows = db.execute(select(model.document_id, model.chunk_index, model.section_title, model.content).where(
+        tuple_(model.document_id, model.chunk_index).in_(neighbors), student_scope_filter(student_id),
+    ))
+    nearby = {(doc, i, title or ""): text.removeprefix(f"[{title or ''}] ") for doc, i, title, text in rows}
+    for cid, (doc, i, title, body) in bodies.items():
+        safe = intact_body(body, nearby.get((doc, i - 1, title), ""), nearby.get((doc, i + 1, title), ""))
+        if safe != body:
+            previews[cid] = search_preview(safe)
+    return previews
 
 
 class HybridRetriever:
@@ -277,14 +306,15 @@ class HybridRetriever:
             rows = [(cid, fused_scores[cid]) for cid, _ in reranked]
             stage, rerank_scores = "reranked", dict(reranked)
 
+        previews = readable_previews(self.db, [chunk_map[cid] for cid, _ in rows if cid in chunk_map], student_id)
         results = []
         for cid, fused in rows:
             c = chunk_map.get(cid)
-            if c is None:
+            if c is None or not previews[cid]:
                 continue
             results.append(RetrievedChunk(
                 chunk_id=cid, document_id=c.document_id, document_type=c.document_type,
-                section_title=c.section_title, content=search_preview(c.content),
+                section_title=c.section_title, content=previews[cid],
                 score=round(fused, 6), source="+".join(votes[cid]),
                 extra={"document_name": names[cid], "document_version": versions[cid],
                        "chunk_index": c.chunk_index, "channels": votes[cid],

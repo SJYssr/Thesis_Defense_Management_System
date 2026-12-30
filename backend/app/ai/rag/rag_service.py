@@ -25,7 +25,7 @@ from app.ai.rag.practice_sources import (
     practice_documents,
     report_text,
 )
-from app.ai.rag.retriever import HybridRetriever, RetrievedChunk
+from app.ai.rag.retriever import HybridRetriever, RetrievedChunk, readable_previews
 from app.ai.rag.vector_projection import apply_projection, record_projection
 from app.ai.vector.store import student_scope_filter, vec_to_b64, vector_store
 from app.core.config import settings
@@ -299,10 +299,13 @@ class RAGService:
             return []
         rows = self.db.scalars(select(AIDocumentChunk).options(defer(AIDocumentChunk.embedding)).where(
             AIDocumentChunk.id.in_(chunk_ids), AIDocumentChunk.document_id.in_(list(docs)),
-            AIDocumentChunk.scope == "STUDENT", student_scope_filter(student_id)))
-        chunks = {c.id: RetrievedChunk(c.id, c.document_id, c.document_type, c.section_title, search_preview(c.content),
+            AIDocumentChunk.scope == "STUDENT", student_scope_filter(student_id))).all()
+        # 历史练习按当时保存的原件记录回查，不能更改已归档的来源。
+        previews = ({c.id: search_preview(c.content) for c in rows} if historical
+                    else readable_previews(self.db, rows, student_id))
+        chunks = {c.id: RetrievedChunk(c.id, c.document_id, c.document_type, c.section_title, previews[c.id],
                                        score=0, source="citation", extra={"document_name": docs[c.document_id].document_name})
-                  for c in rows}
+                  for c in rows if previews[c.id]}
         return [chunks[cid] for cid in chunk_ids if cid in chunks]
 
     # ---------- 检索 ----------

@@ -167,6 +167,52 @@ class EvidenceTest(TestCase):
         self.assertEqual(events[-1]["data"]["status"], "DEGRADED")
         self.assertEqual(next(e["data"] for e in events if e["event"] == "citations")["faithfulness"], "excerpt")
 
+    def test_legacy_overlaps_are_checked_against_authorized_neighbours_without_mutating_history(self):
+        from app.ai.rag.grounding import confirm_documents
+        from app.ai.rag.retriever import HybridRetriever, readable_previews
+        from app.models.ai import AIDocument, AIDocumentChunk
+
+        db = new_session()
+        self.addCleanup(db.close)
+        doc = AIDocument(id=7, document_type="REFERENCE", scope="GLOBAL", document_name="原始试验",
+                         index_status="SUCCESS", chunk_count=4, version=1)
+        overlap = "达到验收要求。" + "说明" * 56 + "。"
+        self.assertEqual(len(overlap), 120)
+        cutoff = "只有在三个关键测试全部通过后方可上传，"
+        texts = ["本次没有" + overlap, overlap + "本轮总数为48份。" + cutoff,
+                 cutoff + "其中任意一项缺失均被退回。", "本轮有一项未通过。" + cutoff]
+        chunks = [AIDocumentChunk(id=i + 8, document_id=7, document_type="REFERENCE", scope="GLOBAL",
+                                  section_title="统计", chunk_index=i, content="[统计] " + t)
+                  for i, t in enumerate(texts)]
+        db.add_all([doc, *chunks])
+        db.commit()
+        previews = readable_previews(db, [chunks[1]], None)
+        self.assertNotIn("达到验收要求", previews[9])
+        self.assertNotIn(cutoff, previews[9])
+        self.assertIn("本轮总数为48份。", previews[9])
+        hits = HybridRetriever(db, current_only=True).retrieve("验收要求", None, strategy="keyword", rerank=False)
+        self.assertTrue(any("本次没有达到验收要求" in c.content for c in hits))
+        self.assertFalse(any(c.content.removeprefix("[统计] ").startswith("达到验收要求") for c in hits))
+
+        # 即便上游按旧逻辑把半句话作为完整原文，最终回查仍须拒绝。
+        rows = []
+        append_sources(rows, [{"document_id": doc.id, "document_version": 1, "document_name": doc.document_name,
+                               "document_type": doc.document_type, "chunk_id": 9, "chunk_index": 1,
+                               "section": "统计", "content": chunks[1].content}])
+        answer = check_answer("是否达到验收要求？", "达到验收要求[1]。", rows)
+        self.assertEqual(answer.citations["faithfulness"], "verified")
+        self.assertEqual(confirm_documents(db, None, answer).citations["faithfulness"], "insufficient")
+        answer = check_answer("本轮总数", "本轮总数为48份[1]。", rows)
+        self.assertEqual(confirm_documents(db, None, answer).citations["faithfulness"], "verified")
+        self.assertEqual([c.content for c in chunks], ["[统计] " + t for t in texts])
+        self.assertFalse(db.dirty)
+
+        # 同一位置的异主数据和不同章节均不能改变可引用范围。
+        chunks[0].student_id = 22
+        chunks[2].section_title = "另一节"
+        db.commit()
+        self.assertEqual(readable_previews(db, [chunks[1]], None)[9], chunks[1].content)
+
     def test_final_query_reloads_cited_rows_after_inference_before_exposing_any_data(self):
         from app.ai.agent.super_agent import SuperAgentOrchestrator
         from app.ai.embedding.factory import EmbeddingFactory
