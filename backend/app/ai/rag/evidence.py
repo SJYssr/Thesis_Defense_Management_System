@@ -65,6 +65,14 @@ def append_sources(sources: list[dict], items: Iterable[dict], *, budget: int = 
         source = {k: item[k] for k in ("chunk_id", "document_id", "chunk_index", "document_type", "score", "channels",
                                         "vector_kind", "as_of", "revision") if item.get(k) is not None}
         source.update(index=len(sources) + 1, kind=kind, document_name=name, section=section, content=content)
+        if kind == "measurement" and item.get("rule") and item.get("revision"):
+            # 只有本轮实际收录的同版本、同项目条款可参与判断。没有条款时仍保留原件数值。
+            for rule in sources:
+                if (rule.get("kind") == "standard" and rule.get("revision") == item["revision"]
+                        and rule["section"] == item["rule"] and rule["content"].startswith(item["subject"])):
+                    source["compared_to"] = rule["index"]
+                    source["matches"] = item["matches"]
+                    break
         cost = len(render_source(source)) + 2
         if cost > remaining:
             continue
@@ -159,10 +167,10 @@ def pending_requirements(blockers: list[str]) -> list[str]:
     return [labels.get(reason, reason) for reason in blockers]
 
 
-def direct_sources(db, query: str, student_id: int | None) -> list[dict] | None:
+def direct_sources(db, query: str, student_id: int | None, *, user_id: int | None = None) -> list[dict] | None:
     """None 表示继续普通检索，空列表表示缺少权威数据，此时不得改用其他材料。"""
     school = asks_for_standard(query)
-    rows = list(school_sources(db, query)) if school else []
+    rows = layout_sources(db, query, student_id, user_id) if school else []
     requests = personal_questions(query)
     if not requests or not student_id:
         return rows if school else None
@@ -208,9 +216,25 @@ def asks_for_standard(query: str):
     """只有校方条款可以回答格式要求。文件类型、上传后缀和技术术语另按原流程查询。"""
     return bool(re.search(
         r"排版|边距|行距|正文字|字号|字体|标题层级|标题格式|段落格式|格式(?:规范|标准|要求)|论文格式|"
+        r"(?:报告|材料|论文|正文)的?格式.{0,5}(?:符合|对吗|对不对|达标|合规|有问题|检查|怎么样)|"
         r"段前|段后|几号字|几磅|多大字|缩进|装订线|页眉|页脚|纸张|页面尺寸|页面大小|"
         r"(?:正文|段落|标题).{0,8}(?:对齐|居中)|对齐方式", query,
     ) and not re.search(r"文件格式|文件后缀|上传格式", query))
+
+
+def asks_for_measurement(query: str) -> bool:
+    """将本人原件核对和单纯查询规范分开。复合问题中“我的进度”不代表要打开文件。"""
+    for clause in re.split(r"[？?。；;！!\n]|另外|同时", re.sub(r"\s+", "", query)):
+        if not asks_for_standard(clause):
+            continue
+        if re.search(r"实测|原件|这份|这篇|我上传|我的草稿|帮我(?:查|检|核)|检查|核对|对照|"
+                     r"达标|符合|合规|对吗|对不对|有问题|改哪里|需要调整", clause):
+            return True
+        if re.search(r"(?:本人|我的?)(?:这份|这篇|提交的|写的|当前的)?(?:毕业)?"
+                     r"(?:开题|中期|终期|报告|论文|练习|正文|标题|排版|字号|字体|行距|页边距)", clause):
+            if not re.search(r"要求|规定|规范|应该|应当|怎么设置|要用|标准是多少", clause):
+                return True
+    return False
 
 
 def layout_selection(query):
@@ -241,6 +265,47 @@ def layout_selection(query):
     if fields.intersection({"top", "bottom", "left", "right", "gutter", "header", "footer", "width", "height"}):
         targets.add("page")
     return scopes, targets, fields
+
+
+def layout_sources(db, query, student_id, user_id):
+    if not asks_for_measurement(query):
+        return list(school_sources(db, query))
+    scopes, targets, fields = layout_selection(query)
+    if len(scopes) != 1:
+        return []
+    result = None
+    if student_id and user_id:
+        from app.modules.ai.layout_check import current_layout
+
+        result = current_layout(db, scopes[0], student_id, user_id)
+    rows = list(school_sources(db, query))
+    if not result:
+        return rows
+    now = datetime.now().isoformat(timespec="seconds")
+    scope = result["scope"]
+    revision = (result["standard"] or {}).get("revision")
+    measurements = []
+    for field in result["measurements"]:
+        if targets and field["target"] not in {TARGETS[k] for k in targets}:
+            continue
+        if fields and field["field"] not in {LABELS[k] for k in fields}:
+            continue
+        subject = scope + field["target"]
+        # 只摘出具体位置上的值。同一段可能混有多种字号，不将一个命中描述成“全文合格”。
+        for observed in field["observed"]:
+            if observed["value"] == "无法确认" or not observed["locations"]:
+                continue
+            if field["status"] == "mismatch" and observed["matches"] is True:
+                continue
+            location = observed["locations"][0]
+            measurements.append({
+                "kind": "measurement", "document_type": "LAYOUT_MEASUREMENT", "document_name": result["file_name"],
+                "section": f"{scope} · {location}", "as_of": now, "revision": revision,
+                "subject": subject, "rule": field["clause"], "matches": observed["matches"],
+                "content": f"{subject}（{location}）的{field['field']}实测为{observed['value']}。",
+            })
+    measurements.sort(key=lambda item: (item["matches"] is not False, not item["rule"]))
+    return rows + measurements[:8]
 
 
 def school_sources(db, query):

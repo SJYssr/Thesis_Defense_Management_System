@@ -28,6 +28,22 @@ for (const [faithfulness, expected] of [['partial', '仅保留有依据的结论
   assert.equal(result.verified, false)
   assert.equal(result.label, expected)
 }
+const layout = {
+  content: '正文的字号为12 磅 [1]。\n\n第5段字号为14 磅，该处需调整 [2][1]。',
+  citations: {
+    checked: true, faithfulness: 'verified', supported: 3,
+    checks: [1, 2, 1].map(source => ({ method: 'literal', source })),
+    sources: [
+      { index: 1, kind: 'standard', document_name: '学校文件', section: '第2条', quotes: ['正文的字号为12 磅。'] },
+      { index: 2, kind: 'measurement', document_name: '原件.docx', section: '第5段', quotes: ['第5段字号为14 磅。'] },
+    ],
+  },
+}
+assert.equal(answerTopic(layout), '排版分析')
+assert.equal(evidenceView(layout).label, '已核对原件与条款')
+assert.equal(evidenceView(layout).rows[1].kind, '原件实测')
+assert.deepEqual(evidenceView(layout).parts.filter(p => p.index).map(p => p.index), [1, 2, 1])
+assert.equal(evidenceView({...layout, content: layout.content.replace('[2][1]', '[2]')}).verified, false)
 const legacy = {content: '仅核对了序号 [6]', citations: {checked: true, sources: [{ref: 6, content: '原文'}]}}
 assert.equal(evidenceView(legacy).label, '未做逐句核对')
 assert.equal(evidenceView(legacy).verified, false)

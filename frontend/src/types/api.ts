@@ -400,7 +400,7 @@ export interface AiCitationSource {
   chunk_index?: number
   section?: string
   content?: string
-  kind?: 'record' | 'standard' | 'document'
+  kind?: 'record' | 'standard' | 'document' | 'measurement'
   quotes?: string[]
   as_of?: string
   revision?: string

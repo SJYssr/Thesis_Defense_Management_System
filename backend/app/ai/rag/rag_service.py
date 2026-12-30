@@ -322,7 +322,7 @@ class RAGService:
         sources, llm = [], None
         status, full_text, prompt, system = "FAILED", "", "", ""
         try:
-            direct = direct_sources(self.db, query, student_id)
+            direct = direct_sources(self.db, query, student_id, user_id=user_id)
             if direct is not None:
                 append_sources(sources, direct)
             else:

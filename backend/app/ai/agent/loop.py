@@ -125,7 +125,8 @@ class AgentRunner:
         analysis = analyze_query(self._query)
         intents = "、".join(analysis.public()["intents"])
         yield self._step("plan", f"正在查找与{intents or '问题'}相关的校内依据")
-        direct = direct_sources(self.db, self._query, self.ctx.student_id if self.ctx.role == "STUDENT" else None)
+        direct = direct_sources(self.db, self._query, self.ctx.student_id if self.ctx.role == "STUDENT" else None,
+                                user_id=self.ctx.user_id)
         if direct is not None:
             append_sources(self.sources, direct)
             yield self._step("answer", "正在核对适用的校内记录")

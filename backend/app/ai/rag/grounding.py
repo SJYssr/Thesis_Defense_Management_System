@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 
 from app.ai.inference import INFERENCE_ONLY, outside_reference
 from app.ai.llm.factory import extract_json
-from app.ai.rag.evidence import asks_for_standard, personal_questions
+from app.ai.rag.evidence import asks_for_measurement, asks_for_standard, layout_selection, personal_questions
 from app.ai.rag.question import analyze_query
 
 ANSWER_CONTRACT = """只回答当前问题。每行一个完整事实，句末紧跟对应编号，例如 原文中的完整结论[1]。
@@ -31,6 +31,7 @@ _STRICT = re.compile(
 )
 _VAGUE = frozenset("材料 论文 课题 文档 报告 章节 内容 本文 系统 作者 使用 提供 说明 相关 请问 回答 结论 学生 学校 老师 教师 毕设 毕业 设计".split())
 EMPTY_ANSWER = "在你有权查看的校内资料和业务记录中，未找到足以回答这个问题的依据。请补充对应材料或说明要查的具体事项。"
+NO_MEASUREMENT = "暂时无法确认原件的这项设置。请在对应材料页选择文件，点击「检查排版」。"
 NO_STANDARD = "没有找到适用于这项要求的已启用学校条款，暂时无法确认。请向学校管理员核对正式规范。"
 
 
@@ -71,7 +72,7 @@ def _claims(text):
 
 def _units(source):
     content = source["content"]
-    if source.get("kind") in ("record", "standard"):
+    if source.get("kind") in ("record", "standard", "measurement"):
         candidates = [content]
     elif " | " in content and "\n" in content and "表格" in source.get("section", ""):
         header, *rows = content.splitlines()
@@ -162,8 +163,10 @@ def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regen
     """检查每句与指定证据的对应关系。永远不返回未通过的文字，包括重试和无来源场景。"""
     school = asks_for_standard(query)
     personal = bool(personal_questions(query))
+    measure = school and asks_for_measurement(query)
     by_id = {s["index"]: s for s in sources if (not school and not personal)
              or (school and s.get("kind") == "standard")
+             or (measure and s.get("kind") == "measurement" and s.get("document_type") == "LAYOUT_MEASUREMENT")
              or (personal and s.get("kind") == "record" and s.get("document_type") == "STUDENT_RESULT")}
     units = {i: list(_units(s)) for i, s in by_id.items()}
     if school or personal:
@@ -204,11 +207,18 @@ def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regen
         shown = claim.replace("\n", "　").strip().rstrip("。；;.")
         if not shown or outside_reference(shown) or not _safe_claim(shown):
             continue
-        line = f"{shown} [{idx}]。"
+        markers = [idx]
+        source = by_id[idx]
+        rule = source.get("compared_to")
+        if (source.get("kind") == "measurement" and rule in evidence and evidence[rule]["kind"] == "standard"
+                and evidence[rule].get("revision") == source.get("revision")):
+            shown += {False: "，该处需调整", True: "，该处符合要求", None: "，需人工核对"}[source["matches"]]
+            markers.append(rule)
+        line = shown + " " + "".join(f"[{n}]" for n in markers) + "。"
         if line in lines:
             continue
         lines.append(line)
-        checks.append({"source": idx, "method": method})
+        checks.extend({"source": n, "method": method} for n in markers)
         if idx not in evidence:
             evidence[idx] = {k: v for k, v in by_id[idx].items() if k != "content"}
             evidence[idx]["quotes"] = []
@@ -225,6 +235,15 @@ def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regen
         lines.insert(0, "以下是与问题相关、可直接核对的原文。")
     elif state == "partial":
         lines.append("其余内容缺少直接依据，已省略。")
+    measurements = [s for s in evidence.values() if s.get("kind") == "measurement"]
+    if measure and not measurements:
+        if len(layout_selection(query)[0]) != 1:
+            lines = [line for line in lines if line != NO_STANDARD]
+        lines.append(NO_MEASUREMENT)
+        state = "partial" if evidence else "insufficient"
+    elif measure and state == "verified" and any(s.get("compared_to") not in evidence for s in measurements):
+        state = "partial"
+        lines.append("部分实测值没有对应的有效条款，仅供查看原件设置。")
     citations = {"checked": True, "faithfulness": state, "regenerated": regenerated, "invalid": invalid,
                  "supported": len(checks), "rejected": rejected, "checks": checks,
                  "sources": [evidence[i] for i in sorted(evidence)]}

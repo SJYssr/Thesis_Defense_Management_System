@@ -27,7 +27,7 @@ export function evidenceRows(message: EvidenceMessage) {
     if (!Number.isSafeInteger(index) || index <= 0 || seen.has(index)) return []
     seen.add(index)
     const title = String(source.document_name || '').trim() || documentTypeLabel(source.document_type)
-    const kind = source.kind === 'record' ? '业务记录' : source.kind === 'standard' ? '学校规范' : '校内材料'
+    const kind = ({ record: '业务记录', standard: '学校规范', measurement: '原件实测', document: '校内材料' })[source.kind || 'document']
     const location = String(source.section ?? '').trim()
     const queried = source.as_of ? '查询于 ' + formatDateTime(source.as_of) : ''
     const quotes = Array.isArray(source.quotes)
@@ -66,6 +66,7 @@ export function evidenceView(message: EvidenceMessage) {
   else if (complete && state === 'verified') {
     if (rows.every(r => r.kind === '业务记录')) label = '已核对记录'
     else if (rows.every(r => r.kind === '学校规范')) label = '已核对条款'
+    else if (rows.some(r => r.kind === '原件实测') && rows.some(r => r.kind === '学校规范')) label = '已核对原件与条款'
     else label = checks.some(c => c.method === 'reviewed') ? '已逐句核对' : '已核对原文'
   } else if (complete && state === 'partial') label = '仅保留有依据的结论'
   else if (complete && state === 'excerpt') label = '仅展示原文'
@@ -76,6 +77,7 @@ export function evidenceView(message: EvidenceMessage) {
 }
 
 export function answerTopic(message: Pick<ChatMessage, 'citations' | 'specialistLabel'>) {
+  if (message.citations?.sources?.some(row => row.kind === 'measurement')) return '排版分析'
   const source = message.citations?.sources?.[0]
   if (source?.kind === 'standard') return '学校规范'
   if (source?.kind === 'record') return '业务查询'

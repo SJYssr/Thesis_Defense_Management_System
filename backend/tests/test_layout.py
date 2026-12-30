@@ -247,6 +247,101 @@ class LayoutTest(TestCase):
         with self.assertRaises(ConflictException):
             precheck_stage_report(body, STUDENT, self.db)
 
+    def _opening_original(self):
+        seed(self.db)
+        self.db.commit()
+        stage = StageEngine(OPENING_CONFIG)
+        data = io.BytesIO()
+        word().save(data)
+        data.seek(0)
+        key = stage.student_view(self.db, 1)["draft_key"]
+        return upload_report(self.db, stage, STUDENT, UploadFile(filename="报告.docx", file=data), key)["file"]["file_id"]
+
+    def test_qa_pairs_a_real_measurement_with_the_exact_rule_for_both_entrypoints(self):
+        from app.ai.agent.super_agent import SuperAgentOrchestrator
+        from app.ai.llm.factory import LLMFactory
+        from app.ai.rag.rag_service import RAGService
+
+        self._opening_original()
+        set_layout_standard("opening", sample(), ADMIN, self.db)
+        query = "我的开题报告正文字号符合学校要求吗？"
+        with patch.object(LLMFactory, "get", side_effect=AssertionError("不得向模型发送原件")) as model:
+            for events in (list(RAGService(self.db).answer_stream(query, 1, user_id=11)),
+                           list(SuperAgentOrchestrator(self.db).stream(query, user=STUDENT, show_route=False))):
+                text = "".join(e["data"] for e in events if e["event"] == "delta")
+                self.assertIn("正文的字号为12 磅 [1]", text)
+                self.assertIn("第5段", text)
+                self.assertIn("14 磅，该处需调整 [2][1]", text)
+                self.assertNotIn("标题", text)
+                citations = next(e["data"] for e in events if e["event"] == "citations")
+                self.assertEqual(citations["faithfulness"], "verified")
+                self.assertEqual([c["source"] for c in citations["checks"]], [1, 2, 1])
+                rule, measurement = citations["sources"]
+                self.assertEqual(rule["section"], "第 2 条")
+                self.assertEqual(measurement["document_name"], "报告.docx")
+                self.assertEqual(measurement["kind"], "measurement")
+                self.assertEqual(measurement["revision"], rule["revision"])
+        model.assert_not_called()
+
+    def test_qa_measurement_requires_owner_and_rechecks_presence_and_revision(self):
+        from app.ai.rag.evidence import append_sources, direct_sources
+        from app.ai.rag.grounding import NO_MEASUREMENT, NO_STANDARD, check_answer
+
+        file_id = self._opening_original()
+        query = "我的开题报告正文字号符合要求吗？"
+
+        def answer(q=query, user_id=11):
+            rows = []
+            append_sources(rows, direct_sources(self.db, q, 1, user_id=user_id))
+            return check_answer(q, "符合要求[1]。", rows)
+
+        result = answer()
+        self.assertIn("14 磅", result.text)
+        self.assertIn("12 磅", result.text)
+        self.assertIn(NO_STANDARD, result.text)
+        self.assertNotIn("符合要求", result.text)
+        self.assertEqual(result.citations["faithfulness"], "partial")
+        set_layout_standard("opening", sample(), ADMIN, self.db)
+        for who in (None, 12, 21, 99):
+            attempt = answer(user_id=who)
+            self.assertIn(NO_MEASUREMENT, attempt.text)
+            self.assertNotIn("14 磅", attempt.text)
+            self.assertNotIn("报告.docx", str(attempt.citations))
+        for ambiguous in ("我的正文字号对吗", "我的开题和中期报告排版符合要求吗"):
+            self.assertEqual(answer(ambiguous).text, NO_MEASUREMENT)
+        with patch("app.modules.ai.layout_check.current_layout") as opened:
+            self.assertIn("12 磅", answer("开题报告的字号有什么要求").text)
+            opened.assert_not_called()
+        self.assertIn("该处符合要求", answer("我的开题报告正文字体对吗").text)
+
+        def replace_rule(path, standard):
+            revised = sample(revision=standard.revision, rules=[{"target": "body", "clause": "同条", "size": 14}])
+            set_layout_standard("opening", revised, ADMIN, self.db)
+            return analyze_layout(path, standard)
+
+        with patch("app.modules.ai.layout_check.analyze_layout", side_effect=replace_rule):
+            fresh = answer()
+            self.assertNotIn("12 磅", fresh.text)
+            self.assertNotIn("需调整", fresh.text)
+            self.assertEqual(fresh.citations["faithfulness"], "partial")
+        self.storage.abs_path(self.db.get(SysFile, file_id).storage_path).write_bytes(b"changed")
+        self.assertIn(NO_MEASUREMENT, answer().text)
+
+    def test_chat_will_not_choose_the_latest_of_multiple_practice_uploads(self):
+        from app.ai.rag.evidence import direct_sources
+        from app.models.ai import AIDocument
+
+        seed(self.db)
+        for n in (1, 2):
+            self.db.add(SysFile(id=n, original_name=f"{n}.docx", stored_name=str(n), storage_path=f"{n}.docx",
+                                business_type="AI_PRACTICE", business_id=1, uploader_id=11))
+            self.db.add(AIDocument(id=n, document_name=str(n), file_id=n, student_id=1, cycle_id=1, topic_id=1,
+                                   document_type="PRACTICE_REPORT", scope="STUDENT"))
+        self.db.commit()
+        with patch("app.modules.ai.layout_check.check_layout") as inspect:
+            self.assertEqual(direct_sources(self.db, "我的练习报告字号达标吗", 1, user_id=11), [])
+            inspect.assert_not_called()
+
     def test_current_stage_only_and_original_integrity(self):
         seed(self.db)
         self.db.commit()
