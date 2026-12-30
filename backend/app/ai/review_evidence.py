@@ -24,12 +24,42 @@ def supported_advice(text: str) -> bool:
     """自由表述只能提议检查动作。具体数据、规则、决定与既成事实必须另从业务记录取值。"""
     compact = "".join(text.split())
     return bool(compact and not outside_reference(compact) and not re.search(
-        r"[\d%‰【】\[\]<>]|[一二三四五六七八九十百千万两零〇]+(?:[年月日时分周个条份项篇次倍页磅天]|级标题)|"
+        r"百分之|千分之|一半|[\d%‰【】\[\]<>]|[一二三四五六七八九十百千万两零〇]+(?:[年月日时分周个条份项篇次倍页磅天]|级标题)|"
         r"通过审核|审核通过|已整改|已完成|已批准|已同意|已发布|已毕业|已确认|已达标|已提交|已结束|已逾期|"
         r"已退回|不合格|不通过|驳回|批准|毕业资格|正式成绩|学校(?:规定|要求)|按校规|"
         r"必须|不得|务必|行距|字号|字体|几号字|边距|页眉|页脚|段前|段后|缩进|排版规范",
         compact,
     ))
+
+
+def check_action(text: str) -> bool:
+    """行动建议不承担事实陈述。数字与判断另从学校记录直接展示。"""
+    compact = "".join(text.split()).rstrip("。！")
+    if not supported_advice(compact) or re.search(
+            r"已(?:经|达|超|交|过|审批|完成|拒绝|合格|失效|通过)|未(?:过|达|完成|上交|提交)|"
+            r"延误|不合格|偏慢|严重滞后|达到要求|判定|系统显示|证实|表明|据报道|发现|截至|"
+            r"不得|需要在|截止至|本周内|今天|明天|马上|立即|[。！？；;!?{}]", compact):
+        return False
+    return bool(re.match(
+        r"^(?:请|建议|可先|可以|先|再|优先|重点|逐项|逐一|尽快|及时|从|对照|结合|按|根据|围绕|核对|查看|检查|"
+        r"核实|确认|复核|验证|整理|准备|补充|补齐|明确|列出|比较|分析|联系|询问|沟通|记录|说明|标明|梳理|修改|"
+        r"关注|评估|比对|对比|审阅|回顾|讨论|区分|完善|尝试|考虑|参照|标注|细化|提供|审查|查阅|制定|安排|核查)",
+        compact) or re.fullmatch(r"[\u3400-\u9fff]{2,20}(?:尚需|需要|有待|待)(?:核对|核实|确认|验证|检查)", compact))
+
+
+def related_to(text: str, quotes: list[str]) -> bool:
+    """建议至少要涉及已核实原话中的具体教学主题，避免把任意周报当作任意分析的依据。"""
+    if not quotes:
+        return False
+    body = "\n".join(quotes)
+    topics = (
+        "样本|取样|采样|统计|分组", "测试|基线|对照|实验|验证|测量", "进度|阶段|工期|安排|计划",
+        "文献|综述|引用|参考资料", "系统设计|架构|接口|模块", "方法|技术路线|算法|模型",
+        "数据来源|数据集|数据采集|采集", "目标|研究问题|需求", "创新|贡献|局限",
+    )
+    if any(re.search(pattern, text) and re.search(pattern, body) for pattern in topics):
+        return True
+    return any(t in body for t in re.findall(r"(?=([a-zA-Z]{3,}|[\u3400-\u9fff]{3}))", text))
 
 
 def review_points(payload, fields: dict[str, str]) -> list[dict]:

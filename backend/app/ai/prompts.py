@@ -109,7 +109,8 @@ _PROGRESS_OUTPUT = """【进度分析返回要求】以下要求优先于前文�
 当前阶段、风险、期限及可执行的动作以业务快照为准。只写核查方法，不重复审核结论、分数或毕业判定，不虚构数字和日期。
 can_remind 为 false 时，recommended_reminder 必须是空字符串，所有字段都禁止催交、要求签收、重交或撤回。
 can_remind 为 true 时，提醒只围绕 reminder_goal，不增加期限。summary 用一句话说明具体核查重点，suggestions 给出一至三条做法，各不超过八十字。
-有合适依据时在 evidence 给出一至两处引文。source 复制资料的完整来源标签，quote 逐字复制该来源中连续的六至八十个字符。没有合适依据时用空数组。
+summary、suggestions、problems、recommended_reminder 只提议一个与原文主题相关的检查动作，以核对、检查、请或建议等动词开头。
+不作断言，不引入时间、数量、格式要求或审批结果。在 evidence 给出一至两处支撑上述行动的引文。source 复制资料的完整来源标签，quote 逐字复制该来源中连续的六至八十个字符。没有合适依据时用空数组。
 仅返回如下 JSON 对象，禁止附加字段、链接或解释。
 {"summary":"核查重点","problems":[],"suggestions":["具体做法"],"recommended_reminder":"","evidence":[{"source":"来源标签","quote":"连续的原文引句"}]}"""
 

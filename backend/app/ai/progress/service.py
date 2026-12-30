@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai.inference import outside_reference
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import progress_analysis_prompt, resolve_system_prompt
+from app.ai.review_evidence import check_action, related_to
 from app.core.exceptions import BusinessException
 from app.core.permissions import CurrentUser, PermissionService
 from app.models.ai import AIUsageLog
@@ -25,6 +27,7 @@ _FALLBACK_NOTICE = {
     "INVALID_FORMAT": "模型返回的格式无法识别，已显示当前流程。",
     "INVALID_SUMMARY": "模型摘要未通过校验，已显示当前流程。",
     "NO_SUGGESTION": "本次分析没有可用的指导建议，已显示当前流程。",
+    "NO_EVIDENCE": "没有找到与建议对应的材料原文，已显示当前流程。",
 }
 _REPORTS = (
     ("opening", "开题报告", "OPENING_REPORT", ("research_content", "research_method", "schedule_plan")),
@@ -52,7 +55,7 @@ class _Context:
             data = {}
 
         def clean(text, limit: int) -> str:
-            if not isinstance(text, str) or len(text) > limit or _UNSAFE.search(text):
+            if not isinstance(text, str) or len(text) > limit or _UNSAFE.search(text) or not check_action(text):
                 return ""
             if not self.facts["can_remind"] and _URGE.search("".join(text.split())):
                 return ""
@@ -73,7 +76,7 @@ class _Context:
             source = item["source"]
             quote = item.get("quote")
             if (isinstance(quote, str) and 6 <= len(quote.strip()) <= 120
-                    and quote.strip() in self.sources.get(source, "")):
+                    and not outside_reference(quote) and quote.strip() in self.sources.get(source, "")):
                 proof = {"source": source, "quote": quote.strip()}
                 if proof not in evidence:
                     evidence.append(proof)
@@ -92,16 +95,29 @@ class _Context:
             reason = "INVALID_SUMMARY"
         elif not suggestions:
             reason = "NO_SUGGESTION"
+        quotes = [row["quote"] for row in evidence]
+        suggestions = [s for s in suggestions if related_to(s, quotes)]
+        if reason is None and (not related_to(summary, quotes) or not suggestions):
+            reason = "NO_EVIDENCE"
         reliable = reason is None
         reminder = clean(data.get("recommended_reminder"), 300) if reliable and self.facts["can_remind"] else ""
+        if reminder and not related_to(reminder, quotes):
+            reminder = ""
         if reminder and (re.search(r"\d{1,4}\s*[年月日号周天点:]|[0-9０-９]+分|[0-9０-９]+%", reminder)
                          or self.action["business_type"] in ("TASK_BOOK", "GUIDANCE_RECORD", "ARCHIVE_PACKAGE")):
             # 签收、最少周报数、归档与硬期限需要直接使用业务口径。
             reminder = self.action["reminder"]
+        notes = [
+            {"label": "阶段与进度", "source": "当前毕设流程 · 阶段审核记录",
+             "detail": f"{self.facts['current_stage_cn']} · {self.facts['status_cn']} · 进度 {self.facts['progress_percent']}%"},
+            {"label": "风险与下一步", "source": "当前流程的审核记录、学校日程与风险规则",
+             "detail": self.facts["rule_reason"] or self.action["title"]},
+        ]
         return {
+            "source_notes": notes,
             "rule_snapshot": self.facts, "risk_level": self.facts["rule_risk"], "teacher_action": self.action,
             "summary": summary if reliable else self.action["title"],
-            "problems": points("problems") if reliable else [],
+            "problems": [s for s in points("problems") if related_to(s, quotes)] if reliable else [],
             "suggestions": suggestions if reliable else [self.action["detail"]],
             "recommended_reminder": reminder, "evidence": evidence if reliable else [],
             "degraded": not reliable, "source": "model" if reliable else "rules",

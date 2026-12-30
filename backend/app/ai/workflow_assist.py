@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.llm.factory import LLMFactory
 from app.ai.prompts import untrusted_note
+from app.ai.review_evidence import check_action
 from app.core.exceptions import (
     BusinessException,
     ConflictException,
@@ -936,18 +937,26 @@ class DashboardBriefService:
     def _advice(text: str, snapshot: dict) -> str:
         """模型只能给出一句建议，不能改动已核实的事实、审批结论和按钮。"""
         advice = _text(_extract_json_block(text) or {}, "advice")
-        if len(advice) > 120 or re.search(r"[{}<>/\\]|https?:|[0-9０-９]|已毕业|审核通过|正式成绩|已发送|已批准", advice):
+        if len(advice) > 120 or not check_action(advice) or re.search(r"[{}<>/\\]|https?:|[0-9０-９]|已毕业|审核通过|正式成绩|已发送|已批准", advice):
             raise ValueError("简报包含未经确认的结论、链接或数字")
         if snapshot.get("等待处理") and re.search(r"(提交|补交|催促|签收|上传|撤回|重交)", advice):
             raise ValueError("不能催促待处理的学生再次办理")
         return advice
+
+    @staticmethod
+    def _basis(role: str, snapshot: dict) -> str:
+        if role == "STUDENT":
+            return "个人毕设进度、当前阶段任务及最近审核记录"
+        scope = "指导学生" if role == "TEACHER" else "全校"
+        return f"{snapshot['学年']} · {scope}待办列表与流程风险记录"
 
     def stream(self, user: CurrentUser, *, force: bool = False) -> Generator[dict, None, None]:
         role = user.role
         yield {"event": "stage", "data": {"message": "正在核对最新进度和待办…"}}
         snapshot, actions, summary = self._build_snapshot(user, role)
         result = {"role": role, "summary": summary, "actions": actions, "cached": False,
-                  "generated_at": datetime.now().isoformat(timespec="seconds"), "source": "rules"}
+                  "generated_at": datetime.now().isoformat(timespec="seconds"), "source": "rules",
+                  "basis": self._basis(role, snapshot)}
         yield {"event": "meta", "data": result.copy()}
         if role == "STUDENT" and snapshot["已完成"]:
             yield {"event": "result", "data": result}
@@ -962,7 +971,7 @@ class DashboardBriefService:
                              "业务快照": snapshot}, ensure_ascii=False)
         system = (
             '你是毕业设计管理助手。只输出 JSON {"advice":"一句建议"}。结合当前阶段给出一个具体核对方法，'
-            '中文六十字以内。不要复述状态或数量，不写数字、日期、路径和审批结论，不代替用户作决定。'
+            '以核对、确认、检查或建议开头，中文六十字以内。不要复述状态或数量，不写数字、日期、路径和审批结论，不代替用户作决定。'
             '等待处理时只建议核对或准备资料，不得要求任何提交、上传、催办或撤回。没有待办时不虚构任务。'
             '教师和教务优先考虑会阻塞学生下一阶段的工作。' + untrusted_note()
         )
@@ -1008,5 +1017,15 @@ class DashboardBriefService:
             if model_name and not result["cached"]:
                 _record_usage(self.db, user_id=user.id, scene="DASHBOARD_BRIEF", model=model_name,
                               in_chars=len(prompt), out_chars=sum(map(len, chunks)), latency_ms=elapsed_ms, status=status)
+        if model_name and model_name != "mock" and not result["cached"]:
+            # 模型往返期间可能已提交、撤回或完成处理。不能把旧建议配到新任务上。
+            self.db.expire_all()
+            latest, tasks, caption = self._build_snapshot(user, role)
+            if (latest, tasks, caption) != (snapshot, actions, summary):
+                result.pop("advice", None)
+                result.update(summary=caption, actions=tasks, basis=self._basis(role, latest),
+                              generated_at=datetime.now().isoformat(timespec="seconds"), source="rules",
+                              changed=True, degraded=True)
+                status = "DEGRADED"
         yield {"event": "result", "data": result}
         yield {"event": "done", "data": {"cached": result["cached"], "latency_ms": elapsed_ms, "status": status}}

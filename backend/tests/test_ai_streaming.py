@@ -127,7 +127,10 @@ class AIStreamingEndpointsTest(unittest.TestCase):
         self.assertEqual(names[-2:], ["result", "done"])
         result = events[-2]["data"]
         self.assertIn("rule_snapshot", result)
-        self.assertEqual(result["summary"], "进度偏慢，需加快中期提交。")
+        self.assertNotIn("进度偏慢，需加快中期提交。", resp.text)
+        self.assertTrue(result["degraded"])
+        self.assertEqual(result["summary"], result["teacher_action"]["title"])
+        self.assertTrue(result["source_notes"])
         self.assertEqual(events[-1]["data"]["status"], "SUCCESS")
 
 

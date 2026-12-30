@@ -167,11 +167,11 @@
               <template v-else-if="analysis">
                 <ProgressSummary :analysis="analysis" />
                 <div v-if="analysis.problems?.length" class="content-block">
-                  <strong>存在问题：</strong>
+                  <strong>待核对事项</strong>
                   <ul><li v-for="(p, i) in analysis.problems" :key="i">{{ p }}</li></ul>
                 </div>
                 <div v-if="analysis.suggestions?.length" class="content-block">
-                  <strong>改进建议：</strong>
+                  <strong>指导建议</strong>
                   <ul><li v-for="(s, i) in analysis.suggestions" :key="i">{{ s }}</li></ul>
                 </div>
               </template>

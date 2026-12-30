@@ -102,6 +102,27 @@ class ProgressAnalysisTest(unittest.TestCase):
         self.assertEqual(len(self.db.scalars(select(AIUsageLog)).all()), 2)
         self.assertEqual(len(self.db.scalars(select(Reminder)).all()), 1)
 
+    def test_unrelated_or_fabricated_evidence_cannot_support_conclusions(self):
+        for summary, evidence in (("已确认统计命中率为95%", QUOTE), ("请核对统计样本", "伪造统计数据"),
+                                  ("请检查参考文献的顺序", QUOTE), ("请在明天上交统计资料", QUOTE)):
+            with self.subTest(summary=summary):
+                raw = {"summary": summary, "suggestions": ["核对统计方法"], "evidence": [{"source": SOURCE, "quote": evidence}]}
+                result = self.streamed(Model(json.dumps(raw, ensure_ascii=False)))
+                self.assertTrue(result["result"]["degraded"])
+                self.assertNotIn(summary, str(result))
+                self.assertEqual(result["result"]["source_notes"][0]["label"], "阶段与进度")
+                self.assertIn("10%", result["result"]["source_notes"][0]["detail"])
+
+    def test_invalid_items_removed_individually_while_supported_actions_remain(self):
+        data = json.loads(Model().raw)
+        data["suggestions"] += ["核对样本，共有2000份", "学校要求字号为小四", "建议核对游戏官网 example.org"]
+        data["problems"] += ["统计结果已确认", "请打开 example.cn"]
+        result = self.analyse(Model(json.dumps(data, ensure_ascii=False)))
+        self.assertFalse(result["degraded"])
+        self.assertEqual(result["suggestions"], ["请检查统计方法"])
+        self.assertEqual(result["problems"], ["采样范围尚需核对"])
+        self.assertNotIn("example", str(result))
+
     def test_new_guidance_invalidates_reuse_without_stage_change(self):
         original = self.analyse(Model())
         self.db.add(GuidanceRecord(student_id=1, cycle_id=1, teacher_id=1, guidance_date=date.today(), week_no=4,

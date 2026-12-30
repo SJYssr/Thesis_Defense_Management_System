@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { Loading, Refresh } from '@element-plus/icons-vue'
 import { aiEnabled, publicConfigLoaded, workflowRevision } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
+import { formatDateTime } from '@/utils/datetime'
 import { streamDashboardBrief, type DashboardBriefResult } from '@/utils/aiWorkflow'
 
 const router = useRouter()
@@ -55,7 +56,8 @@ function sendToAnnouncementDraft() {
   const lines = [
     brief.value.summary,
     brief.value.advice || '',
-    ...brief.value.actions.map((a, i) => `${i + 1}. ${a.title}：${a.detail}`),
+    ...brief.value.actions.map((a, i) => `${i + 1}. ${a.title} · ${a.detail}`),
+    brief.value.basis ? '依据　' + brief.value.basis + ' · ' + formatDateTime(brief.value.generated_at) : '',
   ].join('\n')
   sessionStorage.setItem('ai_announcement_draft', JSON.stringify({
     title: '毕业设计阶段推进与核查提醒',
@@ -81,7 +83,7 @@ onBeforeUnmount(() => abortCtrl?.abort())
           <el-icon class="is-loading"><Loading /></el-icon> {{ stageMsg }}
         </span>
         <span v-else-if="brief" class="brief-time">
-          {{ brief.degraded || errorMsg ? '模型暂不可用，显示实时待办' : brief.source === 'mock' ? '测试模式 · 模拟建议' : brief.cached ? '已核对待办 · 复用建议' : '已核对待办' }}
+          {{ brief.changed ? '待办已更新，已移除原建议' : brief.degraded || errorMsg ? '仅显示实时待办' : brief.source === 'mock' ? '测试模式 · 模拟建议' : brief.cached ? '已核对待办 · 复用建议' : '已核对待办' }}
           · {{ brief.generated_at.slice(11, 19) }}
         </span>
       </div>
@@ -103,6 +105,7 @@ onBeforeUnmount(() => abortCtrl?.abort())
     </div>
 
     <p v-if="brief" class="brief-summary">{{ brief.summary }}</p>
+    <p v-if="brief?.basis" class="brief-basis">依据　{{ brief.basis }}</p>
     <div v-if="!collapsed || errorMsg && !brief" class="brief-body">
       <div v-if="errorMsg && !brief" class="brief-error">
         <span>{{ errorMsg }}</span>
@@ -149,6 +152,7 @@ onBeforeUnmount(() => abortCtrl?.abort())
 .ai-brief-card .el-button:hover { color: white; text-decoration: underline; text-underline-offset: 4px; }
 .ai-brief-card .el-button:focus-visible, .action-item:focus-visible { outline-color: white; }
 .brief-body { margin-top: 12px; }
+.brief-basis { color: var(--gx-cloud); font-size: 12px; line-height: 1.65; margin: 4px 0 0; }
 .brief-advice, .brief-summary { margin: 10px 0 0; line-height: 1.7; color: var(--gx-cloud); }
 .brief-advice { margin-bottom: 14px; font-size: 13px; }
 .brief-advice strong { color: white; margin-right: 6px; }

@@ -99,6 +99,8 @@ export interface BriefActionItem {
 
 export interface DashboardBriefResult {
   role: string
+  basis?: string
+  changed?: boolean
   summary: string
   actions: BriefActionItem[]
   generated_at: string

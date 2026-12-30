@@ -110,6 +110,29 @@ class WorkflowBriefTest(unittest.TestCase):
             model.stream.side_effect = lambda *a, **kw: iter(['{"advice":"审核通过，获得99分"}'])
             self.assertTrue(self._brief(force=True)["degraded"])
 
+    def test_dashboard_drops_stale_advice_when_flow_changes_during_model_request(self):
+        def submit(*args, **kwargs):
+            engine = StageEngine(OPENING_CONFIG)
+            engine.student_save(self.db, 1, {k: "新材料" for k in OPENING_CONFIG.required_fields})
+            engine.student_submit(self.db, 1, STUDENT.id)
+            yield '{"advice":"核对各研究目标是否都有实验指标。"}'
+
+        with patch("app.ai.workflow_assist.LLMFactory.get") as factory, patch("app.ai.workflow_assist.redis_client"):
+            factory.return_value.name = "test"
+            factory.return_value.stream.side_effect = submit
+            events = list(self.service.stream(STUDENT, force=True))
+        result = next(e["data"] for e in events if e["event"] == "result")
+        self.assertTrue(result["changed"])
+        self.assertIn("等待审核", result["summary"])
+        self.assertIn("个人毕设进度", result["basis"])
+        self.assertNotIn("advice", result)
+        self.assertEqual(events[-1]["data"]["status"], "DEGRADED")
+
+    def test_external_or_unsourced_dashboard_claims_do_not_enter_cache_or_page(self):
+        for text in ("查重已经通过", "核对百分之九十的通过率", "访问 example.org 查看", "学校规定必须使用宋体"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.service._advice('{"advice":"' + text + '"}', {})
+
     def test_missing_model_still_returns_current_actions_without_internal_messages(self):
         with patch("app.ai.workflow_assist.LLMFactory.get", side_effect=RuntimeError("私密配置")):
             for user in (STUDENT, TEACHER, ADMIN):

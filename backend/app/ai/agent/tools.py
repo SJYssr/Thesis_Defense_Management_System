@@ -149,6 +149,7 @@ def _search_regulations(db: Session, ctx: AgentContext, query: Any = None,
 
 
 def _get_my_progress(db: Session, ctx: AgentContext) -> dict:
+    from app.ai.rag.evidence import pending_requirements
     from app.shared.progress import STAGE_LABELS, ProgressService
 
     snapshot = ProgressService.compute(db, ctx.student_id)
@@ -157,7 +158,7 @@ def _get_my_progress(db: Session, ctx: AgentContext) -> dict:
         "stage": snapshot.stage,
         "stage_cn": STAGE_LABELS.get(snapshot.stage, snapshot.stage),
         "completed": snapshot.completed,
-        "blockers": list(snapshot.blockers),
+        "blockers": pending_requirements(snapshot.blockers),
     }
 
 

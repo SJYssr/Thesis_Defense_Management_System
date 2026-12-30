@@ -5,12 +5,15 @@
     <blockquote v-for="(item, i) in analysis.evidence" :key="i">
       <span>{{ item.source }}</span>“{{ item.quote }}”
     </blockquote>
+    <SourceNotes :notes="analysis.source_notes" />
     <router-link v-if="link && analysis.teacher_action?.route" :to="analysis.teacher_action.route">
       {{ analysis.teacher_action.cta }} →
     </router-link>
   </div>
 </template>
 <script setup lang="ts">
+import SourceNotes from '@/components/SourceNotes.vue'
+
 defineProps<{ analysis: any; link?: boolean }>()
 </script>
 <style scoped>

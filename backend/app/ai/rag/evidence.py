@@ -142,6 +142,23 @@ def personal_questions(query: str) -> set[str]:
     return items
 
 
+def pending_requirements(blockers: list[str]) -> list[str]:
+    """未送审的材料也可能是流程阻塞项，不能把未达成误读为曾被驳回。"""
+    from app.shared import progress
+
+    labels = {
+        progress.BLOCKER_SELECTION: "完成选题审批",
+        progress.BLOCKER_OPENING: "通过开题审核",
+        progress.BLOCKER_MIDTERM: "通过中期审核",
+        progress.BLOCKER_FINAL: "通过终期材料审核",
+        progress.BLOCKER_MATERIAL: "通过毕业材料审核",
+        progress.BLOCKER_RESULT_MISSING: "通过正式终期答辩并发布结论",
+        progress.BLOCKER_DEFENSE_FAILED: "通过正式终期答辩",
+        progress.BLOCKER_ARCHIVE: "完成成果归档",
+    }
+    return [labels.get(reason, reason) for reason in blockers]
+
+
 def direct_sources(db, query: str, student_id: int | None) -> list[dict] | None:
     """None 表示继续普通检索，空列表表示缺少权威数据，此时不得改用其他材料。"""
     school = asks_for_standard(query)
@@ -178,8 +195,10 @@ def direct_sources(db, query: str, student_id: int | None) -> list[dict] | None:
             text = f"当前毕设流程已完成，进度为{progress.percent}%。"
         else:
             text = f"当前毕设流程尚未完成，进度为{progress.percent}%，当前阶段为{STAGE_LABELS.get(progress.stage, progress.stage)}"
+            if progress.stage_status in STATUS_CN:
+                text += f"（{STATUS_CN[progress.stage_status]}）"
             if progress.blockers:
-                text += "，待处理事项包括" + "、".join(progress.blockers)
+                text += "，仍需满足的流程条件有" + "、".join(pending_requirements(progress.blockers))
             text += "。"
         rows.append(record("个人毕设进度", f"{cycle.academic_year} · 流程完成条件", text))
     return rows
