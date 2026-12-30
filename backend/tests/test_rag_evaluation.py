@@ -74,6 +74,67 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CitationAuditTest(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        self.db = Session(engine)
+        self.addCleanup(self.db.close)
+        for i, section, body, status in [(1, "测试", "命中率为80%。", "SUCCESS"),
+                                          (2, None, "温度为24度。", "SUCCESS"),
+                                          (3, "测试", "命中率为19%。", "WAITING")]:
+            self.db.add(AIDocument(id=i, scope="GLOBAL", document_type="REFERENCE", document_name=f"材料{i}",
+                                   index_status=status, chunk_count=1))
+            self.db.add(AIDocumentChunk(id=i, document_id=i, scope="GLOBAL", document_type="REFERENCE",
+                                        chunk_index=0, section_title=section, content=body))
+        self.db.commit()
+        self.data = {"name": "核验标注", "questions": [
+            {"question": "命中率是多少", "expected_sections": ["测试"]},
+            {"question": "命中率是多少", "expected_chunk_ids": [3]},
+            {"question": "温度是多少", "expected_chunk_ids": [1]},
+        ]}
+
+    def test_excerpts_are_scored_against_independent_current_labels(self):
+        from app.ai.rag.evaluation import evaluate_dataset
+
+        result = evaluate_dataset(self.db, self.data, ("keyword",), audit_citations=True)
+        self.assertEqual(result["questions"], 2)
+        self.assertEqual(result["skipped_unlabeled"], 1)
+        stats = result["strategies"]["keyword"]
+        self.assertEqual(stats["per_question"][0]["relevant_count"], 1)
+        self.assertEqual(stats["excerpts"]["answered"], 2)
+        self.assertEqual(stats["excerpts"]["with_labeled_source"], 1)
+        self.assertEqual(stats["excerpts"]["labeled_sources"], 1)
+        self.assertEqual(stats["excerpts"]["sources"], 2)
+        self.assertNotIn("80%", str(result))
+
+    def test_judge_sees_marked_evidence_and_checked_output_and_rejects_string_booleans(self):
+        from unittest.mock import Mock, patch
+
+        from app.ai.embedding.factory import EmbeddingFactory
+        from app.ai.llm.factory import LLMFactory
+        from rag_experiment import answer_arm
+
+        llm = Mock()
+        llm.name = "scripted"
+        llm.complete.side_effect = ["不确定", "温度为99度[1]。",
+                                    '{"correct":"false","hallucinated":"true"}',
+                                    '{"correct":false,"hallucinated":false}']
+        with patch.object(LLMFactory, "get", return_value=llm), patch.object(EmbeddingFactory, "get", side_effect=OSError()):
+            report = answer_arm(self.db, {"questions": self.data["questions"][-1:]}, 1)
+        self.assertEqual(report["plain"]["judged"], 0)
+        self.assertIsNone(report["plain"]["correct_rate"])
+        self.assertEqual(report["rag"]["judged"], 1)
+        self.assertEqual(report["rag"]["hallucination_rate"], 0)
+        self.assertEqual(report["details"][0]["cited_chunk_ids"], [2])
+        self.assertEqual(report["details"][0]["expected_chunk_ids"], [1])
+        judge = llm.complete.call_args_list[-1].args[1]
+        self.assertIn("80%", judge.split("【问题】")[0])
+        self.assertIn("24度", judge.split("【回答】")[1])
+        self.assertNotIn("99度", judge)
+
+
 class FtSearchParseTest(unittest.TestCase):
     """Redis 不同版本 FT.SEARCH 应答格式解析(修复: 扁平格式曾被静默丢弃)."""
 

@@ -30,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.rag import retriever as retriever_module
-from app.ai.rag.retriever import HybridRetriever
+from app.ai.rag.retriever import HybridRetriever, fetch_chunk_rows
 from app.ai.vector.store import student_scope_filter, vector_store
 from app.models.ai import AIDocumentChunk
 
@@ -67,11 +67,11 @@ class EvalQuestion:
         return bool(self.relevant)
 
 
-def _resolve_relevant(db: Session, student_id: int | None, item: dict) -> set[int]:
+def _resolve_relevant(db: Session, student_id: int | None, item: dict, *, eligible=None) -> set[int]:
     """把章节/内容标注解析为当前库中的 chunk id 集合."""
     explicit = item.get("expected_chunk_ids") or []
     if explicit:
-        return set(explicit)
+        return set(explicit) if eligible is None else set(explicit).intersection(eligible)
 
     sections = [s for s in item.get("expected_sections") or [] if s]
     contents = [c for c in item.get("expected_content") or [] if c]
@@ -80,15 +80,17 @@ def _resolve_relevant(db: Session, student_id: int | None, item: dict) -> set[in
 
     # 与检索侧同一口径(student_scope_filter): 全局 chunk(student_id IS NULL)也参与标注解析,
     # 旧写法 student_id.in_([sid, None]) 在 SQL 里对 NULL 行永不成立(D43), 会漏掉全局标注。
-    conds = [student_scope_filter(student_id)]
-    rows = db.execute(select(AIDocumentChunk.id, AIDocumentChunk.section_title, AIDocumentChunk.content)
-                      .where(*conds)).all()
+    if eligible is None:
+        rows = db.execute(select(AIDocumentChunk.id, AIDocumentChunk.section_title, AIDocumentChunk.content)
+                          .where(student_scope_filter(student_id))).all()
+    else:
+        rows = ((cid, row.section_title, row.content) for cid, row in eligible.items())
 
     relevant = set()
     for cid, title, content in rows:
         title = title or ""
         content = content or ""
-        if any(s in title or title in s for s in sections):
+        if title.strip() and any(s in title or title in s for s in sections):
             relevant.add(cid)
             continue
         if any(c in content for c in contents):
@@ -107,7 +109,37 @@ def AIDocumentChunk_student_filter(student_id: int | None):
 
 # ---------- 评估器 ----------
 
-def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = STRATEGIES) -> dict:
+def labeled_rows(db, student_id):
+    """评测只标注本期有权检索的资料。一次读取原文，独立于召回排序。"""
+    ids = db.scalars(select(AIDocumentChunk.id).where(student_scope_filter(student_id))).all()
+    # 评测集可能涵盖大量学生材料，避免 SQL 参数数量超过驱动限制。
+    return {c.id: c for start in range(0, len(ids), 1000)
+            for c, _, _ in fetch_chunk_rows(db, ids[start:start + 1000], student_id)}
+
+
+def resolve_question(db, student_id, item, pool, document_types):
+    types = item.get("document_types") or document_types
+    eligible = {cid: c for cid, c in pool.items() if not types or c.document_type in types}
+    return _resolve_relevant(db, student_id, item, eligible=eligible)
+
+
+def _audit_excerpts(db, student_id, question, chunks):
+    from app.ai.rag.evidence import append_sources, document_source
+    from app.ai.rag.grounding import check_answer, confirm_documents
+
+    sources = []
+    append_sources(sources, (document_source(chunk) for chunk in chunks))
+    answer = confirm_documents(db, student_id, check_answer(question.question, "", sources))
+    used = answer.citations["sources"]
+    return {"state": answer.citations["faithfulness"], "citations": [
+        {"chunk_id": s["chunk_id"], "document_id": s["document_id"], "version": s["document_version"],
+         "section": s["section"], "quotes": len(s["quotes"]), "relevant": s["chunk_id"] in question.relevant}
+        for s in used
+    ]}
+
+
+def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = STRATEGIES, *,
+                     audit_citations: bool = False) -> dict:
     """对标准问题集跑多策略检索并计算指标. 返回结构可直接 JSON 化."""
     top_k = int(dataset.get("top_k", 5))
     doc_types = dataset.get("document_types") or None
@@ -124,10 +156,11 @@ def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = S
         if student_id is None:
             raise ValueError(f"评测数据集引用的学生 {student_no} 不存在")
 
+    pool = labeled_rows(db, student_id)
     questions = []
     skipped = 0
     for item in dataset.get("questions", []):
-        relevant = _resolve_relevant(db, student_id, item)
+        relevant = resolve_question(db, student_id, item, pool, doc_types)
         if not relevant:
             skipped += 1
             continue
@@ -136,7 +169,7 @@ def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = S
     if not questions:
         raise ValueError("评测数据集中没有可评估的问题(标注未命中任何 chunk, 请先完成索引并核对章节标题)")
 
-    retriever = HybridRetriever(db)
+    retriever = HybridRetriever(db, current_only=True)
     report: dict = {
         "dataset": dataset.get("name", "unnamed"),
         "questions": len(questions),
@@ -165,7 +198,7 @@ def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = S
             per_question.append({
                 "question": q.question,
                 "retrieved": [{"chunk_id": c.chunk_id, "section": c.section_title,
-                               "document_type": c.document_type, "score": c.score,
+                               "document_type": c.document_type, "score": c.score, "channels": c.extra.get("channels"),
                                "relevant": c.chunk_id in q.relevant} for c in chunks],
                 "relevant_count": len(q.relevant),
                 "recall": round(rec, 4),
@@ -173,6 +206,8 @@ def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = S
                 "hit": bool(hit),
                 "latency_ms": round(elapsed_ms, 1),
             })
+            if audit_citations:
+                per_question[-1]["excerpts"] = _audit_excerpts(db, student_id, q, chunks)
         n = len(questions)
         report["strategies"][strategy] = {
             "recall_at_k": round(sum(recalls) / n, 4),
@@ -181,6 +216,15 @@ def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = S
             "avg_latency_ms": round(sum(latencies) / n, 1),
             "per_question": per_question,
         }
+        if audit_citations:
+            groups = [row["excerpts"]["citations"] for row in per_question]
+            report["strategies"][strategy]["excerpts"] = {
+                "answered": sum(bool(refs) for refs in groups),
+                "with_labeled_source": sum(any(s["relevant"] for s in refs) for refs in groups),
+                "all_sources_labeled": sum(bool(refs) and all(s["relevant"] for s in refs) for refs in groups),
+                "sources": sum(len(refs) for refs in groups),
+                "labeled_sources": sum(s["relevant"] for refs in groups for s in refs),
+            }
     return report
 
 
