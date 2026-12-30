@@ -623,6 +623,7 @@ watch(showAi, ai => {
 
       <div class="sub-head">
         <h4 class="sub-title">能力绑定</h4>
+        <p class="tip">仅选择纯推理模型。请在服务商侧关闭联网搜索和外部知识库，问答依据仅来自校内资料和授权记录。</p>
         <span class="block-sub">每项能力都需要指定供应商和模型。</span>
       </div>
 

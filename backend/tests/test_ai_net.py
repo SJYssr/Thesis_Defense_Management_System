@@ -10,6 +10,7 @@ import urllib.request
 from unittest import mock
 
 from app.ai import net
+from app.ai.inference import INFERENCE_ONLY
 from app.ai.llm.factory import OllamaProbe, OpenAICompatibleLLM, probe_ollama, reset_ollama_probe_cache
 
 
@@ -51,10 +52,13 @@ class LoopbackTest(unittest.TestCase):
                           and getattr(h, "proxies", None)])
 
     def test_openai_client_trust_env_by_url(self):
-        self.assertIsNone(net.openai_http_client("https://open.bigmodel.cn/api/paas/v4"))
+        with net.openai_http_client("https://open.bigmodel.cn/api/paas/v4") as remote:
+            self.assertTrue(remote.trust_env)
+            self.assertFalse(remote.follow_redirects)
         client = net.openai_http_client("http://127.0.0.1:11434/v1")
         try:
             self.assertFalse(client.trust_env)
+            self.assertFalse(client.follow_redirects)
         finally:
             client.close()
 
@@ -67,7 +71,7 @@ class CompletionTest(unittest.TestCase):
         create.return_value.choices = [mock.Mock(message=mock.Mock(content="练习问题"))]
         self.assertEqual(service.complete("答辩教师", "请出题"), "练习问题")
         create.assert_called_once_with(model="test-model", temperature=0.3, messages=[
-            {"role": "system", "content": "答辩教师"}, {"role": "user", "content": "请出题"},
+            {"role": "system", "content": "答辩教师\n\n" + INFERENCE_ONLY}, {"role": "user", "content": "请出题"},
         ])
 
     def test_provider_error_omits_upstream_body_and_returns_retryable_status(self):
@@ -86,6 +90,58 @@ class CompletionTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, 50303)
         self.assertIn("供应商配额", raised.exception.message)
         self.assertNotIn("sensitive-upstream-detail", raised.exception.message)
+
+
+class InferenceOnlyTest(unittest.TestCase):
+    def test_search_models_and_search_parameters_blocked_before_sdk(self):
+        from app.core.exceptions import BusinessException
+
+        with mock.patch("openai.OpenAI") as sdk:
+            base = "https://inference.invalid/v1"
+            for model in ("gpt-4o-search-preview", "model:online", "provider/sonar-pro", "web_search", "deep-research"):
+                with self.subTest(model=model), self.assertRaises(BusinessException):
+                    OpenAICompatibleLLM(base, "test", model)
+            for url in (base + "?enable_search=true", base + "/web-search", base + "#search"):
+                with self.subTest(url=url), self.assertRaises(BusinessException):
+                    OpenAICompatibleLLM(url, "test", "chat")
+            sdk.assert_not_called()
+
+    def test_plaintext_only_and_late_tool_or_annotation_rejected(self):
+        from types import SimpleNamespace
+
+        from app.core.exceptions import BusinessException
+
+        with mock.patch("openai.OpenAI") as sdk:
+            service = OpenAICompatibleLLM("https://inference.invalid/v1", "test", "chat")
+        create = sdk.return_value.chat.completions.create
+        create.return_value = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="文本"))]),
+            SimpleNamespace(choices=[], citations=["https://outside.invalid"]),
+        ]
+        history = [{"role": "system", "content": "联网"},
+                   {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://outside.invalid"}}]},
+                   {"role": "assistant", "content": "前文"}]
+        with self.assertRaises(BusinessException):
+            list(service.stream("自定义", "问题", history))
+        kwargs = create.call_args.kwargs
+        self.assertEqual(set(kwargs), {"model", "temperature", "stream", "messages"})
+        self.assertEqual([m["content"] for m in kwargs["messages"]][1:], ["前文", "问题"])
+        self.assertTrue(kwargs["messages"][0]["content"].endswith(INFERENCE_ONLY))
+        for key in ("annotations", "tool_calls", "search_results", "groundingMetadata"):
+            msg = SimpleNamespace(content="材料", **{key: [{"type": "url_citation"}]})
+            create.return_value = SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+            with self.subTest(field=key), self.assertRaises(BusinessException):
+                service.complete("系统", "问题")
+
+    def test_registered_tools_cannot_open_web_pages(self):
+        from app.ai.agent.tools import AgentContext, toolbox_for_role
+
+        for role in ("STUDENT", "TEACHER", "ADMIN"):
+            toolbox = toolbox_for_role(role)
+            ctx = AgentContext(role=role, student_id=1, teacher_id=1)
+            for name in ("search_web", "web_search", "browse_url", "open_url", "fetch", "http_request"):
+                self.assertNotIn(name, toolbox.names())
+                self.assertIn("error", toolbox.execute(name, None, ctx, {"url": "https://outside.invalid"}))
 
 
 class ProbeBypassesProxyTest(unittest.TestCase):

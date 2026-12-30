@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.crypto import decrypt_api_key, encrypt_api_key, key_hint
+from app.ai.inference import validate_chat_model, validate_endpoint
 from app.ai.net import direct_opener, is_loopback_url
 from app.core.exceptions import BusinessException, ConflictException, ResourceNotFoundException
 from app.models.ai import AIProvider
@@ -114,6 +115,7 @@ def normalize_base_url(raw: str, kind: str) -> str:
         raise BusinessException("Base URL 不能为空")
     if not url.startswith(("http://", "https://")):
         raise BusinessException("Base URL 必须以 http:// 或 https:// 开头")
+    validate_endpoint(url)
     if kind == "ollama" and url.endswith("/v1"):
         return url[:-3].rstrip("/")
     return url
@@ -459,6 +461,8 @@ def save_bindings(db: Session, payload: dict, updater_id: int | None = None) -> 
             continue
         if not model:
             raise BusinessException(f"{label}必须选择一个模型名(可先点“获取模型”再选)")
+        if slot == "chat":
+            validate_chat_model(model)
         updates[id_key] = str(provider_id)
         updates[model_key] = model
     if "enabled" in payload and payload["enabled"] is not None:

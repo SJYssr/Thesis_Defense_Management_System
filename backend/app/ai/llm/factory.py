@@ -21,6 +21,7 @@ import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Generator
 
+from app.ai.inference import INFERENCE_ONLY, check_inference_response, validate_chat_model
 from app.ai.net import open_url, openai_http_client, provider_errors
 from app.ai.providers import openai_base_url
 from app.ai.runtime_config import resolve_ai_config
@@ -203,6 +204,7 @@ class OpenAICompatibleLLM(BaseLLMService):
     def __init__(self, base_url: str, api_key: str, model: str, timeout: float = 120.0):
         from openai import OpenAI
 
+        validate_chat_model(model)
         self.client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout,
                              http_client=openai_http_client(base_url))
         self.base_url = base_url
@@ -211,10 +213,11 @@ class OpenAICompatibleLLM(BaseLLMService):
 
     @staticmethod
     def _messages(system: str, user: str, history: list[dict] | None = None):
-        messages = [{"role": "system", "content": system}]
+        messages = [{"role": "system", "content": system.rstrip() + "\n\n" + INFERENCE_ONLY}]
         for h in (history or [])[-10:]:
-            if h.get("role") in ("user", "assistant") and h.get("content"):
-                messages.append({"role": h["role"], "content": h["content"]})
+            if (isinstance(h, dict) and h.get("role") in ("user", "assistant")
+                    and isinstance(h.get("content"), str) and h["content"].strip()):
+                messages.append({"role": h["role"], "content": h["content"][:4000]})
         messages.append({"role": "user", "content": user})
         return messages
 
@@ -223,6 +226,7 @@ class OpenAICompatibleLLM(BaseLLMService):
             resp = self.client.chat.completions.create(
                 model=self.model, messages=self._messages(system, user), temperature=temperature,
             )
+            check_inference_response(resp, resp.choices[0], resp.choices[0].message)
             return resp.choices[0].message.content or ""
 
     def live_complete(self, system: str, user: str) -> str:
@@ -231,6 +235,7 @@ class OpenAICompatibleLLM(BaseLLMService):
             response = self.client.with_options(timeout=3.0, max_retries=0).chat.completions.create(
                 model=self.model, messages=self._messages(system, user), temperature=0.2, max_tokens=180,
             )
+            check_inference_response(response, response.choices[0], response.choices[0].message)
             return response.choices[0].message.content or ""
 
     def stream(self, system: str, user: str, history: list[dict] | None = None, temperature: float = 0.5):
@@ -239,9 +244,16 @@ class OpenAICompatibleLLM(BaseLLMService):
                 model=self.model, messages=self._messages(system, user, history),
                 temperature=temperature, stream=True,
             )
-            for chunk in resp:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    yield chunk.choices[0].delta.content
+            try:
+                for chunk in resp:
+                    check_inference_response(chunk)
+                    if chunk.choices:
+                        check_inference_response(chunk.choices[0], chunk.choices[0].delta)
+                        if chunk.choices[0].delta.content:
+                            yield chunk.choices[0].delta.content
+            finally:
+                if hasattr(resp, "close"):
+                    resp.close()
 
 
 class OllamaLLM(OpenAICompatibleLLM):

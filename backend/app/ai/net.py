@@ -44,12 +44,13 @@ def open_url(url: str, timeout: float):
 
 
 def openai_http_client(base_url: str):
-    """给 OpenAI 兼容客户端准备 httpx 实例: 回环地址禁代理, 云端返回 None(SDK 默认)."""
-    if not is_loopback_url(base_url):
-        return None
+    """只调用管理员指定的推理地址，不随 30x 响应改去其他地址。回环请求不走代理。"""
     import httpx
 
-    return httpx.Client(trust_env=False)
+    from app.ai.inference import validate_endpoint
+
+    validate_endpoint(base_url)
+    return httpx.Client(trust_env=not is_loopback_url(base_url), follow_redirects=False)
 
 
 @contextmanager

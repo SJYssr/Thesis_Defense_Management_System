@@ -104,8 +104,10 @@ def _cloud_llm_probe(base_url, api_key, model):
     """对云端 OpenAI 兼容接口做一次真实最小补全(1 token), 用于 ok / degraded 判定."""
     from openai import OpenAI
 
+    from app.ai.inference import validate_chat_model
     from app.ai.net import openai_http_client, provider_errors
 
+    validate_chat_model(model)
     http_client = openai_http_client(base_url)
     try:
         client = OpenAI(base_url=base_url, api_key=api_key, http_client=http_client,
