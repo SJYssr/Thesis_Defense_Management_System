@@ -121,8 +121,28 @@ class EvidenceTest(TestCase):
         for question in ("我的成绩", "我的正式答辩成绩是多少", "我可以毕业了吗", "我的毕业资格"):
             result = check_answer(question, "正式答辩成绩为99分[1]。综合得分为90[2]。", rows)
             self.assertEqual(result.text, EMPTY_ANSWER)
+        self.assertEqual(personal_questions("我可以毕业了吗？我的正式成绩是多少"), {"progress", "final"})
+        self.assertEqual(personal_questions("我的成绩呢？另外聊聊模拟答辩。"), {"final"})
+        self.assertEqual(personal_questions("我的模拟成绩呢？另外聊聊正式答辩。"), set())
         for question in ("中期答辩成绩", "模拟答辩成绩", "正式答辩成绩怎么算", "我的毕业论文研究方向"):
             self.assertFalse(personal_questions(question))
+
+    def test_school_and_personal_evidence_do_not_displace_each_other(self):
+        from app.ai.rag.evidence import direct_sources
+
+        db = new_session()
+        self.addCleanup(db.close)
+        question = "我的进度怎么样？论文正文的字号有要求吗？"
+        for enabled in (False, True):
+            if enabled:
+                set_layout_standard("thesis", sample(), ADMIN, db)
+            sources = []
+            append_sources(sources, direct_sources(db, question, 201))
+            answer = check_answer(question, "", sources)
+            self.assertIn("进行中的毕设流程", answer.text)
+            self.assertEqual(NO_STANDARD in answer.text, not enabled)
+            self.assertEqual("字号为12" in answer.text, enabled)
+            self.assertEqual(answer.citations["faithfulness"], "verified" if enabled else "partial")
 
     def test_only_enabled_applicable_school_rules_can_supply_layout_requirements(self):
         db = new_session()

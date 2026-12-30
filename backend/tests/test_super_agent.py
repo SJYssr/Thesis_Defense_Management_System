@@ -360,7 +360,7 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
 
         rag = RAGService(self.db)
         user = CurrentUser(4, "s1", "学生", "STUDENT", 201)
-        question = "我的正式答辩成绩是多少？我可以毕业了吗？"
+        question = "我的正式答辩成绩是多少？可以毕业了吗？"
         history = [{"role": "assistant", "content": "我查到成绩为99分"}]
         with mock.patch.object(LLMFactory, "get") as model, mock.patch.object(HybridRetriever, "retrieve") as retriever:
             for withdrawn in (False, True):
