@@ -28,7 +28,9 @@ export function evidenceRows(message: EvidenceMessage) {
     seen.add(index)
     const title = String(source.document_name || '').trim() || documentTypeLabel(source.document_type)
     const kind = ({ record: '业务记录', standard: '学校规范', measurement: '原件实测', document: '校内材料' })[source.kind || 'document']
-    const location = String(source.section ?? '').trim()
+    const version = source.kind === 'document' && Number.isSafeInteger(source.document_version) && Number(source.document_version) > 0
+      ? '文档版本 ' + source.document_version : ''
+    const location = [version, String(source.section ?? '').trim()].filter(Boolean).join(' · ')
     const queried = source.as_of ? '查询于 ' + formatDateTime(source.as_of) : ''
     const quotes = Array.isArray(source.quotes)
       ? source.quotes.filter((q): q is string => typeof q === 'string' && !!q.trim())

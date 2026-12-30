@@ -8,7 +8,7 @@ from app.ai.rag.evidence import append_sources, business_sources, personal_quest
 from app.ai.rag.grounding import EMPTY_ANSWER, NO_STANDARD, check_answer
 from app.ai.rag.rag_service import RAGService
 from app.modules.sysconfig.router import set_layout_standard
-from tests.test_agent_rag import _chunk
+from tests.test_agent_rag import _chunk, _retrieved_rows
 from tests.test_layout import ADMIN, sample
 from tests.test_stages_review import new_session
 
@@ -107,13 +107,69 @@ class EvidenceTest(TestCase):
             raise ValueError("外部引用被拦截")
 
         rag = RAGService(Mock())
-        with patch.object(rag, "retrieve", return_value=[_chunk(1, "THESIS", "实验", "模块的检索命中率为80%。")]), \
+        hits = [_chunk(1, "THESIS", "实验", "模块的检索命中率为80%。")]
+        with patch.object(rag, "retrieve", return_value=hits), \
+                patch("app.ai.rag.retriever.fetch_chunk_rows", return_value=_retrieved_rows(hits)), \
                 patch.object(LLMFactory, "get", return_value=Mock(stream=failed)), patch.object(rag, "_write_usage_log"):
             events = list(rag.answer_stream("检索命中率多少", 1))
         self.assertNotIn("99%", str(events))
         self.assertIn("80%", str(events))
         self.assertEqual(events[-1]["data"]["status"], "DEGRADED")
         self.assertEqual(next(e["data"] for e in events if e["event"] == "citations")["faithfulness"], "excerpt")
+
+    def test_final_query_reloads_cited_rows_after_inference_before_exposing_any_data(self):
+        from app.ai.agent.super_agent import SuperAgentOrchestrator
+        from app.ai.embedding.factory import EmbeddingFactory
+        from app.models.ai import AIDocument, AIDocumentChunk
+        from tests.test_stage_files import STUDENT
+
+        db = new_session()
+        self.addCleanup(db.close)
+        doc = AIDocument(id=7, document_type="REFERENCE", scope="GLOBAL", document_name="原始试验",
+                         index_status="SUCCESS", chunk_count=1, version=1)
+        chunk = AIDocumentChunk(id=8, document_id=7, document_type="REFERENCE", scope="GLOBAL", chunk_index=0,
+                                content="平均响应时间为125毫秒。", section_title="统计")
+        db.add_all([doc, chunk])
+        db.commit()
+        rag = RAGService(db)
+        question = "平均响应时间为多少毫秒？"
+        for agent in (False, True):
+            for update in ("none", "content", "version", "status"):
+                doc.index_status, doc.version, chunk.content = "SUCCESS", 1, "平均响应时间为125毫秒。"
+                db.commit()
+                model = Mock()
+                model.name = "scripted"
+                model.complete.side_effect = [
+                    '{"action":"tool","tool":"search_knowledge","args":{"query":"平均响应时间"}}',
+                    '{"action":"answer"}', '{"enough":true}',
+                ]
+
+                def stream(*args):
+                    yield "平均响应时间为125毫秒[1]。"
+                    if update == "content":
+                        chunk.content = "平均响应时间为130毫秒。"
+                    if update == "version":
+                        doc.version += 1
+                    if update == "status":
+                        doc.index_status = "FAILED"
+                    db.commit()
+
+                model.stream = stream
+                with self.subTest(agent=agent, update=update), patch.object(EmbeddingFactory, "get", side_effect=OSError()), \
+                        patch.object(LLMFactory, "get", return_value=model):
+                    events = list(SuperAgentOrchestrator(db).stream(question, user=STUDENT, show_route=False)
+                                  if agent else rag.answer_stream(question, 1, user_id=11))
+                    citation = next(e["data"] for e in events if e["event"] == "citations")
+                    if update == "none":
+                        self.assertIn("125毫秒", str(events))
+                        self.assertEqual(citation["sources"][0]["document_version"], 1)
+                        self.assertTrue(citation["sources"][0]["as_of"])
+                    else:
+                        self.assertNotIn("125毫秒", str(events))
+                        self.assertNotIn("原始试验", str(events))
+                        self.assertIn("重新提问", str(events))
+                        self.assertEqual(citation["faithfulness"], "insufficient")
+                        self.assertEqual(citation["sources"], [])
 
     def test_queries_about_official_scores_reject_practice_scores_and_document_examples(self):
         rows = docs("正式答辩成绩为99分。")

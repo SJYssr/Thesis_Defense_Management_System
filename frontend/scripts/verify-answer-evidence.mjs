@@ -28,6 +28,9 @@ for (const [faithfulness, expected] of [['partial', '仅保留有依据的结论
   assert.equal(result.verified, false)
   assert.equal(result.label, expected)
 }
+const versioned = structuredClone(message)
+Object.assign(versioned.citations.sources[0], { document_version: 3, as_of: '2026-03-01T11:30:08' })
+assert.match(answerWithEvidence(versioned), /实验.docx · 文档版本 3 · 第2页 · 查询于 2026-03-01 11:30:08/)
 const layout = {
   content: '正文的字号为12 磅 [1]。\n\n第5段字号为14 磅，该处需调整 [2][1]。',
   citations: {

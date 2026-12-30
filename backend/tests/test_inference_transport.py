@@ -4,14 +4,13 @@ import threading
 import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from app.ai.embedding.factory import OpenAICompatibleEmbedding
 from app.ai.inference import INFERENCE_ONLY
 from app.ai.llm.factory import LLMFactory, OllamaProbe, OpenAICompatibleLLM
 from app.ai.providers import _http_json
 from app.ai.rag.rag_service import RAGService
-from app.ai.rag.retriever import RetrievedChunk
 from app.core.exceptions import BusinessException
 
 
@@ -114,14 +113,24 @@ class InferenceTransportTest(unittest.TestCase):
         with self.assertRaises(BusinessException):
             self.embedding.embed(["论文原文"])
         self.mode = "late"
-        rag = RAGService(Mock())
-        source = RetrievedChunk(1, 1, "THESIS", "实验", "本轮命中率为80%。", 1)
-        with patch.object(LLMFactory, "get", return_value=self.llm), patch.object(rag, "_write_usage_log"), \
-                patch.object(rag, "retrieve", return_value=[source]):
+        from app.ai.embedding.factory import EmbeddingFactory
+        from app.models.ai import AIDocument, AIDocumentChunk
+        from tests.test_stages_review import new_session
+
+        db = new_session()
+        self.addCleanup(db.close)
+        db.add(AIDocument(id=1, scope="GLOBAL", document_type="REFERENCE", document_name="校内实验记录",
+                          index_status="SUCCESS", chunk_count=1))
+        db.add(AIDocumentChunk(id=1, document_id=1, scope="GLOBAL", document_type="REFERENCE", section_title="实验",
+                               chunk_index=0, content="本轮命中率为80%。"))
+        db.commit()
+        rag = RAGService(db)
+        with patch.object(LLMFactory, "get", return_value=self.llm), patch.object(EmbeddingFactory, "get", side_effect=OSError()):
             events = list(rag.answer_stream("命中率是多少", 1))
         self.assertNotIn("99%", str(events))
         self.assertNotIn("外部声明", str(events))
         self.assertIn("80%", str(events))
+        self.assertIn("校内实验记录", str(events))
         self.assertEqual(events[-1]["data"]["status"], "DEGRADED")
         self.assertEqual(len(self.calls), 4)
 

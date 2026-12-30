@@ -162,6 +162,15 @@ def _chunk(cid: int, document_type: str, section: str, content: str) -> Retrieve
                           section_title=section, content=content, score=0.9 - cid / 100.0)
 
 
+def _retrieved_rows(chunks):
+    """检索替身同样提供能回查的原文行。真实版本变更见 test_grounding。"""
+    from types import SimpleNamespace
+
+    return [(SimpleNamespace(id=c.chunk_id, document_id=c.document_id, document_type=c.document_type,
+                             section_title=c.section_title, content=c.content, chunk_index=c.extra.get("chunk_index")),
+             c.extra.get("document_name"), c.extra.get("document_version")) for c in chunks]
+
+
 def _student_a() -> CurrentUser:
     return CurrentUser(id=1, username="stu_a", real_name="学生A", role="STUDENT",
                        profile_id=STUDENT_A, avatar=None, must_change_password=False)
@@ -185,6 +194,8 @@ class _AgentTestBase(unittest.TestCase):
                                                 side_effect=self._fake_retrieve)
         self.retriever_patch.start()
         self.addCleanup(self.retriever_patch.stop)
+        self.enterContext(mock.patch("app.ai.rag.retriever.fetch_chunk_rows",
+                                     side_effect=lambda *a, **kw: _retrieved_rows(self.chunks)))
         redis_patch = mock.patch("app.ai.prompts.redis_client", _NoRedis())
         redis_patch.start()
         self.addCleanup(redis_patch.stop)

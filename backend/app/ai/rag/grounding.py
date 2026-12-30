@@ -3,6 +3,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
 from difflib import SequenceMatcher
 
 from app.ai.inference import INFERENCE_ONLY, outside_reference
@@ -45,6 +46,45 @@ class CheckedAnswer:
         yield {"event": "citations", "data": self.citations}
         for i, paragraph in enumerate(self.text.split("\n\n")):
             yield {"event": "delta", "data": ("\n\n" if i else "") + paragraph}
+
+
+def confirm_documents(db, student_id, answer: CheckedAnswer) -> CheckedAnswer:
+    """最后一次推理完成后，核实实际用到的逐字摘录仍属于当前可见版本。"""
+    from app.ai.rag.evidence import append_sources
+    from app.ai.rag.retriever import fetch_chunk_rows
+
+    used = [ref for ref in answer.citations["sources"] if ref["kind"] == "document"]
+    if not used:
+        return answer
+
+    def changed():
+        return CheckedAnswer("引用的材料已更新或不再可用，请重新提问。", {
+            "checked": True, "faithfulness": "insufficient", "regenerated": answer.citations["regenerated"],
+            "invalid": [], "supported": 0, "rejected": len(used), "checks": [], "sources": [],
+        })
+
+    ids = {ref.get("chunk_id") for ref in used}
+    if not all(type(i) is int and i > 0 for i in ids):
+        return changed()
+    rows = fetch_chunk_rows(db, ids, student_id)
+    live = []
+    append_sources(live, ({
+        "chunk_id": c.id, "chunk_index": c.chunk_index, "document_id": c.document_id,
+        "document_type": c.document_type, "document_name": name, "document_version": version,
+        "section": c.section_title, "content": c.content,
+    } for c, name, version in rows), budget=64000)
+    by_chunk = {s["chunk_id"]: s for s in live}
+    identity = ("document_id", "document_version", "document_type", "document_name", "chunk_index", "section")
+    for ref in used:
+        current = by_chunk.get(ref["chunk_id"])
+        if (not current or any(ref.get(k) != current.get(k) for k in identity)
+                or not ref["quotes"] or not set(ref["quotes"]).issubset(_units(current))):
+            # 多段对比不能只删掉变更的一侧，保留另一侧会扭曲原问题。
+            return changed()
+    now = datetime.now().isoformat(timespec="seconds")
+    for ref in used:
+        ref["as_of"] = now
+    return answer
 
 
 def invalid_references(draft, count):

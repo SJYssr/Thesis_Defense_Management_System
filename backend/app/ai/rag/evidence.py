@@ -63,7 +63,7 @@ def append_sources(sources: list[dict], items: Iterable[dict], *, budget: int = 
         if key in seen:
             continue
         source = {k: item[k] for k in ("chunk_id", "document_id", "chunk_index", "document_type", "score", "channels",
-                                        "vector_kind", "as_of", "revision") if item.get(k) is not None}
+                                        "vector_kind", "as_of", "revision", "document_version") if item.get(k) is not None}
         source.update(index=len(sources) + 1, kind=kind, document_name=name, section=section, content=content)
         if kind == "measurement" and item.get("rule") and item.get("revision"):
             # 只有本轮实际收录的同版本、同项目条款可参与判断。没有条款时仍保留原件数值。

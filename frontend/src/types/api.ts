@@ -396,6 +396,7 @@ export interface AiCitationSource {
   document_type?: string
   document_name?: string
   document_id?: number
+  document_version?: number
   chunk_id?: number
   chunk_index?: number
   section?: string

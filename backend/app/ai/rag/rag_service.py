@@ -353,7 +353,7 @@ class RAGService:
         """单轮问答与多步助手共用证据校验。模型中途失败时完全丢弃草稿。"""
         from app.ai.prompts import resolve_system_prompt, untrusted_note
         from app.ai.rag.evidence import append_sources, direct_sources, document_source, render_source
-        from app.ai.rag.grounding import ANSWER_CONTRACT, check_answer
+        from app.ai.rag.grounding import ANSWER_CONTRACT, check_answer, confirm_documents
 
         started = datetime.now()
         model_name = "internal"
@@ -382,6 +382,7 @@ class RAGService:
                     llm = None
             yield {"event": "step", "data": {"index": 1, "kind": "verify", "thought": "正在逐句核对原文与数据"}}
             answer = check_answer(query, draft, sources, llm=llm)
+            answer = confirm_documents(self.db, student_id, answer)
             full_text = answer.text
             status = "DEGRADED" if answer.citations["rejected"] or (sources and direct is None and llm is None) else "SUCCESS"
             yield from answer.events()

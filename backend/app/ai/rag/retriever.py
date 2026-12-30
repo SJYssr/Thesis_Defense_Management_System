@@ -90,6 +90,42 @@ def _fuse(routes, chunks, names, analysis, vector_kind):
     return sorted(scores.items(), key=lambda row: (-row[1], row[0])), votes
 
 
+def fetch_chunk_rows(db, candidate_ids, student_id, *, document_ids=None, document_types=None, current_only=True):
+    """召回后、发送前都从数据库读取原句并核对归属。Redis 只提供候选编号。"""
+    if not candidate_ids:
+        return []
+    if current_only and student_id is not None:
+        from app.ai.rag.practice_sources import question_document_ids
+
+        # 等待向量或回答时可能已更换论文、撤回报告或切换学年。只缩小本次候选范围。
+        current = set(question_document_ids(db, student_id))
+        document_ids = current if document_ids is None else current.intersection(document_ids)
+    conds = [student_scope_filter(student_id, document_ids=document_ids, include_global=current_only)]
+    if document_types is not None:
+        conds.append(AIDocumentChunk.document_type.in_(safe_document_types(document_types)))
+    records = db.execute(
+        select(AIDocumentChunk, AIDocument.document_name, AIDocument.version)
+        .join(AIDocument, AIDocument.id == AIDocumentChunk.document_id)
+        .options(defer(AIDocumentChunk.embedding)).execution_options(populate_existing=True)
+        .where(AIDocumentChunk.id.in_(candidate_ids), *conds, AIDocument.index_status != "FAILED",
+               AIDocument.file_id.is_(None) | select(SysFile.id).where(
+                   SysFile.id == AIDocument.file_id, SysFile.deleted_at.is_(None)).exists())
+    )
+    rows = [r for r in records if (r[0].content or "").strip()]
+    if not current_only:
+        return rows
+    public = {c.document_id for c, _, _ in rows if c.scope == "GLOBAL"}
+    if not public:
+        return rows
+    from app.ai.rag.practice_sources import indexable_file
+
+    files = db.execute(select(AIDocument, SysFile).join(SysFile, SysFile.id == AIDocument.file_id)
+                       .options(defer(AIDocument.content_text)).where(AIDocument.id.in_(public))
+                       .execution_options(populate_existing=True))
+    excluded = {d.id for d, file in files if not indexable_file(db, d, file)}
+    return [r for r in rows if r[0].document_id not in excluded]
+
+
 class HybridRetriever:
     """学生私有库 + 全局知识库双路检索(roadmap 三十一章)."""
 
@@ -205,35 +241,11 @@ class HybridRetriever:
         if not candidate_ids:
             return []
 
-        # D44: 回表必须带同样的 student 过滤 —— 向量库索引残留(重新索引/删除失败/Redis 越权写入)
-        # 不能成为跨学生泄露通道; 命中他人 chunk 时这里直接取不到行。
-        allowed = self.document_ids
-        if self.current_only and student_id is not None and allowed:
-            # 外部向量推理期间可能已更换论文、撤回报告或切换学年。只缩小本次候选范围。
-            current_ids = set(question_document_ids(self.db, student_id))
-            allowed = [doc_id for doc_id in allowed if doc_id in current_ids]
-        conds = [student_scope_filter(student_id, document_ids=allowed, include_global=self.current_only)]
-        if document_types is not None:
-            conds.append(AIDocumentChunk.document_type.in_(safe_document_types(document_types)))
-        rows = self.db.execute(
-            select(AIDocumentChunk, AIDocument.document_name)
-            .join(AIDocument, AIDocument.id == AIDocumentChunk.document_id)
-            .options(defer(AIDocumentChunk.embedding))
-            .where(AIDocumentChunk.id.in_(candidate_ids), *conds, AIDocument.index_status != "FAILED",
-                   AIDocument.file_id.is_(None) | select(SysFile.id).where(
-                       SysFile.id == AIDocument.file_id, SysFile.deleted_at.is_(None)).exists())
-        ).all()
-        chunk_map = {row.id: row for row, _ in rows if (row.content or "").strip()}
-        if self.current_only:
-            from app.ai.rag.practice_sources import indexable_file
-
-            public = {c.document_id for c in chunk_map.values() if c.scope == "GLOBAL"}
-            if public:
-                files = self.db.execute(select(AIDocument, SysFile).join(SysFile, SysFile.id == AIDocument.file_id)
-                                        .options(defer(AIDocument.content_text)).where(AIDocument.id.in_(public)))
-                excluded = {d.id for d, file in files if not indexable_file(self.db, d, file)}
-                chunk_map = {i: c for i, c in chunk_map.items() if c.document_id not in excluded}
-        names = {row.id: name for row, name in rows}
+        rows = fetch_chunk_rows(self.db, candidate_ids, student_id, document_ids=self.document_ids,
+                                document_types=document_types, current_only=self.current_only)
+        chunk_map = {row.id: row for row, _, _ in rows}
+        names = {row.id: name for row, name, _ in rows}
+        versions = {row.id: version for row, _, version in rows}
         if strategy == "hybrid":
             ranked, votes = _fuse(routes, chunk_map, names, analysis, self.details["vector"])
         else:
@@ -269,7 +281,8 @@ class HybridRetriever:
                 chunk_id=cid, document_id=c.document_id, document_type=c.document_type,
                 section_title=c.section_title, content=c.content[:1200],
                 score=round(fused, 6), source="+".join(votes[cid]),
-                extra={"document_name": names[cid], "chunk_index": c.chunk_index, "channels": votes[cid],
+                extra={"document_name": names[cid], "document_version": versions[cid],
+                       "chunk_index": c.chunk_index, "channels": votes[cid],
                        "vector_kind": self.details["vector"]},
                 rerank_score=(None if cid not in rerank_scores else round(rerank_scores[cid], 6)),
                 stage=stage,

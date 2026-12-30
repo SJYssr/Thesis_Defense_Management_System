@@ -328,7 +328,7 @@ class SuperAgentOrchestrator:
                page_context: dict | None = None, show_route: bool = True) -> Generator[dict, None, None]:
         """三角色共用问答路径。输出顺序为进度、核对依据、完整结论、结束。"""
         from app.ai.rag.evidence import asks_for_standard, personal_questions
-        from app.ai.rag.grounding import check_answer, invalid_references
+        from app.ai.rag.grounding import check_answer, confirm_documents, invalid_references
         from app.ai.rag.question import analyze_query
         from app.ai.rag.rag_service import RAGService
         from app.shared.terminology import terminology_prompt_clause
@@ -422,6 +422,7 @@ class SuperAgentOrchestrator:
                 if retry:
                     draft = rag._regenerate_for_citations(query, runner, invalid, history)
                 checked = check_answer(query, draft, runner.sources, llm=llm, regenerated=retry)
+                checked = confirm_documents(self.db, student_id, checked)
                 text, citations = checked.text, checked.citations
                 forced = forced or runner.forced
                 degraded = bool(degraded or forced or citations["invalid"] or citations["rejected"])

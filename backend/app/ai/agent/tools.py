@@ -115,6 +115,7 @@ def _result_refs(chunks: list) -> list[dict]:
         items.append({
             "ref": index,
             "chunk_id": chunk.chunk_id, "document_id": chunk.document_id,
+            "document_version": chunk.extra.get("document_version"),
             "chunk_index": chunk.extra.get("chunk_index"), "document_name": chunk.extra.get("document_name"),
             "document_type": chunk.document_type, "channels": chunk.extra.get("channels", []),
             "vector_kind": chunk.extra.get("vector_kind"),
