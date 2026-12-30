@@ -1,7 +1,7 @@
 // Run with Node >=22.18: node scripts/verify-answer-evidence.mjs
 import assert from 'node:assert/strict'
 import { aiAvailabilityNotice } from '../src/utils/chatAvailability.ts'
-import { answerTopic, answerWithEvidence, evidenceView, markdownText } from '../src/utils/answerEvidence.ts'
+import { answerTopic, answerWithEvidence, citationRuns, evidenceView, markdownText } from '../src/utils/answerEvidence.ts'
 
 const unbound = { llm: { status: 'not_configured', detail: '内部详情' }, embedding: { status: 'ok' } }
 const limited = aiAvailabilityNotice(unbound)
@@ -63,6 +63,15 @@ assert.equal(evidenceView(layout).label, '已核对原件与条款')
 assert.equal(evidenceView(layout).rows[1].kind, '原件实测')
 assert.deepEqual(evidenceView(layout).parts.filter(p => p.index).map(p => p.index), [1, 2, 1])
 assert.equal(evidenceView({...layout, content: layout.content.replace('[2][1]', '[2]')}).verified, false)
+for (const record of [layout, message, { ...message, content: '检索正确率达到87.5% [2]。' }]) {
+  const groups = citationRuns(evidenceView(record).parts)
+  assert.equal(groups.map(g => g.lead + g.tail + g.refs.map(r => r.text).join('') + g.end).join(''), record.content)
+  assert.ok(groups.filter(g => g.refs.length).every(g => g.tail.trim().length > 0))
+}
+assert.equal(citationRuns(view.parts)[0].tail, '48份 ')
+assert.equal(citationRuns(evidenceView(layout).parts)[1].refs.length, 2)
+assert.equal(citationRuns([{ text: '命中率为87.5% ' }, { text: '[1]', index: 1 }])[0].tail, '87.5% ')
+
 const legacy = {content: '仅核对了序号 [6]', citations: {checked: true, sources: [{ref: 6, content: '原文'}]}}
 assert.equal(evidenceView(legacy).label, '未做逐句核对')
 assert.equal(evidenceView(legacy).verified, false)

@@ -39,6 +39,36 @@ export function evidenceRows(message: EvidenceMessage) {
   })
 }
 
+/** 窄屏下将句末的数字、单位和紧邻的来源编号一起换行，保留原有标点和空格。 */
+export function citationRuns(parts: AnswerPart[]) {
+  const runs: Array<{ lead: string; tail: string; refs: { text: string; index: number }[]; end: string }> = []
+  for (const part of parts) {
+    let last = runs.at(-1)
+    if (!part.index) {
+      let text = part.text
+      if (last?.refs.length && text.startsWith('。')) {
+        last.end = '。'
+        text = text.slice(1)
+      }
+      if (text) runs.push({ lead: text, tail: '', refs: [], end: '' })
+      continue
+    }
+    if (!last || last.end || last.refs.length >= 2) {
+      last = { lead: '', tail: '', refs: [], end: '' }
+      runs.push(last)
+    }
+    if (!last.refs.length) {
+      const tail = last.lead.match(/(?:[-+−]?\d{1,9}(?:[.:\-/]\d{1,4}){0,2}[ \t]?(?:[%‰]|[\u3400-\u9fffA-Za-z]{1,3})?|[\u3400-\u9fff]{1,6}|[^\s])[ \t]*$/u)
+      if (tail) {
+        last.tail = tail[0]
+        last.lead = last.lead.slice(0, -last.tail.length)
+      }
+    }
+    last.refs.push({ text: part.text, index: part.index })
+  }
+  return runs
+}
+
 export function evidenceView(message: EvidenceMessage) {
   const rows = evidenceRows(message)
   const { citations: info, content } = message

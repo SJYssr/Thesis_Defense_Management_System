@@ -3,10 +3,11 @@ import { computed, nextTick, ref } from 'vue'
 import { ArrowDown, CircleCheck, InfoFilled } from '@element-plus/icons-vue'
 import MarkdownViewer from '@/components/MarkdownViewer.vue'
 import type { ChatMessage } from '@/stores/aiTasks'
-import { evidenceView } from '@/utils/answerEvidence'
+import { citationRuns, evidenceView } from '@/utils/answerEvidence'
 
 const props = defineProps<{ message: ChatMessage }>()
 const view = computed(() => evidenceView(props.message))
+const runs = computed(() => citationRuns(view.value.parts))
 const root = ref<HTMLElement>()
 const expanded = ref<number[]>([])
 
@@ -28,10 +29,11 @@ function toggleSource(index: number) {
   <div ref="root" class="answer-evidence">
     <!-- 核验过的数字、下划线和表格行按原文显示。只让系统登记的编号成为按钮。 -->
     <div v-if="message.citations?.faithfulness" class="answer-text">
-      <template v-for="(part, pos) in view.parts" :key="pos">
-        <button v-if="part.index && !message.streaming" type="button" class="cite-anchor"
-          :aria-label="'查看来源 ' + part.index" @click="openSource(part.index)">{{ part.text }}</button>
-        <template v-else>{{ part.text }}</template>
+      <template v-if="message.streaming">{{ message.content }}</template>
+      <template v-for="(run, pos) in runs" v-else :key="pos">
+        {{ run.lead }}<span v-if="run.refs.length" class="cite-tail">{{ run.tail }}<button
+          v-for="(ref, j) in run.refs" :key="j" type="button" class="cite-anchor"
+          :aria-label="'查看来源 ' + ref.index" @click="openSource(ref.index)">{{ ref.text }}</button>{{ run.end }}</span>
       </template>
     </div>
     <MarkdownViewer v-else-if="message.content" :content="message.content" />
@@ -64,6 +66,8 @@ function toggleSource(index: number) {
 <style scoped>
 .answer-evidence { min-width: 0; color: var(--gx-text-body); overflow-wrap: anywhere; }
 .answer-text { white-space: pre-wrap; line-height: 1.86; font-size: 15px; }
+.cite-tail { display: inline-block; white-space: pre-wrap; max-width: 100%; }
+.cite-anchor + .cite-anchor { margin-left: 3px; }
 .cite-anchor, .source-title { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .cite-anchor {
   background: var(--gx-wash); color: var(--gx-link); padding: 0 5px; min-width: 26px; min-height: 24px;
