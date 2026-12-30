@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -59,7 +60,7 @@ def tokenize(text: str) -> list[str]:
     if not text:
         return []
     tokens: list[str] = []
-    for raw in jieba.lcut_for_search(str(text)):
+    for raw in jieba.lcut_for_search(unicodedata.normalize("NFKC", str(text))):
         token = raw.strip().lower()
         if not token or len(token) > _MAX_TOKEN_CHARS:
             continue
@@ -67,6 +68,20 @@ def tokenize(text: str) -> list[str]:
             continue
         tokens.append(token)
     return tokens
+
+
+# 问句中的虚词、礼貌用语不应独自构成命中。保留否定词、单字技术词、数值和英文缩写。
+_QUERY_FILLERS = frozenset(
+    "的 了 是 为 和 与 或 在 有 着 过 也 都 而 及 吗 呢 吧 啊 我 你 他 她 这 那 其 该 它 请 能 从 到 中 对 "
+    "如何 怎么 为什么 什么 哪些 哪个 这个 那个 还是 以及 哪里 是否 多少 有没有 是不是 怎么样 "
+    "你们 我们 你能 能否 一下 帮忙 请问 帮我 我的 这些 可以 这篇 关于 什么样 "
+    "what how which is are was were the of for an and or this that my your please".split()
+)
+
+
+def query_terms(query: str) -> list[str]:
+    """只在查询侧过滤。重复提问或历史改写重复原词时，单个检索词只计一次。"""
+    return list(dict.fromkeys(t for t in tokenize(query) if t not in _QUERY_FILLERS))
 
 
 def _with_positive_idf(bm25: BM25Okapi) -> BM25Okapi:
@@ -226,7 +241,7 @@ class BM25Index:
         limit = int(top_k if top_k is not None else getattr(settings, "bm25_top_k", 20))
         if limit <= 0:
             return []
-        tokens = tokenize(text)
+        tokens = query_terms(text)
         if not tokens:
             return []
         entry = self._get_entry()

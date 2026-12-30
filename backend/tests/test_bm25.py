@@ -246,6 +246,22 @@ class Bm25IndexTest(unittest.TestCase):
         self.assertEqual(BM25Index(self.db, OWN, None).search("？！，。", 5), [], "纯标点 query")
         self.assertEqual(BM25Index(self.db, OWN, None).search("答辩流程", 0), [], "top_k <= 0")
 
+    def test_question_fillers_are_not_independent_hits_and_numbers_remain_searchable(self):
+        from app.ai.rag.bm25 import query_terms
+
+        self._add(71, "第三组的检索命中率为８７．５％，样本数为48份。")
+        self._add(72, "提交截止日期是本周五下午三点。")
+        self._add(73, "本方法存在局限性，对小样本的覆盖不足。")
+        index = BM25Index(self.db, OWN)
+        terms = index.search("请问第三组的检索命中率是多少？")
+        self.assertEqual([i for i, _ in terms], [71])
+        self.assertEqual(terms, index.search("第三组的检索命中率，检索命中率"))
+        self.assertEqual([i for i, _ in index.search("87.5%")], [71])
+        self.assertEqual(index.search("请问是什么"), [])
+        self.assertIn("c", query_terms("C 语言"))
+        self.assertIn("未", query_terms("未 完成"))
+        self.assertEqual(query_terms("What is the time?"), ["time"])
+
     def test_tokenize_contract(self):
         tokens = tokenize("答辩流程")
         self.assertIn("答辩", tokens)

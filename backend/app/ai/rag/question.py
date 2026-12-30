@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.ai.rag.bm25 import tokenize
+from app.ai.rag.bm25 import query_terms
 
 MODEL = Path(__file__).with_name("question_intents.npz")
 DIM = 16384
@@ -97,7 +97,7 @@ def analyze_query(query: str) -> QueryAnalysis:
             label, score, margin = predict(part, weights)
             if label != "other" and confident(score, margin) and label not in chosen:
                 chosen.append(label)
-    keywords = tuple(dict.fromkeys(t for t in tokenize(raw) if (len(t) > 1 or t.isdigit()) and t not in _STOP))[:12]
+    keywords = tuple(t for t in query_terms(raw) if (len(t) > 1 or t.isdigit()) and t not in _STOP)[:12]
     expansion = tuple(dict.fromkeys(t for label in chosen for t in INTENTS[label][1].split() if t not in keywords))[:10]
     # 对拆词后容易丢掉限定字的短语（如“创新点”“平均时长”）保留原始连续表述。
     groups = re.split(r"什么|哪些|为什么|怎么|如何|多少|是否|根据|关于|有哪些|请问|[的了是在有和与或]|[^\w.+-]", raw.lower())

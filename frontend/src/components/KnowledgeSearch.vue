@@ -8,6 +8,17 @@ const visible = ref(false)
 const input = ref<{ focus: () => void }>()
 const query = ref('')
 const result = ref<RetrievalResult>()
+const expanded = ref(false)
+// 保留服务端混排顺序。首屏展示到最后一个原词命中，纯语义检索时先展示前三条。
+const preview = computed(() => {
+  const rows = result.value?.chunks || []
+  let matched = 0
+  rows.forEach((row, i) => {
+    if (row.channels.includes('keyword') || row.channels.includes('phrase')) matched = i + 1
+  })
+  const end = matched || Math.min(3, rows.length)
+  return { matched, more: rows.length - end, rows: expanded.value ? rows : rows.slice(0, end) }
+})
 const failed = ref(false)
 const loading = ref(false)
 let active: AbortController | undefined
@@ -18,6 +29,7 @@ function cancel() {
   loading.value = false
   failed.value = false
   result.value = undefined
+  expanded.value = false
 }
 async function search() {
   const question = query.value.trim()
@@ -67,7 +79,7 @@ onBeforeUnmount(cancel)
   <el-drawer v-model="visible" title="查找原文" size="min(700px, 100vw)" append-to-body destroy-on-close
              @opened="input?.focus()" @close="cancel">
     <div class="knowledge-search">
-      <p class="note">仅搜索本人有权查看的材料和校内资料。结果按相关性排列。</p>
+      <p class="note">仅搜索本人本期材料和校内公共资料。结果按相关性排列。</p>
       <form role="search" @submit.prevent="search">
         <el-input ref="input" v-model="query" maxlength="500" clearable :prefix-icon="Search" @input="cancel"
                   aria-label="在材料中搜索" placeholder="输入问题、关键词或短语" />
@@ -77,19 +89,25 @@ onBeforeUnmount(cancel)
       <div v-else-if="loading" role="status"><p>正在检索有权查看的资料…</p><el-skeleton :rows="5" animated /></div>
       <section v-else-if="result">
         <p role="status" class="count">
-          找到 {{ result.chunks.length }} 个相关片段
+          找到 {{ result.chunks.length }} 个候选片段
           <span v-if="result.analysis.intents.length"> · {{ result.analysis.intents.join('、') }}</span>
         </p>
         <p v-if="result.vector === 'unavailable'" class="note">当前语义检索不可用，已保留关键词结果。</p>
         <p v-else-if="result.vector === 'hash'" class="note">当前使用测试向量，只能匹配相近词语。</p>
         <p v-if="result.keyword === 'unavailable'" class="note">当前关键词检索不可用，已保留向量结果。</p>
         <el-empty v-if="!result.chunks.length" description="未找到相关片段。请换用原文中的词，或检查材料索引。" :image-size="72" />
-        <article v-for="(row, i) in result.chunks" :key="row.chunk_id">
+        <p v-else-if="!preview.matched && result.keyword === 'enabled'" class="note">
+          未匹配到原词，以下是相近片段，请核对原文。
+        </p>
+        <article v-for="(row, i) in preview.rows" :key="row.chunk_id">
           <h3>{{ i + 1 }}. {{ row.document_name }}</h3>
           <p class="note">{{ row.section || '正文' }} · 片段 {{ row.chunk_index + 1 }}</p>
           <p class="excerpt"><template v-for="(part, j) in highlight(row.content, row.section)" :key="j"><mark v-if="part.hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></p>
           <small>{{ row.channels.map(c => labels[c]).filter(Boolean).join(' · ') }}{{ row.stage === 'reranked' ? ' · 已精排' : '' }}</small>
         </article>
+        <el-button v-if="preview.more" text type="primary" :aria-expanded="expanded" @click="expanded = !expanded">
+          {{ expanded ? '收起相近片段' : '展开其余 ' + preview.more + ' 个相近片段' }}
+        </el-button>
       </section>
     </div>
   </el-drawer>
