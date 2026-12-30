@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 
 from app.ai.inference import INFERENCE_ONLY, outside_reference
 from app.ai.llm.factory import extract_json
-from app.ai.rag.evidence import asks_for_standard
+from app.ai.rag.evidence import asks_for_standard, personal_questions
 from app.ai.rag.question import analyze_query
 
 ANSWER_CONTRACT = """只回答当前问题。每行一个完整事实，句末紧跟对应编号，例如 原文中的完整结论[1]。
@@ -161,10 +161,13 @@ def _excerpts(query, sources, units):
 def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regenerated=False) -> CheckedAnswer:
     """检查每句与指定证据的对应关系。永远不返回未通过的文字，包括重试和无来源场景。"""
     standard_only = asks_for_standard(query)
-    by_id = {s["index"]: s for s in sources if not standard_only or s.get("kind") == "standard"}
+    personal_only = bool(personal_questions(query)) and not standard_only
+    by_id = {s["index"]: s for s in sources
+             if (not standard_only or s.get("kind") == "standard")
+             and (not personal_only or (s.get("kind") == "record" and s.get("document_type") == "STUDENT_RESULT"))}
     units = {i: list(_units(s)) for i, s in by_id.items()}
-    if standard_only:
-        # 规范已经由服务端按提问筛选并渲染。全部适用条款都可追溯，不让对话模型改写。
+    if standard_only or personal_only:
+        # 规范和流程状态由服务端按提问筛选并渲染，不让对话模型改写。
         draft = "\n".join(f"{u.rstrip('。')}[{i}]。" for i, group in units.items() for u in group)
     invalid = invalid_references(draft, len(sources))
     supported = {}

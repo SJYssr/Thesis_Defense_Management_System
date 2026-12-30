@@ -314,7 +314,7 @@ class RAGService:
                       user_id: int | None = None, scene: str = "QA") -> Generator[dict, None, None]:
         """单轮问答与多步助手共用证据校验。模型中途失败时完全丢弃草稿。"""
         from app.ai.prompts import resolve_system_prompt, untrusted_note
-        from app.ai.rag.evidence import append_sources, asks_for_standard, document_source, render_source, school_sources
+        from app.ai.rag.evidence import append_sources, direct_sources, document_source, render_source
         from app.ai.rag.grounding import ANSWER_CONTRACT, check_answer
 
         started = datetime.now()
@@ -322,15 +322,15 @@ class RAGService:
         sources, llm = [], None
         status, full_text, prompt, system = "FAILED", "", "", ""
         try:
-            school = asks_for_standard(query)
-            if school:
-                append_sources(sources, school_sources(self.db, query))
+            direct = direct_sources(self.db, query, student_id)
+            if direct is not None:
+                append_sources(sources, direct)
             else:
                 chunks = self.retrieve(query, student_id, top_k=6, history=history)
                 append_sources(sources, (document_source(c) for c in chunks))
             yield {"event": "meta", "data": {"sources": [], "grounding": True}}
             draft = ""
-            if sources and not school:
+            if sources and direct is None:
                 context = "\n\n".join(render_source(s) for s in sources)
                 system = resolve_system_prompt(self.db, "RAG_ANSWER")
                 prompt = (f"{untrusted_note()}\n【检索上下文】\n{context}\n\n"
@@ -345,7 +345,7 @@ class RAGService:
             yield {"event": "step", "data": {"index": 1, "kind": "verify", "thought": "正在逐句核对原文与数据"}}
             answer = check_answer(query, draft, sources, llm=llm)
             full_text = answer.text
-            status = "DEGRADED" if answer.citations["rejected"] or (sources and not school and llm is None) else "SUCCESS"
+            status = "DEGRADED" if answer.citations["rejected"] or (sources and direct is None and llm is None) else "SUCCESS"
             yield from answer.events()
         except GeneratorExit:
             status = "CANCELLED"

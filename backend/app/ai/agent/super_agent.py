@@ -327,7 +327,7 @@ class SuperAgentOrchestrator:
                history: list[dict] | None = None, scene: str = "QA",
                page_context: dict | None = None, show_route: bool = True) -> Generator[dict, None, None]:
         """三角色共用问答路径。输出顺序为进度、核对依据、完整结论、结束。"""
-        from app.ai.rag.evidence import asks_for_standard
+        from app.ai.rag.evidence import asks_for_standard, personal_questions
         from app.ai.rag.grounding import check_answer, invalid_references
         from app.ai.rag.question import analyze_query
         from app.ai.rag.rag_service import RAGService
@@ -347,7 +347,7 @@ class SuperAgentOrchestrator:
         citations = {"sources": [], "invalid": []}
         try:
             ctx = self._build_context(user, scene=scene, history=history)
-            if not asks_for_standard(query):
+            if not asks_for_standard(query) and not (student_id and personal_questions(query)):
                 try:
                     llm = LLMFactory.get()
                     model_name = llm.name

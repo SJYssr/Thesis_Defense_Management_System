@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from app.ai.llm.factory import LLMFactory
-from app.ai.rag.evidence import append_sources, business_sources, school_sources
+from app.ai.rag.evidence import append_sources, business_sources, personal_questions, school_sources
 from app.ai.rag.grounding import EMPTY_ANSWER, NO_STANDARD, check_answer
 from app.ai.rag.rag_service import RAGService
 from app.modules.sysconfig.router import set_layout_standard
@@ -114,6 +114,15 @@ class EvidenceTest(TestCase):
         self.assertIn("80%", str(events))
         self.assertEqual(events[-1]["data"]["status"], "DEGRADED")
         self.assertEqual(next(e["data"] for e in events if e["event"] == "citations")["faithfulness"], "excerpt")
+
+    def test_queries_about_official_scores_reject_practice_scores_and_document_examples(self):
+        rows = docs("正式答辩成绩为99分。")
+        append_sources(rows, business_sources("get_my_practice_summary", {"overall_score": 90}))
+        for question in ("我的成绩", "我的正式答辩成绩是多少", "我可以毕业了吗", "我的毕业资格"):
+            result = check_answer(question, "正式答辩成绩为99分[1]。综合得分为90[2]。", rows)
+            self.assertEqual(result.text, EMPTY_ANSWER)
+        for question in ("中期答辩成绩", "模拟答辩成绩", "正式答辩成绩怎么算", "我的毕业论文研究方向"):
+            self.assertFalse(personal_questions(question))
 
     def test_only_enabled_applicable_school_rules_can_supply_layout_requirements(self):
         db = new_session()

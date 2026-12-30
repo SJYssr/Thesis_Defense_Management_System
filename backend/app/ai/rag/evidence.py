@@ -103,8 +103,9 @@ def _record_rows(data, path=""):
             fields.append(f"{key}为{text}")
         if fields:
             yield path or "查询结果", "，".join(fields)
+        context = next((_safe_line(str(data[name])) for name in ("场次名称", "学生姓名", "学年") if data.get(name)), "")
         for key, child in children:
-            yield from _record_rows(child, " · ".join(filter(None, [path, key])))
+            yield from _record_rows(child, " · ".join(filter(None, [path, context, key])))
     elif data is not None and (text := _safe_line(str(data))):
         yield path or "查询结果", f"{path}为{text}" if path else text
 
@@ -119,6 +120,69 @@ def business_sources(tool, data):
     for section, text in _record_rows(localize_observation(data)):
         yield {"kind": "record", "document_type": "RECORD", "document_name": label, "section": section,
                "content": text, "as_of": timestamp}
+
+
+def personal_questions(query: str) -> set[str]:
+    """识别只能由当前学生的流程记录回答的事项，避免材料样例、练习分数冒充正式成绩。"""
+    query = re.sub(r"\s+", "", query)
+    items = set()
+    if re.search(r"我(?:现在|已经|是否|能否|能|可以|还要多久|什么时候能|到底能不能|是不是|达到|符合|满足|的)?"
+                 r"(?:顺利|正常|按时|已经|达到|符合|满足|的)?毕业(?:了|吗|没|嘛|条件|要求|资格|状态)|"
+                 r"我.{0,8}(?:能不能毕业|能毕业|可以毕业|毕业了吗|毕业条件|毕业资格|毕设进度|毕业进度)|"
+                 r"我.{0,6}(?:能否|是否|可以|已经|可以申请)毕业(?:[了吗没嘛？?]|$)|"
+                 r"离毕业还差|我(?:的|目前的|现在的)?进度", query):
+        items.add("progress")
+    if (re.search(r"(?:答辩|正式|终期|最终).{0,8}(?:成绩|得分|分数|多少分|几分|通过了吗|结论|结果|过了吗)|"
+                  r"我的?(?:最终|正式|毕业|答辩)?(?:成绩|考了多少分|得了多少分)|我.{0,6}通过答辩", query)
+            and not re.search(r"如何计算|怎么算|计算方法|评分规则|评分标准|成绩占比|及格线", query)
+            and (not re.search(r"模拟|练习|开题|中期", query)
+                 or re.search(r"正式|最终|终期", query))):
+        items.add("final")
+    return items
+
+
+def direct_sources(db, query: str, student_id: int | None) -> list[dict] | None:
+    """None 表示继续普通检索，空列表表示缺少权威数据，此时不得改用其他材料。"""
+    if asks_for_standard(query):
+        return list(school_sources(db, query))
+    requests = personal_questions(query)
+    if not requests or not student_id:
+        return None
+    from app.ai.agent.localization import STATUS_CN
+    from app.shared.cycle import formal_defense_snapshot, get_active_cycle
+    from app.shared.progress import STAGE_LABELS, ProgressService
+
+    now = datetime.now().isoformat(timespec="seconds")
+    cycle = get_active_cycle(db, student_id)
+
+    def record(title, section, text):
+        return {"kind": "record", "document_type": "STUDENT_RESULT", "document_name": title,
+                "section": section, "content": text, "as_of": now}
+
+    if not cycle:
+        return [record("个人毕设进度", "当前流程", "当前账号尚无进行中的毕设流程。")]
+    rows = []
+    if "final" in requests:
+        result = formal_defense_snapshot(db, student_id)
+        text = "当前流程暂无可查看的已发布终期答辩结论。"
+        if result["status"] == "PUBLISHED":
+            parts = [f"正式终期答辩结论为{STATUS_CN[result['decision']]}"
+                     if result["decision"] in STATUS_CN else "正式终期答辩结论已发布"]
+            if result["score"] is not None:
+                parts.append(f"成绩为{result['score']}分")
+            text = "，".join(parts) + "。"
+        rows.append(record("个人正式答辩", f"{cycle.academic_year} · 终期结论", text))
+    if "progress" in requests:
+        progress = ProgressService.compute(db, student_id, cycle)
+        if progress.completed:
+            text = f"当前毕设流程已完成，进度为{progress.percent}%。"
+        else:
+            text = f"当前毕设流程尚未完成，进度为{progress.percent}%，当前阶段为{STAGE_LABELS.get(progress.stage, progress.stage)}"
+            if progress.blockers:
+                text += "，待处理事项包括" + "、".join(progress.blockers)
+            text += "。"
+        rows.append(record("个人毕设进度", f"{cycle.academic_year} · 流程完成条件", text))
+    return rows
 
 
 def asks_for_standard(query: str):

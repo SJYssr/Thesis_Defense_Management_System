@@ -88,6 +88,10 @@ STATUS_CN: dict[str, str] = {
     "CONDITIONAL": "有条件通过",
     "SCHEDULED": "已排期",
     "ABSENT": "缺席",
+    "POSTPONED": "缓答辩",
+    "RETAKE": "需重新答辩",
+    "ATTENDED": "已出席",
+    "WITHDRAWN": "已撤回",
     "EXEMPT": "免答辩",
     "ALLOW": "允许补交",
     "DENY": "禁止补交",
@@ -218,6 +222,56 @@ FIELD_CN: dict[str, str] = {
     "version": "版本",
     "note": "说明",
     "error": "异常说明",
+    "topic": "课题",
+    "confirmed_count": "已确认次数",
+    "guidance_date": "指导日期",
+    "min_required": "最低要求次数",
+    "pending_count": "待反馈次数",
+    "pending_feedback_total": "待反馈总数",
+    "records": "指导记录",
+    "sample_students": "学生样本",
+    "student_summary": "学生小结",
+    "teacher_feedback": "导师反馈",
+    "total_confirmed": "已确认总数",
+    "week_no": "周次",
+    "ack_rate_pct": "签收率(%)",
+    "acknowledged_at": "确认时间",
+    "acknowledged_count": "已签收人数",
+    "has_cycle": "已建立流程",
+    "issued_at": "下发时间",
+    "pending_students": "待处理学生",
+    "require_task_book_ack": "需签收任务书",
+    "status_cn": "状态名称",
+    "status_counts": "状态分布",
+    "total_selected": "已选题总数",
+    "enforce_plagiarism_gate": "启用查重限制",
+    "exceeded_count": "超标人数",
+    "exceeded_students": "超标学生",
+    "max_plagiarism_rate": "查重率上限(%)",
+    "passed": "是否达标",
+    "passed_count": "达标人数",
+    "plagiarism_rate": "查重率(%)",
+    "plagiarism_source": "查重来源",
+    "registered": "已登记",
+    "registered_count": "已登记人数",
+    "blind_sessions": "盲审场次",
+    "blind_sessions_count": "盲审场次数",
+    "created_at": "创建时间",
+    "pending_student_proposals": "待审核自拟题目数",
+    "proposal_items": "自拟题目",
+    "seat_count": "席位数",
+    "approved": "审核通过数",
+    "approved_college": "院级优秀数",
+    "approved_university": "校级优秀数",
+    "defense_deferrals": "缓答辩申请",
+    "excellence_nominations": "优秀论文推选",
+    "nominated": "提名数",
+    "pending_admin": "待教务审批数",
+    "pending_teacher": "待导师审批数",
+    "top_items": "推优记录",
+    "topic_changes": "换题申请",
+    "award_level": "评选级别",
+    "final_score": "已发布终期成绩",
 }
 
 _ENUM_FIELD_TABLE: dict[str, dict[str, str]] = {
@@ -230,6 +284,8 @@ _ENUM_FIELD_TABLE: dict[str, dict[str, str]] = {
     "session_status": STATUS_CN,
     "seat_status": STATUS_CN,
     "decision": STATUS_CN,
+    "award_level": STATUS_CN,
+    "mode": STATUS_CN,
     "late_policy": STATUS_CN,
     "my_role": STATUS_CN,
     "priority": {"URGENT": "紧急", "IMPORTANT": "重要", "NORMAL": "普通", "NOTICE": "通知"},
@@ -241,6 +297,7 @@ _DICT_KEY_MAP_BY_PARENT: dict[str, dict[str, str]] = {
     "active_risk_counts": RISK_CN,
     "risk_counts": RISK_CN,
     "archive_counts": STATUS_CN,
+    "status_counts": STATUS_CN,
     "document_status_counts": STATUS_CN,
 }
 
@@ -263,6 +320,8 @@ def localize_observation(value: Any, *, parent_key: str = "") -> Any:
                 cn_k = enum_key_map[raw_k]
             else:
                 cn_k = FIELD_CN.get(raw_k, _ALL_ENUM_KEYS.get(raw_k, raw_k))
+                if raw_k == "mode" and "guidance_date" in value:
+                    cn_k = "指导方式"
             out[cn_k] = localize_observation(v, parent_key=raw_k)
         return out
     if isinstance(value, list):

@@ -166,9 +166,10 @@ def _get_my_topic(db: Session, ctx: AgentContext) -> dict:
     from app.shared.cycle import get_active_cycle
 
     cycle = get_active_cycle(db, ctx.student_id)
-    stmt = select(TopicSelection).where(TopicSelection.student_id == ctx.student_id, TopicSelection.active_flag == 1)
-    if cycle is not None:
-        stmt = stmt.where(TopicSelection.cycle_id == cycle.id)
+    if cycle is None:
+        return {"topic": None, "note": "当前没有进行中的毕设流程"}
+    stmt = select(TopicSelection).where(TopicSelection.student_id == ctx.student_id, TopicSelection.active_flag == 1,
+                                        TopicSelection.cycle_id == cycle.id)
     selection = db.execute(stmt.order_by(TopicSelection.id.desc()).limit(1)).scalars().first()
     if selection is None:
         return {"topic": None, "note": "该学生当前没有有效选题记录"}
@@ -198,18 +199,16 @@ def _get_my_stage_status(db: Session, ctx: AgentContext) -> list[dict]:
     from app.shared.cycle import get_active_cycle
 
     cycle = get_active_cycle(db, ctx.student_id)
-    cycle_id = cycle.id if cycle is not None else None
+    if cycle is None:
+        return []
 
     def _latest(model) -> str | None:
-        stmt = select(model).where(model.student_id == ctx.student_id)
-        if cycle_id is not None:
-            stmt = stmt.where(model.cycle_id == cycle_id)
+        stmt = select(model).where(model.student_id == ctx.student_id, model.cycle_id == cycle.id)
         row = db.execute(stmt.order_by(model.id.desc()).limit(1)).scalars().first()
         return row.status if row else None
 
-    sel_stmt = select(TopicSelection).where(TopicSelection.student_id == ctx.student_id, TopicSelection.active_flag == 1)
-    if cycle_id is not None:
-        sel_stmt = sel_stmt.where(TopicSelection.cycle_id == cycle_id)
+    sel_stmt = select(TopicSelection).where(TopicSelection.student_id == ctx.student_id,
+                                            TopicSelection.active_flag == 1, TopicSelection.cycle_id == cycle.id)
     selection = db.execute(sel_stmt.order_by(TopicSelection.id.desc()).limit(1)).scalars().first()
 
     stages = [("SELECTION", selection.status if selection else None)]
@@ -295,7 +294,7 @@ def _get_my_tasks(db: Session, ctx: AgentContext) -> dict:
 def _get_my_defense(db: Session, ctx: AgentContext) -> dict:
     """读取本人正式答辩场次安排、席位状态与已发布正式结论(不含未发布草稿)."""
     from app.models.defense import DefenseAssignment, DefenseResult, DefenseSession
-    from app.shared.cycle import get_active_cycle
+    from app.shared.cycle import formal_defense_snapshot, get_active_cycle, latest_final_result
 
     cycle = get_active_cycle(db, ctx.student_id)
     if cycle is None:
@@ -303,17 +302,25 @@ def _get_my_defense(db: Session, ctx: AgentContext) -> dict:
     rows = db.execute(
         select(DefenseAssignment, DefenseSession)
         .join(DefenseSession, DefenseSession.id == DefenseAssignment.session_id)
-        .where(DefenseAssignment.cycle_id == cycle.id)
-        .order_by(DefenseSession.starts_at.desc())
+        .where(DefenseAssignment.cycle_id == cycle.id,
+               DefenseSession.status.in_(("PUBLISHED", "IN_PROGRESS", "FINISHED")))
+        .order_by(DefenseSession.starts_at.desc(), DefenseAssignment.id.desc())
         .limit(5)
     ).all()
+    final = latest_final_result(db, cycle.id)
+    if final is not None and formal_defense_snapshot(db, ctx.student_id)["status"] != "PUBLISHED":
+        final = None
+    # 场次只绑定自己的公开结论。补答辩或撤回后，旧席位不再展示正式分数。
+    other = {row.assignment_id: row for row in db.scalars(
+        select(DefenseResult).where(DefenseResult.cycle_id == cycle.id, DefenseResult.stage != "FINAL",
+                                    DefenseResult.status == "PUBLISHED",
+                                    DefenseResult.assignment_id.in_([a.id for a, _ in rows]))
+    )}
     out = []
     for assign, sess in rows:
-        res = db.execute(
-            select(DefenseResult).where(
-                DefenseResult.assignment_id == assign.id, DefenseResult.status == "PUBLISHED"
-            ).order_by(DefenseResult.id.desc()).limit(1)
-        ).scalars().first()
+        res = final if sess.stage == "FINAL" else other.get(assign.id)
+        if res and (res.status != "PUBLISHED" or res.assignment_id != assign.id or res.stage != sess.stage):
+            res = None
         out.append({
             "session_title": sess.title,
             "stage": sess.stage,
@@ -335,8 +342,8 @@ def _get_my_defense(db: Session, ctx: AgentContext) -> dict:
 def _get_my_archive(db: Session, ctx: AgentContext) -> dict:
     """读取本人毕业成果归档包状态与归档前置条件(答辩通过 + 毕业材料通过)."""
     from app.models.business import GraduationMaterial
-    from app.models.defense import ArchivePackage, DefenseResult
-    from app.shared.cycle import get_active_cycle
+    from app.models.defense import ArchivePackage
+    from app.shared.cycle import get_active_cycle, latest_final_result
 
     cycle = get_active_cycle(db, ctx.student_id)
     if cycle is None:
@@ -344,12 +351,8 @@ def _get_my_archive(db: Session, ctx: AgentContext) -> dict:
     mat = db.execute(
         select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
     ).scalar_one_or_none()
-    res = db.execute(
-        select(DefenseResult).where(
-            DefenseResult.cycle_id == cycle.id, DefenseResult.stage == "FINAL",
-            DefenseResult.status == "PUBLISHED", DefenseResult.decision == "PASS",
-        ).order_by(DefenseResult.id.desc()).limit(1)
-    ).scalars().first()
+    res = latest_final_result(db, cycle.id)
+    passed = bool(res and res.status == "PUBLISHED" and res.decision == "PASS")
     pkgs = db.execute(
         select(ArchivePackage).where(ArchivePackage.cycle_id == cycle.id)
         .order_by(ArchivePackage.id.desc()).limit(5)
@@ -357,8 +360,8 @@ def _get_my_archive(db: Session, ctx: AgentContext) -> dict:
     return {
         "academic_year": cycle.academic_year,
         "material_approved": bool(mat and mat.status == "APPROVED"),
-        "defense_passed": res is not None,
-        "eligible": bool(mat and mat.status == "APPROVED" and res is not None),
+        "defense_passed": passed,
+        "eligible": bool(mat and mat.status == "APPROVED" and passed),
         "packages": [
             {"id": p.id, "status": p.status,
              "archived_at": p.archived_at.isoformat(timespec="minutes") if p.archived_at else None}
@@ -811,6 +814,7 @@ def _get_defense_archive_overview(db: Session, ctx: AgentContext) -> dict:
         DefenseSession,
         ExaminerScore,
     )
+    from app.shared.cycle import latest_final_result_ids
 
     active_sessions = db.execute(
         select(func.count(DefenseSession.id)).where(
@@ -834,7 +838,8 @@ def _get_defense_archive_overview(db: Session, ctx: AgentContext) -> dict:
     ).scalar() or 0
     published_pass = db.execute(
         select(func.count(DefenseResult.id)).where(
-            DefenseResult.stage == "FINAL", DefenseResult.status == "PUBLISHED", DefenseResult.decision == "PASS"
+            DefenseResult.id.in_(latest_final_result_ids()), DefenseResult.status == "PUBLISHED",
+            DefenseResult.decision == "PASS"
         )
     ).scalar() or 0
     archive_counts = dict(db.execute(
@@ -1103,7 +1108,7 @@ def _get_excellence_and_changes_overview(db: Session, ctx: AgentContext, limit: 
     from app.models.business import GraduationCycle, TopicChangeRequest
     from app.models.defense import DefenseDeferralRequest, DefenseResult, ExcellenceNomination
     from app.models.enums import ResultStatus
-    from app.shared.cycle import academic_year_for
+    from app.shared.cycle import academic_year_for, latest_final_result_ids
 
     role = (ctx.role or "STUDENT").upper()
     if role not in ("ADMIN", "TEACHER"):
@@ -1139,18 +1144,12 @@ def _get_excellence_and_changes_overview(db: Session, ctx: AgentContext, limit: 
     ).all()
 
     # 最多返回十条，成绩跟随当前已发布的终期结论，不能沿用推优时的快照。
-    latest_id = (
-        select(func.max(DefenseResult.id))
-        .where(
-            DefenseResult.cycle_id == nomination.cycle_id, DefenseResult.stage == "FINAL",
-            DefenseResult.status == ResultStatus.PUBLISHED.value,
-        )
-        .correlate(nomination).scalar_subquery()
-    )
     top = db.execute(
         select(nomination.award_level, DefenseResult.score.label("final_score"), nomination.status)
-        .join(DefenseResult, DefenseResult.id == latest_id)
-        .where(*scope, DefenseResult.decision == "PASS", DefenseResult.score.is_not(None))
+        .join(DefenseResult, DefenseResult.cycle_id == nomination.cycle_id)
+        .where(*scope, DefenseResult.id.in_(latest_final_result_ids()),
+               DefenseResult.status == ResultStatus.PUBLISHED.value, DefenseResult.decision == "PASS",
+               DefenseResult.score.is_not(None))
         .order_by(DefenseResult.score.desc(), nomination.id.desc()).limit(cap)
     ).mappings().all()
     return {

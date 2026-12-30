@@ -23,7 +23,7 @@ from app.ai.agent.localization import sanitize_answer_text, tool_label_cn
 from app.ai.agent.tools import RETRIEVAL_TOOLS, AgentContext, AgentToolbox, tools_prompt
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import AGENT_TOOLS_PLACEHOLDER, resolve_system_prompt, untrusted_note
-from app.ai.rag.evidence import append_sources, asks_for_standard, business_sources, render_source, school_sources
+from app.ai.rag.evidence import append_sources, business_sources, direct_sources, render_source
 from app.ai.rag.grounding import ANSWER_CONTRACT
 from app.ai.rag.question import analyze_query
 from app.core.config import settings
@@ -125,9 +125,10 @@ class AgentRunner:
         analysis = analyze_query(self._query)
         intents = "、".join(analysis.public()["intents"])
         yield self._step("plan", f"正在查找与{intents or '问题'}相关的校内依据")
-        if asks_for_standard(self._query):
-            append_sources(self.sources, school_sources(self.db, self._query))
-            yield self._step("answer", "正在核对已启用的学校规范")
+        direct = direct_sources(self.db, self._query, self.ctx.student_id if self.ctx.role == "STUDENT" else None)
+        if direct is not None:
+            append_sources(self.sources, direct)
+            yield self._step("answer", "正在核对适用的校内记录")
             self.answer_text = ""
             return
 

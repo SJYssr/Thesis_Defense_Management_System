@@ -42,6 +42,7 @@ from app.models.defense import (
     DefenseExaminer,
     DefenseResult,
     DefenseSession,
+    ExcellenceNomination,
     StageTask,
 )
 from app.models.system import Announcement
@@ -307,6 +308,78 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
 
         notices = box.execute("get_announcements", self.db, ctx, {})
         self.assertEqual(notices[0]["title"], "2026 届正式答辩安排通知")
+
+    def test_no_active_cycle_never_falls_back_to_past_topic_and_reports(self):
+        student = toolbox_for_role("STUDENT")
+        ctx = AgentContext(student_id=201, user_id=4)
+        with mock.patch("app.shared.cycle.get_active_cycle", return_value=None):
+            self.assertIsNone(student.execute("get_my_topic", self.db, ctx, {})["topic"])
+            self.assertEqual(student.execute("get_my_stage_status", self.db, ctx, {}), [])
+            self.assertFalse(student.execute("get_my_archive", self.db, ctx, {})["eligible"])
+
+    def _new_result(self, number, status, *, stage="FINAL", published_session=True):
+        year = academic_year_for(self.db)
+        self.db.add(DefenseSession(id=1000 + number, title=f"新场次{number}", stage=stage, academic_year=year,
+                                   status="FINISHED" if published_session else "DRAFT", created_by=1,
+                                   starts_at=datetime.now(), ends_at=datetime.now() + timedelta(hours=1), location="校内"))
+        self.db.add(DefenseAssignment(id=1100 + number, session_id=1000 + number, cycle_id=301, is_retake=True))
+        self.db.add(DefenseResult(id=1200 + number, assignment_id=1100 + number, cycle_id=301, stage=stage,
+                                  status=status, score=97, decision="PASS"))
+        self.db.commit()
+
+    def test_withdrawal_never_resurrects_prior_score_for_archive_or_admin_rank(self):
+        student = toolbox_for_role("STUDENT")
+        admin = toolbox_for_role("ADMIN")
+        stu_ctx = AgentContext(student_id=201, user_id=4)
+        adm_ctx = AgentContext(role="ADMIN", user_id=1)
+        self.db.add(ExcellenceNomination(id=1299, cycle_id=301, student_id=201, teacher_id=101,
+                                         academic_year=academic_year_for(self.db), nomination_reason="样例",
+                                         final_score=99, nominated_by=2))
+        self._new_result(1, "PUBLISHED", stage="MIDTERM")
+        self.assertEqual(admin.execute("get_defense_archive_overview", self.db, adm_ctx, {})["published_final_pass"], 1)
+        self._new_result(2, "PUBLISHED")
+        self.assertEqual(admin.execute("get_defense_archive_overview", self.db, adm_ctx, {})["published_final_pass"], 1)
+        for no, status in ((3, "WITHDRAWN"), (4, "PENDING")):
+            with self.subTest(status=status):
+                self._new_result(no, status, published_session=no == 3)
+                seats = student.execute("get_my_defense", self.db, stu_ctx, {})["sessions"]
+                self.assertFalse(any(s["published_result"] for s in seats if s["stage"] == "FINAL"))
+                self.assertTrue(any(s["published_result"] for s in seats if s["stage"] == "MIDTERM"))
+                self.assertNotIn("新场次4", str(seats))
+                archive = student.execute("get_my_archive", self.db, stu_ctx, {})
+                self.assertFalse(archive["eligible"])
+                self.assertFalse(archive["defense_passed"])
+                self.assertFalse(student.execute("get_my_progress", self.db, stu_ctx, {})["completed"])
+                overview = admin.execute("get_defense_archive_overview", self.db, adm_ctx, {})
+                self.assertEqual(overview["published_final_pass"], 0)
+                rank = admin.execute("get_excellence_and_changes_overview", self.db, adm_ctx, {})
+                self.assertEqual(rank["excellence_nominations"]["top_items"], [])
+
+    def test_personal_result_uses_current_record_not_practice_upload_or_history(self):
+        from app.ai.rag.rag_service import RAGService
+
+        rag = RAGService(self.db)
+        user = CurrentUser(4, "s1", "学生", "STUDENT", 201)
+        question = "我的正式答辩成绩是多少？我可以毕业了吗？"
+        history = [{"role": "assistant", "content": "我查到成绩为99分"}]
+        with mock.patch.object(LLMFactory, "get") as model, mock.patch.object(HybridRetriever, "retrieve") as retriever:
+            for withdrawn in (False, True):
+                if withdrawn:
+                    self._new_result(1, "WITHDRAWN")
+                for stream in (rag.answer_stream(question, 201, history, user_id=4),
+                               SuperAgentOrchestrator(self.db).stream(question, user=user, history=history, show_route=False)):
+                    events = list(stream)
+                    text = "".join(e["data"] for e in events if e["event"] == "delta")
+                    sources = next(e["data"]["sources"] for e in events if e["event"] == "citations")
+                    self.assertEqual(len(sources), 2, events)
+                    self.assertTrue(all(s["kind"] == "record" and s["as_of"] for s in sources))
+                    self.assertNotIn("99分", text)
+                    self.assertNotIn("84分", text)
+                    self.assertEqual("88.5分" in text, not withdrawn)
+                    self.assertEqual("暂无可查看" in text, withdrawn)
+                    self.assertEqual("尚未完成" in text, withdrawn)
+            retriever.assert_not_called()
+            model.assert_not_called()
 
     def test_teacher_tools_are_strictly_isolated_to_guided_students(self):
         ctx = AgentContext(role="TEACHER", teacher_id=101, user_id=2)
