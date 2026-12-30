@@ -90,6 +90,23 @@ class EvidenceTest(TestCase):
         self.assertIn("使用字典", answer.text)
         self.assertNotIn("缓存", answer.text)
 
+    def test_question_wording_is_never_a_source_and_comparison_keeps_both_subjects(self):
+        rows = docs("下单耗时为3秒。", "签收用时为45秒。", "请查看打印材料中的依据。")
+        for query in ("请分别给出下单时长和签收用时", "下单耗时与签收用时分别是多少"):
+            answer = check_answer(query, "", rows)
+            self.assertIn("下单耗时为3秒", answer.text)
+            self.assertIn("签收用时为45秒", answer.text)
+            self.assertEqual(len(answer.citations["sources"]), 2)
+        self.assertEqual(check_answer("哪段描述有依据", "", rows).text, EMPTY_ANSWER)
+
+    def test_synonyms_help_select_but_cannot_replace_measured_values_or_terms(self):
+        rows = docs("本月每批平均延迟为50毫秒。", "向模型提供以下依据。")
+        answer = check_answer("本月时延是多少，请列出依据", "本月每批平均时延为50毫秒[1]。", rows)
+        self.assertEqual(answer.citations["rejected"], 1)
+        self.assertIn("平均延迟为50毫秒", answer.text)
+        self.assertNotIn("时延", answer.text)
+        self.assertNotIn("以下依据", answer.text)
+
     def test_table_questions_require_direct_storage_evidence(self):
         rows = docs("教师在审批流程结束时可保存审批意见。", "审批意见保存在review_note表的remark字段。")
         rows[0]["section"] = "数据库表结构"

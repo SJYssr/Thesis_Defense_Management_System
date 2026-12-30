@@ -30,7 +30,8 @@ _STRICT = re.compile(
     r"退回|审核|成绩|毕业资格|已完成|正式|发布|截止|显著|显然|必然|优于|劣于|导致|因果)|"
     r"\b(?:no|not|never|only|must|may|cannot|unless|always|false|true)\b", re.I,
 )
-_VAGUE = frozenset("材料 论文 课题 文档 报告 章节 内容 本文 系统 作者 使用 提供 说明 相关 请问 回答 结论 学生 学校 老师 教师 毕设 毕业 设计".split())
+_VAGUE = frozenset("材料 论文 课题 文档 报告 章节 内容 本文 系统 作者 使用 提供 说明 相关 请问 回答 结论 学生 学校 老师 教师 毕设 毕业 设计 "
+                   "依据 出处 原文 来源 引文 描述 哪段 文中 片段 段落 列出 找出 查询 分别 对比 比较".split())
 EMPTY_ANSWER = "在你有权查看的校内资料和业务记录中，未找到足以回答这个问题的依据。请补充对应材料或说明要查的具体事项。"
 NO_MEASUREMENT = "暂时无法确认原件的这项设置。请在对应材料页选择文件，点击「检查排版」。"
 NO_STANDARD = "没有找到适用于这项要求的已启用学校条款，暂时无法确认。请向学校管理员核对正式规范。"
@@ -186,6 +187,16 @@ def _answers_focus(analysis, source, quote):
     return not analysis.schema or schema_evidence(quote)
 
 
+@dataclass
+class _Passage:
+    score: int
+    index: int
+    quote: str
+    kind: str
+    terms: set[str]
+    groups: frozenset[str]
+
+
 def _excerpts(analysis, sources, units):
     """优先展示直接回答问题的原句，跨文档补充时须带来新的问题要点。"""
     keys = set(analysis.keywords) - _VAGUE
@@ -196,7 +207,7 @@ def _excerpts(analysis, sources, units):
         label = (source.get("document_name", "") + " " + source.get("section", "")).lower()
         for quote in units[idx]:
             body = quote.lower()
-            terms = {k for k in keys if k in body}
+            terms = analysis.matched(keys, body)
             matched = {p for p in phrases if p in body}
             score = sum(map(len, terms)) + 2 * sum(map(len, matched))
             context = sum(len(k) for k in keys if k in label)
@@ -208,37 +219,51 @@ def _excerpts(analysis, sources, units):
                 score += 5
             groups = analysis.groups.intersection(_quote_groups(source, quote)) if analysis.groups else set()
             if score or groups:
-                choices.append((score + min(context, 4) + len(groups), idx, quote, kind, terms | matched, groups))
+                if kind == "document" and analysis.planned(body):
+                    score += 4
+                choices.append(_Passage(score + min(context, 4) + len(groups), idx, quote, kind, terms | matched,
+                                        frozenset(groups)))
 
     if analysis.comparison_terms and not analysis.groups:
-        focused = [row for row in choices if row[3] != "document" or analysis.comparison_terms.intersection(row[4])]
+        focused = [p for p in choices if p.kind != "document" or analysis.comparison_terms.intersection(p.terms)]
         if focused:
             choices = focused
-    choices.sort(key=lambda row: -row[0])
-    best = choices[0][0] if choices else 0
+    choices.sort(key=lambda p: -p.score)
+    best = choices[0].score if choices else 0
     seen, covered, used = set(), set(), set()
     remaining = set(analysis.groups)
-    # 多组对照先各取最相关的原句，避免排名靠前的一组用完所有展示位置。
-    for prioritize_groups in ([True, False] if len(remaining) > 1 else [False]):
-        for score, idx, quote, kind, terms, groups in choices:
-            if prioritize_groups and not remaining.intersection(groups):
+    # 先给每个分组或独立要点留位置。弱匹配仅在明确要求比较时才补入。
+    def missing_topic(p):
+        if len(analysis.groups) > 1:
+            return bool(remaining.intersection(p.groups))
+        for topic in analysis.aspects:
+            hits = topic.intersection(p.terms)
+            if hits and topic.isdisjoint(covered) and (analysis.comparison_terms or sum(map(len, hits)) >= 4):
+                return True
+        return False
+
+    prioritize = len(remaining) > 1 or bool(analysis.aspects)
+    for first_pass in ([True, False] if prioritize else [False]):
+        for p in choices:
+            if first_pass and not missing_topic(p):
                 continue
-            key = (_normalize(quote), frozenset(groups))
+            key = (_normalize(p.quote), p.groups)
             if key in seen:
                 continue
-            if not prioritize_groups and kind == "document":
+            if not first_pass and p.kind == "document":
+                new_terms = p.terms.difference(covered)
                 if analysis.comparison_terms:
-                    if used and not analysis.comparison_terms.intersection(terms.difference(covered)):
+                    if used and not analysis.comparison_terms.intersection(new_terms):
                         continue
-                elif score < best * 0.55 or (
-                    used and idx not in used and (score < best * 0.8 or not terms.difference(covered))
+                elif p.score < best * 0.55 or (
+                    used and p.index not in used and (p.score < best * 0.8 or not new_terms)
                 ):
                     continue
-            remaining.difference_update(groups)
-            used.add(idx)
-            covered.update(terms)
+            remaining.difference_update(p.groups)
+            used.add(p.index)
+            covered.update(p.terms)
             seen.add(key)
-            yield idx, quote
+            yield p.index, p.quote
             if len(seen) >= 3:
                 return
 

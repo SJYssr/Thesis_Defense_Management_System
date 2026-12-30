@@ -29,6 +29,17 @@ INTENTS = {
 _STOP = frozenset("的 了 如何 怎么 为什么 什么 哪些 哪个 这个 那个 还是 以及 哪里 是否 多少 有人 知道 有没有 是不是 "
                   "怎么样 你们 我们 你能 能否 介绍 一下 帮忙 请问 帮我 帮助 我的 具体 内容 根据 这些 可以 给出 "
                   "这篇 关于 进行 需要 回答 里面 提到 什么样".split())
+# 只扩大搜索范围。原文核验仍逐字保留材料里的说法，不做替换。
+_EQUIVALENTS = (
+    ("指导老师", "指导教师", "导师"), ("老师", "教师"), ("厂商", "供应商", "服务商"),
+    ("时延", "延迟"), ("耗时", "用时"), ("并发量", "并发数"), ("响应时长", "响应时间"),
+    ("页码", "页号"), ("开题材料", "开题报告"), ("查询权限", "查看权限", "可见范围"),
+    ("接下来", "后续", "下一步", "今后", "未来"),
+)
+_ALIASES = {word: tuple(t for t in group if t != word) for group in _EQUIVALENTS for word in group}
+_ALIASES["指导老师"] += ("教师",)
+_FUTURE = re.compile(r"计划|下一步|准备如何|打算|接下来|后续|今后|未来|展望|将要|待改进")
+_COORDINATOR = re.compile(r"以及|还有|另外|同时|[、和与及]")
 _CONFIDENCE = 0.43
 _MARGIN = 0.12
 # 对象限定是检索线索，不能从中推断业务数据、表名或权限。
@@ -74,6 +85,15 @@ class QueryAnalysis:
     schema: bool
     groups: frozenset[str]
     comparison_terms: frozenset[str]
+    aspects: tuple[frozenset[str], ...]
+    future: bool
+
+    @staticmethod
+    def matched(keys, text: str) -> set[str]:
+        return {k for k in keys if k in text or any(alias in text for alias in _ALIASES.get(k, ()))}
+
+    def planned(self, text: str) -> bool:
+        return self.future and bool(_FUTURE.search(text))
 
     def public(self):
         return {"intents": [INTENTS[x][0] for x in self.intents], "keywords": list(self.keywords)}
@@ -135,6 +155,10 @@ def analyze_query(query: str) -> QueryAnalysis:
     keywords = tuple(t for t in query_terms(raw) if (len(t) > 1 or t.isdigit()) and t not in _STOP)[:12]
     schema = bool(_SCHEMA_QUESTION.search(raw))
     focus = "数据库 数据表 表结构 字段 表名".split() if schema else []
+    focus.extend(t for word in keywords for t in _ALIASES.get(word, ()))
+    future = bool(_FUTURE.search(raw))
+    if future:
+        focus.extend(("计划", "下一步", "展望"))
     focus.extend(t for label in chosen for t in INTENTS[label][1].split())
     expansion = tuple(dict.fromkeys(t for t in focus if t not in keywords))[:10]
     # 对拆词后容易丢掉限定字的短语（如“创新点”“平均时长”）保留原始连续表述。
@@ -142,7 +166,13 @@ def analyze_query(query: str) -> QueryAnalysis:
     phrases = tuple(dict.fromkeys(x for x in groups if 3 <= len(x) <= 32 and x not in _STOP))[:8]
     # “甲和乙分别采用什么技术”只把甲、乙作为并列要点，不能靠“技术”再补一段泛泛的介绍。
     comparison = re.split(r"分别|各为|各是", raw.lower(), maxsplit=1)
+    topics = comparison[0] if _COORDINATOR.search(comparison[0]) else raw.lower()
+    parts = _COORDINATOR.split(topics)[:5]
+    aspects = tuple(frozenset(t for t in keywords if t in part and t not in ("分别", "对比", "比较"))
+                    for part in parts)
+    aspects = tuple(a for a in aspects if a)
     targets = frozenset()
     if len(comparison) > 1 or re.search(r"对比|比较", raw):
-        targets = frozenset(t for t in keywords if t in comparison[0] and t not in ("对比", "比较"))
-    return QueryAnalysis(tuple(chosen), keywords, expansion, phrases, schema, frozenset(mentioned_groups(raw)), targets)
+        targets = frozenset().union(*aspects)
+    return QueryAnalysis(tuple(chosen), keywords, expansion, phrases, schema, frozenset(mentioned_groups(raw)),
+                         targets, aspects if len(aspects) > 1 else (), future)
