@@ -111,6 +111,94 @@ class LayoutTest(TestCase):
         self.assertEqual(checks["标题层级", "标题连续性"]["status"], "mismatch")
         self.assertEqual(result["outline"][1]["location"], "第3段")
 
+    def test_paragraph_and_page_settings_use_their_own_units_and_can_keep_zero(self):
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.oxml import OxmlElement
+
+        doc = Document()
+        page = doc.sections[0]
+        page.page_width, page.page_height = Mm(210), Mm(297)
+        page.header_distance, page.footer_distance, page.gutter = Mm(11), Mm(12), Mm(0)
+        style = doc.styles["Normal"]
+        style.font.name = "Times New Roman"
+        style.paragraph_format.space_before = Pt(8)
+        style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        props = style.element.get_or_add_pPr()
+        props.find(qn("w:spacing")).set(qn("w:afterLines"), "50")
+        first_line = OxmlElement("w:ind")
+        first_line.set(qn("w:firstLineChars"), "200")
+        first_line.set(qn("w:firstLine"), "320")  # 字符值优先，不能用磅值覆盖。
+        props.append(first_line)
+        doc.add_paragraph("第一段文字和 English 内容。")
+        other = doc.add_paragraph("第二段也包含 English。")
+        other.paragraph_format.first_line_indent = Pt(24)
+        other.paragraph_format.space_before = Pt(0)
+        other.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        doc.save(self.path)
+        standard = sample(rules=[
+            {"target": "body", "clause": "正文条款", "western_font": "Times New Roman", "alignment": "both",
+             "indent": 2, "indent_unit": "char", "before": 0, "before_unit": "pt", "after": 0.5, "after_unit": "line"},
+            {"target": "page", "clause": "页面条款", "width": 210, "height": 297,
+             "header": 11, "footer": 12, "gutter": 0},
+        ])
+        saved = json.loads(set_layout_standard("thesis", standard, ADMIN, self.db).body)["data"]
+        self.assertEqual(saved, read_standard(self.db, "thesis").model_dump(exclude_none=True))
+        report = analyze_layout(self.path, standard)
+        rows = {item["field"]: item for item in report["measurements"] if item["clause"]}
+        for field in ("纸张宽度", "纸张高度", "页眉距边界", "页脚距边界", "装订线", "段后间距", "西文字体"):
+            self.assertEqual(rows[field]["status"], "match", field)
+        self.assertEqual(rows["首行缩进"]["status"], "unknown")
+        self.assertEqual(rows["首行缩进"]["observed"][0]["value"], "24 磅")
+        self.assertEqual(rows["首行缩进"]["observed"][1]["value"], "2 字符")
+        self.assertEqual(rows["段前间距"]["status"], "mismatch")
+        self.assertEqual(rows["段前间距"]["observed"][0]["locations"], ["第1段"])
+        self.assertEqual(rows["对齐方式"]["observed"][0]["locations"], ["第2段"])
+        self.assertEqual(rows["对齐方式"]["observed"][0]["value"], "居中")
+        self.assertEqual(rows["对齐方式"]["clause"], "正文条款")
+
+    def test_auto_spacing_is_not_a_confirmed_value_and_incomplete_units_are_invalid(self):
+        doc = word()
+        node = doc.paragraphs[1]._p.get_or_add_pPr().get_or_add_spacing()
+        node.set(qn("w:beforeAutospacing"), "1")
+        node.set(qn("w:before"), "240")
+        doc.save(self.path)
+        standard = sample(rules=[{"target": "body", "clause": "A", "before": 12, "before_unit": "pt"}])
+        item = analyze_layout(self.path, standard)["measurements"][0]
+        self.assertEqual(item["status"], "unknown")
+        self.assertIsNone(item["observed"][0]["matches"])
+        for values in ({"before": 0}, {"after_unit": "pt"}, {"indent": 1, "indent_unit": "line"},
+                       {"alignment": "全都通过"}, {"gutter": 0}, {"western_font": "sample.org"}):
+            with self.subTest(values), self.assertRaises(ValidationError):
+                sample(rules=[{"target": "body", "clause": "A", **values}])
+
+    def test_school_layout_questions_choose_only_relevant_active_paragraph_rules(self):
+        from app.ai.rag.evidence import append_sources, school_sources
+        from app.ai.rag.grounding import NO_STANDARD, check_answer
+
+        standard = sample(rules=[
+            {"target": "body", "clause": "正文条款", "western_font": "Arial", "font": "黑体", "size": 12,
+             "alignment": "both", "indent": 2, "indent_unit": "char", "before": 6, "before_unit": "pt"},
+            {"target": "page", "clause": "页面条款", "header": 10, "width": 210, "height": 297},
+        ])
+        set_layout_standard("thesis", standard, ADMIN, self.db)
+        for subject, expected, missing, clause in [
+            ("段前几磅", "6 磅", "字号", "正文条款"),
+            ("西文字体", "Arial", "黑体", "正文条款"),
+            ("首行缩进", "2 字符", "Arial", "正文条款"),
+            ("正文对齐方式", "两端对齐", "字号", "正文条款"),
+            ("纸张尺寸", "210 毫米", "页眉", "页面条款"),
+            ("页眉距边界", "10 毫米", "字号", "页面条款"),
+        ]:
+            with self.subTest(subject):
+                query = f"学校毕业论文{subject}有什么要求"
+                sources = []
+                append_sources(sources, school_sources(self.db, query))
+                result = check_answer(query, "外部推断", sources)
+                self.assertIn(expected, result.text)
+                self.assertNotIn(missing, result.text)
+                self.assertEqual(result.citations["sources"][0]["section"], clause)
+        self.assertEqual(check_answer("论文段后间距", "自己估计", []).text, NO_STANDARD)
+
     def test_blank_pdf_does_not_pass_or_invent_measurements(self):
         path = self.path.with_suffix(".pdf")
         with fitz.open() as doc:

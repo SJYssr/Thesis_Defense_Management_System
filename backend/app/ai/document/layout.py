@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app.ai.document.loader import PARSERS, heading_level, parse_document, word_heading_level
 from app.ai.document.pdf_layout import read_pages
-from app.ai.document.standards import LABELS, TARGETS, Standard, display_value
+from app.ai.document.standards import ALIGNMENTS, LABELS, PAGE_FIELDS, TARGETS, Standard, display_value
 from app.shared.report_preview import validate_office_package
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
@@ -18,13 +18,17 @@ _MAX_SAMPLES = 8
 def _matches(field, actual, expected):
     if actual is None or expected is None:
         return None
-    if field == "font":
+    if field in {"font", "western_font"}:
         def canonical(name):
             compact = re.sub(r"[\s_-]", "", name.lower())
             return _FONT_NAMES.get(compact, compact)
 
         return canonical(actual) == canonical(expected)
-    if field in {"top", "bottom", "left", "right"}:
+    if field in {"indent", "before", "after"}:
+        if actual[1] != expected[1]:
+            return True if actual[0] == expected[0] == 0 else None
+        return actual[0] == expected[0]
+    if field in PAGE_FIELDS:
         return abs(actual - expected) < 0.05  # Word 页面尺寸以 1/20 磅为最小单位。
     return actual == expected
 
@@ -60,6 +64,8 @@ class _Measurements:
             observed = []
             for actual, info in self.samples[target, field].items():
                 observed.append({**info, "value": display_value(field, actual), "matches": _matches(field, actual, desired)})
+            if desired is None and not any(value is not None for value in self.samples[target, field]):
+                continue
             observed.sort(key=lambda item: (item["matches"] is not False, item["matches"] is True, -item["count"]))
             status = "measured"
             if desired is not None:
@@ -104,7 +110,43 @@ def _word_spacing(para, styles, default_spacing):
     return default_spacing
 
 
-def _word_font(elements):
+def _word_paragraph(properties, field):
+    """按直接格式、段落样式链和文档默认值读取。保留 Word 的字符、行和磅单位。"""
+    from docx.oxml.ns import qn
+
+    for props in properties:
+        if props is None:
+            continue
+        if field == "alignment":
+            jc = props.find(qn("w:jc"))
+            if jc is not None:
+                value = jc.get(qn("w:val"))
+                return value if value in ALIGNMENTS else None
+            continue
+        if field == "indent":
+            element = props.find(qn("w:ind"))
+            if element is not None:
+                for key, unit, scale in (("hangingChars", "char", -100), ("hanging", "pt", -20),
+                                         ("firstLineChars", "char", 100), ("firstLine", "pt", 20)):
+                    raw = element.get(qn("w:" + key))
+                    if raw is not None:
+                        return (int(raw) / scale, unit) if raw.isdigit() else None
+            if props.find(qn("w:numPr")) is not None:
+                return None  # 列表的缩进还可能由编号级别提供。
+            continue
+        spacing = props.find(qn("w:spacing"))
+        if spacing is None:
+            continue
+        if spacing.get(qn("w:" + field + "Autospacing"), "").lower() in {"true", "1", "on"}:
+            return None
+        for key, unit, scale in ((field + "Lines", "line", 100), (field, "pt", 20)):
+            raw = spacing.get(qn("w:" + key))
+            if raw is not None:
+                return (int(raw) / scale, unit) if raw.isdigit() else None
+    return None
+
+
+def _word_font(elements, script="eastAsia"):
     from docx.oxml.ns import qn
 
     for el in elements:
@@ -112,11 +154,11 @@ def _word_font(elements):
             continue
         fonts = el.find(qn("w:rFonts"))
         if fonts is not None:
-            name = fonts.get(qn("w:eastAsia"))
+            if fonts.get(qn("w:" + script + "Theme")):
+                return None
+            name = fonts.get(qn("w:" + script))
             if name:
                 return name
-            if fonts.get(qn("w:eastAsiaTheme")):
-                return None
     return None
 
 
@@ -147,10 +189,13 @@ def _word(path, audit):
         if line.isdigit():
             default_spacing = (round(int(line) / (240 if rule == "auto" else 20), 2),
                                {"auto": "multiple", "exact": "pt", "atLeast": "at_least"}.get(rule, "multiple"))
+    paragraph_defaults = doc.styles.element.xpath("w:docDefaults/w:pPrDefault/w:pPr")
+    dimensions = {"width": "page_width", "height": "page_height", "gutter": "gutter",
+                  "header": "header_distance", "footer": "footer_distance"}
     for i, section in enumerate(doc.sections, 1):
-        for field in ("top", "bottom", "left", "right"):
-            margin = getattr(section, field + "_margin")
-            audit.measure("page", field, round(margin.mm, 2) if margin is not None else None, f"第{i}节")
+        for field in PAGE_FIELDS:
+            length = getattr(section, dimensions.get(field, field + "_margin"))
+            audit.measure("page", field, round(length.mm, 2) if length is not None else None, f"第{i}节")
 
     count = 0
     for n, para in enumerate(doc.paragraphs, 1):
@@ -169,8 +214,11 @@ def _word(path, audit):
                 continue
         target = f"h{level}" if level else "body"
         audit.measure(target, "spacing", _word_spacing(para, styles, default_spacing), location)
+        properties = [para._p.pPr, *(s.element.find(qn("w:pPr")) for s in styles), *paragraph_defaults]
+        for field in ("indent", "alignment", "before", "after"):
+            audit.measure(target, field, _word_paragraph(properties, field), location)
         inherited = [s.element.find(qn("w:rPr")) for s in styles] + defaults
-        fonts, sizes = set(), set()
+        fonts, western_fonts, sizes = set(), set(), set()
         for item in para.iter_inner_content():
             for run in [item] if isinstance(item, Run) else item.runs:
                 if not run.text.strip():
@@ -180,12 +228,15 @@ def _word(path, audit):
                 sizes.add(_word_size(elements))
                 if _CJK.search(run.text):
                     fonts.add(_word_font(elements))
-        for field, values in (("font", fonts), ("size", sizes)):
+                if re.search(r"[A-Za-z]", run.text):
+                    western_fonts.add(_word_font(elements, "ascii"))
+        for field, values in (("font", fonts), ("western_font", western_fonts), ("size", sizes)):
             for value in sorted(values, key=str):
                 audit.measure(target, field, value, location)
     audit.structure.update({"非空段落": count, "表格": len(doc.tables), "分节": len(doc.sections)})
     audit.notes.append("按原件段落号定位，空段和标题也占段号。正文统计普通段落，表内文字、标题样式、目录和题注单独排除。")
-    audit.notes.append("中文字体按明确设置和继承样式读取。主题字体、未指定值需在 Word 中人工确认。")
+    audit.notes.append("中西文字体按明确设置和继承样式读取。主题字体、未指定值需在 Word 中人工确认。")
+    audit.notes.append("段落按 Word 格式值核对。字符、行与磅无法可靠换算时标为人工核对。")
 
 
 def _pdf(path, audit):

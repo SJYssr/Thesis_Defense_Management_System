@@ -9,13 +9,26 @@ export type LayoutRule = {
   target: LayoutTarget
   clause: string
   font?: string
+  western_font?: string
   size?: number
   spacing?: number
-  spacing_unit?: 'multiple' | 'pt'
+  spacing_unit?: 'multiple' | 'pt' | 'at_least'
+  indent?: number
+  indent_unit?: 'char' | 'pt'
+  before?: number
+  before_unit?: 'line' | 'pt'
+  after?: number
+  after_unit?: 'line' | 'pt'
+  alignment?: 'left' | 'center' | 'right' | 'both' | 'distribute'
   top?: number
   bottom?: number
   left?: number
   right?: number
+  gutter?: number
+  header?: number
+  footer?: number
+  width?: number
+  height?: number
   continuous?: boolean
 }
 export type Standard = {

@@ -205,30 +205,49 @@ def direct_sources(db, query: str, student_id: int | None) -> list[dict] | None:
 
 
 def asks_for_standard(query: str):
-    return bool(re.search(r"排版|边距|行距|正文字|字号|字体|标题层级|标题格式|段落格式|格式(?:规范|标准|要求)|论文格式|段前|段后|几号字|几磅|缩进|装订线|页眉|页脚", query)
-                and not re.search(r"文件格式|文件后缀|上传格式", query))
+    """只有校方条款可以回答格式要求。文件类型、上传后缀和技术术语另按原流程查询。"""
+    return bool(re.search(
+        r"排版|边距|行距|正文字|字号|字体|标题层级|标题格式|段落格式|格式(?:规范|标准|要求)|论文格式|"
+        r"段前|段后|几号字|几磅|多大字|缩进|装订线|页眉|页脚|纸张|页面尺寸|页面大小|"
+        r"(?:正文|段落|标题).{0,8}(?:对齐|居中)|对齐方式", query,
+    ) and not re.search(r"文件格式|文件后缀|上传格式", query))
+
+
+def layout_selection(query):
+    scopes = [scope for term, scope in (("开题", "opening"), ("中期", "midterm"), ("终期", "final"),
+                                         ("论文", "thesis"), ("练习", "practice")) if term in query]
+    if "thesis" in scopes and len(scopes) > 1 and re.search(r"论文(?:开题|中期|终期|练习)", query):
+        scopes.remove("thesis")
+    targets = {key for key, label in TARGETS.items() if label in query}
+    if "标题" in query and not targets.intersection({"h1", "h2", "h3", "outline"}):
+        targets.update(("h1", "h2", "h3"))
+    fields = {k for k, alias in (
+        ("size", "字号|几号字|多大字"), ("spacing", "行距"), ("continuous", "标题层级|跳级"),
+        ("before", "段前"), ("after", "段后"), ("indent", "缩进"), ("alignment", "对齐|居中"),
+        ("header", "页眉"), ("footer", "页脚"), ("gutter", "装订线"),
+    ) if re.search(alias, query)}
+    if "字体" in query:
+        if re.search(r"英文|西文|拉丁", query):
+            fields.add("western_font")
+        if "western_font" not in fields or "中文" in query:
+            fields.add("font")
+    if "几磅" in query and not fields.intersection({"indent", "spacing", "before", "after"}):
+        fields.add("size")
+    if "边距" in query:
+        fields.update({k for k in ("top", "bottom", "left", "right") if LABELS[k] in query}
+                      or {"top", "bottom", "left", "right"})
+    if re.search(r"纸张|页面尺寸|页面大小", query):
+        fields.update({k for k in ("width", "height") if LABELS[k] in query} or {"width", "height"})
+    if fields.intersection({"top", "bottom", "left", "right", "gutter", "header", "footer", "width", "height"}):
+        targets.add("page")
+    return scopes, targets, fields
 
 
 def school_sources(db, query):
     """只把学校启用的条款作为格式要求。问句没有限定材料时各类型明确分列。"""
     if not asks_for_standard(query):
         return
-    scopes = [scope for term, scope in (("开题", "opening"), ("中期", "midterm"), ("终期", "final"),
-                                         ("论文", "thesis"), ("练习", "practice")) if term in query]
-    if "thesis" in scopes and len(scopes) > 1 and re.search(r"论文(?:开题|中期|终期|练习)", query):
-        scopes.remove("thesis")
-    targets = [key for key, label in TARGETS.items() if label in query]
-    if "标题" in query and not targets:
-        targets.extend(("h1", "h2", "h3"))
-    if "边距" in query:
-        targets.append("page")
-    fields = {k for k, alias in (("font", "字体"), ("size", "字号|几号字|多大字|几磅"),
-                                  ("spacing", "行距"), ("continuous", "标题层级|跳级")) if re.search(alias, query)}
-    if re.search(r"段前|段后|缩进|装订线|页眉|页脚", query):
-        fields.add("unsupported")
-    if "边距" in query:
-        fields.update({k for k in ("top", "bottom", "left", "right") if LABELS[k] in query}
-                      or {"top", "bottom", "left", "right"})
+    scopes, targets, fields = layout_selection(query)
     for scope in scopes or SCOPES:
         standard = read_standard(db, scope)
         if not standard:

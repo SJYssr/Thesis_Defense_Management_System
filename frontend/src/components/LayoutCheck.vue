@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import StatusFilters from './StatusFilters.vue'
 import { layoutApi, type LayoutRequest, type LayoutResult, type Measurement } from '@/api/layout'
 
 const props = defineProps<{ input: LayoutRequest; disabled?: boolean }>()
@@ -12,6 +13,18 @@ let active: AbortController | undefined
 const labels = { mismatch: '需调整', unknown: '人工核对', match: '符合', measured: '实测' }
 const priority = { mismatch: 0, unknown: 1, match: 2, measured: 3 }
 const rows = computed(() => [...(report.value?.measurements || [])].sort((a, b) => priority[a.status] - priority[b.status]))
+const view = ref('all')
+function category(m: Measurement) {
+  if (!report.value?.standard) return m.target
+  return m.status === 'mismatch' || m.status === 'unknown' ? '待处理' : m.status === 'match' ? '符合' : '仅实测'
+}
+const choices = computed(() => {
+  const options = new Set(rows.value.map(category))
+  if (options.size < 2 || rows.value.length < 7) return []
+  return [{ value: 'all', label: '全部', count: rows.value.length },
+    ...Array.from(options, value => ({ value, label: value, count: rows.value.filter(r => category(r) === value).length }))]
+})
+const shown = computed(() => rows.value.filter(row => view.value === 'all' || category(row) === view.value))
 const summary = computed(() => {
   if (!report.value?.standard) return '原件排版与结构'
   const total = (s: Measurement['status']) => rows.value.filter(r => r.status === s).length
@@ -25,6 +38,7 @@ function cancel() {
 async function inspect() {
   cancel()
   const request = active = new AbortController()
+  view.value = 'all'
   visible.value = true
   loading.value = true
   failed.value = false
@@ -69,7 +83,8 @@ onBeforeUnmount(cancel)
         </ol>
       </details>
       <section v-if="rows.length" aria-label="格式明细">
-        <details v-for="m in rows" :key="m.target + m.field" :open="m.status === 'mismatch'" class="metric">
+        <StatusFilters v-if="choices.length" label="筛选格式明细" :options="choices" :value="view" @change="view = $event" />
+        <details v-for="m in shown" :key="m.target + m.field" :open="m.status === 'mismatch'" class="metric">
           <summary>
             <span class="metric-row"><strong>{{ m.target }} · {{ m.field }}</strong><span :class="m.status">{{ labels[m.status] }}</span></span>
             <span class="values">{{ m.observed[0]?.value || '无法读取' }}{{ m.observed.length > 1 ? ' 等' : '' }}
@@ -77,7 +92,7 @@ onBeforeUnmount(cancel)
             </span>
           </summary>
           <p v-if="m.clause" class="origin">规范出处　{{ report.standard?.source }} · {{ m.clause }}</p>
-          <p v-if="m.status === 'unknown'">原件未提供可确认的值，请对照原件和条款人工核实。</p>
+          <p v-if="m.status === 'unknown'">实测值缺失或单位无法可靠换算，请对照原件与条款核实。</p>
           <p v-for="(obs, i) in m.observed" :key="i" class="sample">
             <b :class="{ mismatch: obs.matches === false }">{{ obs.value }}</b> · {{ obs.count }} 处
             <small>{{ obs.locations.join('、') }}{{ obs.locations.length < obs.count ? ' 等' : '' }}</small>
@@ -105,6 +120,8 @@ summary::marker { color: var(--gx-text-sub); }
 ol { color: var(--gx-text-main); margin: 0 0 10px; padding: 0; list-style: none; }
 li, .metric-row { display: flex; justify-content: space-between; gap: 8px; }
 li small { flex-shrink: 0; }
+.status-filters { margin: 12px 0 0; gap: 0 14px; }
+.status-filters + .metric { border: none; }
 .metric { border-top: 1px solid var(--gx-border); }
 .metric-row { display: inline-flex; width: calc(100% - 22px); }
 .values { display: block; padding-left: 18px; }

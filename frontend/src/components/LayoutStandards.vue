@@ -10,7 +10,18 @@ const failed = ref(false)
 const saving = ref(false)
 const feedback = ref('')
 const start = ref('')
-const margins = { top: '上边距', bottom: '下边距', left: '左边距', right: '右边距' }
+const margins = {
+  top: '上边距', bottom: '下边距', left: '左边距', right: '右边距',
+  header: '页眉距边界', footer: '页脚距边界', width: '纸张宽度', height: '纸张高度', gutter: '装订线',
+}
+const paragraphs = [
+  { key: 'indent', label: '首行缩进', unit: 'indent_unit', option: 'char', name: '字符' },
+  { key: 'before', label: '段前间距', unit: 'before_unit', option: 'line', name: '行' },
+  { key: 'after', label: '段后间距', unit: 'after_unit', option: 'line', name: '行' },
+] as const
+const pairedFields = ['spacing', 'indent', 'before', 'after'] as const
+const numericFields = ['size', ...pairedFields, ...Object.keys(margins) as (keyof typeof margins)[]] as const
+const expanded = ref(new Set<LayoutTarget>())
 const draft = ref<Standard>({ source: '', version: '', rules: [], active: false })
 const dirty = computed(() => !!start.value && JSON.stringify(draft.value) !== start.value)
 let sequence = 0
@@ -21,6 +32,7 @@ function reset(data: Standard | null) {
     source: data?.source || '', version: data?.version || '', revision: data?.revision, active: data?.active || false,
     rules: targets.map(target => ({ target, clause: '', ...data?.rules.find(r => r.target === target) })),
   }
+  expanded.value = new Set(['body', ...(data?.rules.map(r => r.target) || [])])
   start.value = JSON.stringify(draft.value)
   feedback.value = ''
 }
@@ -62,12 +74,17 @@ async function close(done: () => void) {
 function compact(rule: LayoutRule): LayoutRule {
   const clean: LayoutRule = { target: rule.target, clause: rule.clause.trim() }
   if (rule.font?.trim()) clean.font = rule.font.trim()
+  if (rule.western_font?.trim()) clean.western_font = rule.western_font.trim()
+  if (rule.alignment) clean.alignment = rule.alignment
   if (rule.continuous) clean.continuous = true
-  for (const key of ['size', 'spacing', 'top', 'bottom', 'left', 'right'] as const) {
+  for (const key of numericFields) {
     const number = rule[key]
     if (typeof number === 'number' && Number.isFinite(number)) clean[key] = number
   }
   if (clean.spacing != null) clean.spacing_unit = rule.spacing_unit
+  if (clean.indent != null) clean.indent_unit = rule.indent_unit
+  if (clean.before != null) clean.before_unit = rule.before_unit
+  if (clean.after != null) clean.after_unit = rule.after_unit
   return clean
 }
 function hasValue(rule: LayoutRule) { return Object.keys(compact(rule)).length > 2 }
@@ -75,7 +92,7 @@ function hasValue(rule: LayoutRule) { return Object.keys(compact(rule)).length >
 async function save() {
   if (loading.value || saving.value || failed.value) return
   const rules = draft.value.rules.filter(hasValue).map(compact)
-  const incomplete = rules.find(r => !r.clause || (r.spacing != null && !r.spacing_unit))
+  const incomplete = rules.find(r => !r.clause || pairedFields.some(key => r[key] != null && !r[`${key}_unit`]))
   if (!draft.value.source.trim() || !draft.value.version.trim()) feedback.value = '请填写学校文件名称和版本。'
   else if (!rules.length) feedback.value = '请至少填写一项有正式依据的要求。'
   else if (incomplete) feedback.value = '请补全“' + layoutTargets[incomplete.target] + '”的条款位置和适用单位。'
@@ -114,11 +131,12 @@ async function save() {
             <label>版本或发布日期<input v-model="draft.version" maxlength="48" required /></label>
           </div>
           <p class="hint">仅填写文件中明确规定的项目。每组要求需标明对应页码或条款，未填写的项目不作判定。</p>
-          <details v-for="rule in draft.rules" :key="scope + rule.target" :open="rule.target === 'body' || hasValue(rule)">
+          <details v-for="rule in draft.rules" :key="scope + rule.target" :open="expanded.has(rule.target)">
             <summary>{{ layoutTargets[rule.target] }}<small>{{ hasValue(rule) ? '已填写' : '未设置' }}</small></summary>
             <div v-if="rule.target === 'page'" class="fields">
               <label v-for="(label, key) in margins" :key="key">{{ label }}（毫米）
-                <input v-model.number="rule[key]" type="number" min="0.01" max="300" step="0.01" />
+                <input v-model.number="rule[key]" type="number" :min="key === 'width' || key === 'height' ? 0.01 : 0"
+                       :max="key === 'width' || key === 'height' ? 2000 : 300" step="0.01" />
               </label>
             </div>
             <label v-else-if="rule.target === 'outline'" class="toggle">
@@ -126,14 +144,35 @@ async function save() {
             </label>
             <div v-else class="fields">
               <label>中文字体<input v-model="rule.font" maxlength="48" /></label>
+              <label>西文字体<input v-model="rule.western_font" maxlength="48" /></label>
               <label>字号（磅）<input v-model.number="rule.size" type="number" min="0.01" max="300" step="0.01" /></label>
-              <label>行距<input v-model.number="rule.spacing" type="number" min="0.01" max="300" step="0.01" /></label>
-              <label>行距单位
-                <select v-model="rule.spacing_unit">
-                  <option :value="undefined">选择单位</option>
-                  <option value="multiple">倍</option><option value="pt">固定值（磅）</option>
+              <label>对齐方式
+                <select v-model="rule.alignment" aria-label="对齐方式">
+                  <option :value="undefined">不核对</option>
+                  <option value="left">左对齐</option><option value="center">居中</option>
+                  <option value="right">右对齐</option><option value="both">两端对齐</option>
+                  <option value="distribute">分散对齐</option>
                 </select>
               </label>
+              <label>行距<input v-model.number="rule.spacing" type="number" min="0.01" max="300" step="0.01" /></label>
+              <label>行距单位
+                <select v-model="rule.spacing_unit" aria-label="行距单位">
+                  <option :value="undefined">选择单位</option>
+                  <option value="multiple">倍</option><option value="pt">固定值（磅）</option>
+                  <option value="at_least">最小值（磅）</option>
+                </select>
+              </label>
+              <template v-for="item in paragraphs" :key="item.key">
+                <label>{{ item.label }}
+                  <input v-model.number="rule[item.key]" type="number" min="0" max="300" step="0.01" />
+                </label>
+                <label>{{ item.label }}单位
+                  <select v-model="rule[item.unit]" :aria-label="item.label + '单位'">
+                    <option :value="undefined">选择单位</option>
+                    <option :value="item.option">{{ item.name }}</option><option value="pt">磅</option>
+                  </select>
+                </label>
+              </template>
             </div>
             <label class="clause">条款位置<input v-model="rule.clause" maxlength="96" placeholder="文件中的章节、条款或页码" /></label>
           </details>
@@ -162,6 +201,7 @@ async function save() {
 .standard-editor { font-size: 14px; color: var(--gx-text-main); }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .fields { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fields label { min-width: 0; }
 .fields input, .fields select, .clause input {
   box-sizing: border-box; display: block; font: inherit; color: inherit; background: var(--gx-surface);
   width: 100%; height: 36px; border-radius: 7px; border: 1px solid var(--gx-border); padding: 0 10px; margin-top: 6px;
