@@ -1,53 +1,89 @@
-"""章节感知分块: 按章节→小节→递归字符切分(roadmap 三十五章).
-
-参数: chunk_size 500~900 中文字符, overlap 80~150.
-"""
+"""按章节、段落和表格行切分。正文不满足长度上限时才打断单段。"""
 import re
 
 from app.ai.document.loader import Section
 
 DEFAULT_CHUNK_SIZE = 700
 DEFAULT_OVERLAP = 120
-MIN_CHUNK_SIZE = 50
 
 
 def split_section_content(content: str, chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP) -> list[str]:
-    """单个超长小节递归二分 + 按句子边界切分."""
+    """按句子边界切分，重叠区不得造成在同一标点重复截断。"""
+    if chunk_size < 1:
+        raise ValueError("分块长度必须大于零")
+    overlap = min(max(0, overlap), chunk_size // 2)
     content = content.strip()
-    if len(content) <= chunk_size:
-        return [content] if content else []
-
-    # 优先按句号/问号/换行等句子边界找切点
-    pieces: list[str] = []
+    pieces = []
     start = 0
     while start < len(content):
         end = min(start + chunk_size, len(content))
         if end < len(content):
-            window = content[start:end]
-            cut = max(window.rfind("。"), window.rfind("；"), window.rfind("\n"), window.rfind("，"))
-            if cut > MIN_CHUNK_SIZE:
-                end = start + cut + 1
+            cut = max(content.rfind(mark, start + chunk_size // 2, end) for mark in "。；\n，！？")
+            if cut >= 0:
+                end = cut + 1
         pieces.append(content[start:end])
         if end >= len(content):
             break
-        start = max(end - overlap, start + 1)
+        start = end - overlap
     return pieces
 
 
+def _positioned_parts(sec: Section, size: int, overlap: int):
+    """保留行号和段落号。后续表格块重复首行作为列上下文，但不推断首行一定是表头。"""
+    rows = sec.metadata.get("rows")
+    items = sec.metadata.get("paragraphs")
+    if rows is None and items is None:
+        for part in split_section_content(sec.content, size, overlap):
+            yield "", part
+        return
+    unit = "行" if rows is not None else "段"
+
+    def location(first, last):
+        numbers = f"{first}–{last}" if first != last else str(first)
+        return f" · 第{numbers}{unit}"
+
+    header = ""
+    if rows is not None:
+        items = [(i, row) for i, row in enumerate(rows, 1) if row.strip(" |")]
+        if items and len(items[0][1]) < size // 2:
+            header = items[0][1] + "\n"
+    buf = ""
+    start = end = 0
+    for number, line in items:
+        if buf and len(buf) + 1 + len(line) > size:
+            yield location(start, end), buf
+            buf = ""
+        prefix = header if not buf and number != items[0][0] else ""
+        if len(prefix) + len(line) > size:
+            for part in split_section_content(line, size - len(prefix), overlap):
+                yield location(number, number), prefix + part
+            continue
+        if not buf:
+            start = number
+            buf = prefix + line
+        else:
+            buf += "\n" + line
+        end = number
+    if buf:
+        yield location(start, end), buf
+
+
 def split_sections(sections: list[Section], chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP) -> list[dict]:
-    """返回 [{section_title, content, page}], 每个 chunk 自带章节上下文前缀."""
+    """标题自带位置。短结论、数据和源码与长正文使用同样的可追溯规则。"""
     chunks: list[dict] = []
     for sec in sections:
-        title = (f"第{sec.page}页 · {sec.title}" if sec.page else sec.title)[:255]
-        parts = split_section_content(sec.content, chunk_size, overlap)
-        for i, part in enumerate(parts):
-            prefix = f"[{title}] " if title and title != "正文" else ""
-            text = f"{prefix}{part}"
-            if len(text.strip()) < MIN_CHUNK_SIZE and not sec.metadata.get("source_code"):
+        page = f"第{sec.page}页 · " if sec.page else ""
+        for location, part in _positioned_parts(sec, chunk_size, overlap):
+            if not part.strip():
                 continue
+            remaining = 255 - len(page) - len(location)
+            name = sec.title if len(sec.title) <= remaining else "…" + sec.title[1 - remaining:]
+            title = page + name + location
+            prefix = f"[{title}] " if title and title != "正文" else ""
+            text = f"{prefix}{part}".strip()
             chunks.append({
                 "section_title": title,
-                "content": text.strip(),
+                "content": text,
                 "page": sec.page,
                 "chunk_index": len(chunks),
                 "token_count": len(re.sub(r"\s", "", text)),
