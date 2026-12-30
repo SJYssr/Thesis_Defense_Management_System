@@ -1030,6 +1030,28 @@ for student_path, teacher_path, filename, raw in [
     files = {"file": (filename, raw)}
     saved = workflow_call("POST", f"/student/{student_path}", s7, data=form, files=files)
     attachment_id = saved["file"]["file_id"]
+    scope = {"opening-report": "opening", "midterm": "midterm", "final-defense": "final"}[student_path]
+    check_payload = {"source": scope, "file_id": attachment_id}
+    report_layout = workflow_call("POST", "/ai/layout/check", s7, json=check_payload)
+    check(f"{student_path} 未配置规范时只展示本版原件实测结果",
+          report_layout["file_name"] == filename and report_layout["standard"] is None and report_layout["structure"]
+          and all(m["status"] == "measured" for m in report_layout["measurements"]))
+    check(f"{student_path} 其他学生不能通过排版检查读取草稿",
+          client.post(f"{BASE}/ai/layout/check", headers=auth(s6), json=check_payload).status_code in (403, 404, 409))
+    if scope == "opening":
+        standards_url = "/admin/layout-standards/opening"
+        sample_standard = {"active": True, "source": "仅供隔离冒烟验收", "version": "试验版",
+                           "rules": [{"target": "page", "top": 17, "clause": "页面条款"}]}
+        check("学生与教师均不能录入学校规范", all(
+            client.put(BASE + standards_url, headers=auth(token), json=sample_standard).status_code == 403 for token in (s7, t1)))
+        saved_standard = workflow_call("PUT", standards_url, admin, json=sample_standard)
+        report_layout = workflow_call("POST", "/ai/layout/check", s7, json=check_payload)
+        check("按管理员启用的规范给出实测值和依据",
+              report_layout["standard"]["revision"] == saved_standard["revision"]
+              and any(m["field"] == "上边距" and m["clause"] == "页面条款" and m["status"] == "mismatch"
+                      and m["observed"][0]["locations"] == ["第1节"] for m in report_layout["measurements"]))
+        workflow_call("PUT", standards_url, admin, json={**saved_standard, "active": False})
+        check("停用后立即恢复只读实测", workflow_call("POST", "/ai/layout/check", s7, json=check_payload)["standard"] is None)
     preview_path = f"/files/{attachment_id}/preview"
     preview = workflow_call("GET", preview_path, s7)
     check(f"{student_path} 上传即草稿，可直接预览原件", saved["status"] == "DRAFT"

@@ -1,0 +1,73 @@
+"""仅按当前业务关联解析学生可访问的原件。请求不接受文件路径或规范内容。"""
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.orm import Session
+
+from app.ai.document.layout import analyze_layout
+from app.ai.document.standards import SCOPES, read_standard
+from app.ai.rag.practice_sources import indexable_file, material_files
+from app.core.exceptions import ConflictException, FileException, ResourceNotFoundException
+from app.core.permissions import CurrentUser
+from app.models.ai import AIDocument
+from app.models.system import SysFile
+from app.modules.stages.catalog import REPORT_STAGES
+from app.modules.stages.engine import StageEngine
+from app.shared import report_files
+from app.shared.cycle import get_active_cycle
+from app.shared.fileperm import ensure_file_access
+
+DOCUMENT_SCOPES = {"OPENING_REPORT": "opening", "MIDTERM_REPORT": "midterm", "FINAL_REPORT": "final",
+                   "THESIS": "thesis", "PRACTICE_REPORT": "practice"}
+
+
+class LayoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["opening", "midterm", "final", "thesis", "document"]
+    file_id: int = Field(gt=0)
+    document_id: int | None = Field(None, gt=0)
+
+    @model_validator(mode="after")
+    def check_source(self):
+        if (self.source == "document") != (self.document_id is not None):
+            raise ValueError("请指定当前材料或文档")
+        return self
+
+
+def _resolve(db: Session, body: LayoutRequest, user: CurrentUser):
+    if body.source in REPORT_STAGES:
+        cfg = REPORT_STAGES[body.source]
+        report = StageEngine(cfg).get_report(db, user.profile_id)
+        if not report or report.file_id != body.file_id:
+            raise ConflictException("报告原件已更新，请刷新页面后重新核对")
+        return body.source, report_files.verify_original(db, body.file_id, "STAGE_" + cfg.stage.value, report.id,
+                                                         uploader_id=user.id)
+    missing = ResourceNotFoundException("本期未找到这份原件，请刷新材料列表后重试")
+    file = db.get(SysFile, body.file_id)
+    if not file or file.deleted_at:
+        raise missing
+    if body.source == "document":
+        doc = db.get(AIDocument, body.document_id)
+        if (not doc or doc.scope != "STUDENT" or doc.student_id != user.profile_id or doc.file_id != file.id
+                or doc.document_type not in DOCUMENT_SCOPES or not indexable_file(db, doc, file)):
+            raise missing
+        scope = DOCUMENT_SCOPES[doc.document_type]
+    else:
+        cycle = get_active_cycle(db, user.profile_id)
+        if not cycle or not any(row.id == file.id and row.material_type == "THESIS" for row in material_files(db, cycle)):
+            raise missing
+        scope = "thesis"
+    ensure_file_access(db, user, file)
+    return scope, report_files.verify_original(db, file.id, file.business_type, file.business_id)
+
+
+def check_layout(db: Session, body: LayoutRequest, user: CurrentUser):
+    scope, file = _resolve(db, body, user)
+    standard = read_standard(db, scope)
+    try:
+        result = analyze_layout(report_files.storage.abs_path(file.storage_path), standard)
+    except FileException:
+        raise
+    except Exception as exc:
+        raise FileException("无法读取排版，请检查文件是否完整、可打开且未加密") from exc
+    return {"file_id": file.id, "file_name": file.original_name, "scope": SCOPES[scope], **result}

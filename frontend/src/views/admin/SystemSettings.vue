@@ -9,6 +9,7 @@
  *    sysconfig 键提交 —— 后端已删除那 16 个 ai_ 前缀键, 两边各写一份必然分叉。
  */
 import { computed, reactive, ref, watch } from 'vue'
+import LayoutStandards from '@/components/LayoutStandards.vue'
 import { useRoute } from 'vue-router'
 import { ArrowRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -698,6 +699,7 @@ watch(showAi, ai => {
             </el-form-item>
           </div>
         </el-form>
+        <LayoutStandards />
       </section>
 
       <section class="settings-block">

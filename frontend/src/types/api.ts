@@ -40,6 +40,7 @@ export interface AiDocument {
   status_cn?: string
   chunk_count?: number
   practice_upload?: boolean
+  layout_available?: boolean
   practice_eligible?: boolean
   practice_state?: 'READY' | 'PENDING' | 'FAILED' | null
   version?: number

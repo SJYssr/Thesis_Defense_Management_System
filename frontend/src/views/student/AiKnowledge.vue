@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LayoutCheck from '@/components/LayoutCheck.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheck, Clock, Document, FolderOpened, Refresh, Search, Upload, Warning } from '@element-plus/icons-vue'
@@ -236,6 +237,7 @@ onBeforeUnmount(() => { disposed = true; chunkRequest++ })
           <StatusTag v-else class="state" :status="row.index_retry_at ? 'RETRY_WAIT' : row.index_status" />
           <p v-if="row.error_message" class="index-error">{{ row.error_message }}</p>
           <div class="file-actions">
+            <LayoutCheck v-if="row.layout_available && row.file_id" :input="{ source: 'document', document_id: row.id, file_id: row.file_id }" :disabled="busy" />
             <el-button link type="primary" :disabled="!row.chunk_count" @click="openChunks(row)">查看片段</el-button>
             <el-button link type="primary" :loading="indexing === row.id"
               :disabled="busy || row.index_status === 'PROCESSING'" @click="index(row.id)">重建索引</el-button>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LayoutCheck from '@/components/LayoutCheck.vue'
 import FileDownload from '@/components/FileDownload.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -270,6 +271,7 @@ onMounted(async () => {
   if (mounted) void load()
 })
 onBeforeUnmount(() => { mounted = false })
+const latestThesis = computed(() => Math.max(0, ...(view.value?.files || []).filter((f: any) => f.material_type === 'THESIS').map((f: any) => f.id)))
 </script>
 
 <template>
@@ -332,6 +334,7 @@ onBeforeUnmount(() => { mounted = false })
             </el-upload>
             <div v-for="f in (view?.files || []).filter((x: any) => x.material_type === t.value)" :key="f.id" class="file-row">
               <el-icon><Document /></el-icon><FileDownload :file-id="f.file_id" :filename="f.original_name" class="file-name">{{ f.original_name }}</FileDownload>
+              <LayoutCheck v-if="t.value === 'THESIS' && f.id === latestThesis" :input="{ source: 'thesis', file_id: f.file_id }" :disabled="busy" />
               <small>{{ (f.size / 1024 / 1024).toFixed(2) }}MB</small>
               <el-button v-if="view?.can_edit" link type="danger" :disabled="busy" :loading="deletingId === f.id" @click="runWrite(() => removeFile(f))">删除</el-button>
             </div>

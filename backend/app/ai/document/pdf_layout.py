@@ -12,7 +12,7 @@ class PdfBlock:
     x1: float
     y1: float
     text: str
-    fonts: tuple[tuple[str, float, int], ...] = ()
+    fonts: tuple[tuple[str, float, bool], ...] = ()
     rows: list[str] | None = None
     margin: str = ""
 
@@ -57,7 +57,7 @@ def _blocks(page):
                 abs((x0 + x1) / 2 - width / 2) < width * 0.12 or "页" in text or text.startswith(("-", "—"))
             ):
                 continue
-            fonts = tuple((re.sub(r"^[A-Z]{6}\+", "", s["font"]), round(s["size"], 2), len(s["text"].strip()))
+            fonts = tuple((re.sub(r"^[A-Z]{6}\+", "", s["font"]), round(s["size"], 2), bool(re.search(r"[\u3400-\u9fff]", s["text"])))
                           for s in spans if s["text"].strip())
             yield PdfBlock(x0, y0, x1, y1, text, fonts=fonts, margin=margin)
 

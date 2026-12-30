@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LayoutCheck from '@/components/LayoutCheck.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -236,6 +237,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
           <div class="report-title">
             <h2>{{ view.file ? '报告原件' : feedback ? '上传修订稿' : '上传' + label }}</h2>
             <small v-if="deadlineText" class="stage-deadline">{{ deadlineText }}</small>
+            <LayoutCheck v-if="view.file" :input="{ source: stage, file_id: view.file.file_id }" :disabled="!!operation" />
           </div>
           <ReportDocument :label="label" :file="view.file" :can-upload="canUpload" :busy="!!operation" :progress="progress"
             @upload="file => runWrite(() => write('upload', file))" />

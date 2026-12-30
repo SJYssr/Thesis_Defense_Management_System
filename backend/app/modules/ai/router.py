@@ -35,6 +35,7 @@ from app.db.redis import RedisKeys, redis_client
 from app.db.session import get_db
 from app.models.ai import AIConversation, AIDefenseSession, AIDefenseTurn, AIDocument, AIDocumentChunk, AIMessage
 from app.models.enums import AIDocumentType
+from app.modules.ai.layout_check import DOCUMENT_SCOPES, LayoutRequest, check_layout
 from app.modules.stages.catalog import REPORT_STAGES
 from app.modules.stages.engine import FIELD_LABELS_CN, StageEngine
 from app.modules.stages.revisions import FOLLOWUP_PROMPT, revision_for
@@ -119,6 +120,7 @@ def list_documents(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=10
     items = [{
         "practice_eligible": states.get(d.id) == "READY", "practice_state": states.get(d.id),
         "practice_upload": bool(uploaded),
+        "layout_available": bool(d.file_id and d.document_type in DOCUMENT_SCOPES and d.id in states),
         "id": d.id, "document_name": d.document_name, "document_type": d.document_type,
         "index_status": d.index_status, "status_cn": STATUS_CN.get(d.index_status, d.index_status),
         "index_retry_at": d.index_retry_at.isoformat() if d.index_status == "FAILED" and d.index_retry_at else None,
@@ -189,6 +191,12 @@ def list_document_chunks(
         "page": page,
         "page_size": size,
     })
+
+
+@router.post("/layout/check")
+def layout_check(body: LayoutRequest, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+    """本地解析无需开启 AI 供应商，不改变报告、审核或材料状态。"""
+    return ResponseUtil.success(check_layout(db, body, user))
 
 
 @router.get("/rag/config")

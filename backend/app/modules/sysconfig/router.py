@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.ai.document.standards import Scope, Standard, read_standard, save_standard
 from app.core.exceptions import BusinessException
 from app.core.permissions import CurrentUser, require_admin
 from app.core.response import ResponseUtil
@@ -67,6 +68,18 @@ def update_configs_api(body: ConfigUpdateRequest, user: CurrentUser = Depends(re
 
     invalidate_ai_config()
     return ResponseUtil.success(mask_secrets(values), message="配置已更新并即时生效")
+
+
+@router.get("/admin/layout-standards/{scope}")
+def get_layout_standard(scope: Scope, _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    result = read_standard(db, scope, include_inactive=True)
+    return ResponseUtil.success(result.model_dump(exclude_none=True) if result else None)
+
+
+@router.put("/admin/layout-standards/{scope}")
+def set_layout_standard(scope: Scope, body: Standard, user: CurrentUser = Depends(require_admin),
+                        db: Session = Depends(get_db)):
+    return ResponseUtil.success(save_standard(db, scope, body, user.id).model_dump(exclude_none=True))
 
 
 @router.get("/admin/ai-model-info")
