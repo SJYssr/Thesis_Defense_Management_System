@@ -224,6 +224,67 @@ class PracticeSourcesTest(unittest.TestCase):
         self.db.commit()
         self.assertFalse(listing()["practice_eligible"])
 
+    def test_keyword_only_upload_is_searchable_without_advancing_practice_and_can_recover(self):
+        from app.ai.rag.retriever import HybridRetriever
+        from app.models.ai import VectorProjectionJob
+
+        doc = self.upload()
+        with patch("app.ai.rag.rag_service.EmbeddingFactory.get", side_effect=AIServiceUnavailable("private detail")), \
+                patch("app.ai.rag.rag_service.apply_projection") as sync:
+            outcome = self.rag.index_document(doc.id)
+            self.assertEqual(outcome["status"], "PARTIAL")
+            self.assertNotIn("private", outcome["message"])
+            self.assertIsNotNone(doc.index_retry_at)
+            self.assertEqual(doc.index_attempts, 1)
+            self.assertEqual(self.rag.practice_documents(1), [])
+            self.assertIsNone(self.db.scalar(select(VectorProjectionJob)))
+            self.assertEqual(self.rag.index_document(doc.id, only_due=True)["status"], "SKIPPED")
+            chunks = self.db.scalars(select(AIDocumentChunk)).all()
+            initial = [c.id for c in chunks]
+            self.assertTrue(initial)
+            self.assertTrue(all(c.embedding is None for c in chunks))
+            hits = HybridRetriever(self.db, current_only=True).retrieve("reserve_last_slot", 1, strategy="keyword",
+                                                                        rerank=False)
+            self.assertEqual([c.chunk_id for c in hits], initial)
+            status = json.loads(document_status(doc.id, STUDENT, self.db).body)["data"]
+            self.assertIsNotNone(status["index_retry_at"])
+            self.assertIn("关键词", status["error_message"])
+            item = json.loads(list_documents(1, 20, STUDENT, self.db).body)["data"]["items"][0]
+            self.assertFalse(item["practice_eligible"])
+            self.assertEqual(item["practice_state"], "PENDING")
+            self.assertEqual(item["index_retry_at"], status["index_retry_at"])
+            doc.index_retry_at = datetime.now() - timedelta(seconds=2)
+            self.db.commit()
+            self.assertEqual(self.rag.index_document(doc.id, only_due=True)["status"], "PARTIAL")
+            self.assertEqual(self.db.scalars(select(AIDocumentChunk.id)).all(), initial)
+            self.assertEqual(doc.index_attempts, 2)
+            sync.assert_not_called()
+        doc.index_retry_at = datetime.now() - timedelta(seconds=2)
+        self.db.commit()
+        self.assertEqual(self.rag.index_document(doc.id, only_due=True)["status"], "SUCCESS")
+        self.assertIsNone(doc.index_retry_at)
+        self.assertIsNone(doc.error_message)
+        self.assertEqual(doc.index_attempts, 0)
+        self.assertEqual([d.id for d in self.rag.practice_documents(1)], [doc.id])
+        self.assertTrue(all(c.embedding for c in self.db.scalars(select(AIDocumentChunk))))
+
+    def test_keyword_fallback_obeys_switch_and_cannot_replace_a_vector_index(self):
+        from app.core.config import settings
+
+        doc = self.upload()
+        with patch.object(settings, "bm25_enabled", False), \
+                patch("app.ai.rag.rag_service.EmbeddingFactory.get", side_effect=AIServiceUnavailable()):
+            with self.assertRaises(AIServiceUnavailable):
+                self.rag.index_document(doc.id)
+        self.assertIsNone(self.db.scalar(select(AIDocumentChunk)))
+        self.rag.index_document(doc.id)
+        old = self.db.scalar(select(AIDocumentChunk.id))
+        with patch("app.ai.rag.rag_service.EmbeddingFactory.get", side_effect=AIServiceUnavailable()):
+            with self.assertRaises(AIServiceUnavailable):
+                self.rag.index_document(doc.id)
+        self.assertTrue(self.db.get(AIDocumentChunk, old).embedding)
+        self.assertEqual(doc.index_status, "FAILED")
+
     def test_failed_index_retry_does_not_claim_success(self):
         doc = self.upload()
         with patch("app.ai.rag.rag_service.EmbeddingFactory.get") as factory:

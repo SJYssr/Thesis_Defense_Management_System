@@ -124,7 +124,7 @@ def list_documents(page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=10
         "layout_available": bool(d.file_id and d.document_type in DOCUMENT_SCOPES and d.id in states),
         "id": d.id, "document_name": d.document_name, "document_type": d.document_type,
         "index_status": d.index_status, "status_cn": STATUS_CN.get(d.index_status, d.index_status),
-        "index_retry_at": d.index_retry_at.isoformat() if d.index_status == "FAILED" and d.index_retry_at else None,
+        "index_retry_at": d.index_retry_at.isoformat() if d.index_status in ("FAILED", "PARTIAL") and d.index_retry_at else None,
         "chunk_count": d.chunk_count, "version": d.version, "error_message": public_index_error(d.error_message),
         "file_size": file_size, "file_id": d.file_id,
         "indexed_at": d.indexed_at.isoformat() if d.indexed_at and d.index_status == "SUCCESS" else None,
@@ -466,7 +466,7 @@ def document_status(document_id: int, user: CurrentUser = Depends(require_studen
         raise BusinessException("文档不存在")
     return ResponseUtil.success({"id": doc.id, "index_status": doc.index_status,
                                  "status_cn": STATUS_CN.get(doc.index_status, doc.index_status),
-                                 "index_retry_at": doc.index_retry_at.isoformat() if doc.index_status == "FAILED" and doc.index_retry_at else None,
+                                 "index_retry_at": doc.index_retry_at.isoformat() if doc.index_status in ("FAILED", "PARTIAL") and doc.index_retry_at else None,
                                  "chunk_count": doc.chunk_count, "error_message": public_index_error(doc.error_message)})
 
 

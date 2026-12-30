@@ -51,7 +51,8 @@ def schedule_full_rebuild() -> int:
     with SessionLocal() as db:
         while True:
             docs = db.scalars(select(AIDocument).where(AIDocument.id > last_id,
-                              AIDocument.index_status.in_(("SUCCESS", "PARTIAL")), AIDocument.chunk_count > 0)
+                              AIDocument.index_status.in_(("SUCCESS", "PARTIAL")), AIDocument.index_retry_at.is_(None),
+                              AIDocument.chunk_count > 0)
                               .order_by(AIDocument.id).limit(64).with_for_update()).all()
             if not docs:
                 break

@@ -28,6 +28,7 @@ from app.ai.rag.practice_sources import (
 from app.ai.rag.retriever import HybridRetriever, RetrievedChunk
 from app.ai.rag.vector_projection import apply_projection, record_projection
 from app.ai.vector.store import student_scope_filter, vec_to_b64, vector_store
+from app.core.config import settings
 from app.core.exceptions import AIServiceException, BusinessException, FileException
 from app.models.ai import AIDocument, AIDocumentChunk, AIUsageLog
 from app.models.system import SysFile
@@ -36,6 +37,11 @@ from app.shared.storage import storage
 logger = logging.getLogger("app.ai.rag")
 
 from app.ai.prompts import DOC_TYPE_CN  # noqa: E402 — 供本模块与外部继续从 rag_service 引用
+
+
+def _next_attempt(attempts):
+    delay = min(3600, 15 * (2 ** min(attempts - 1, 8)))
+    return datetime.now() + timedelta(seconds=delay)
 
 
 class RAGService:
@@ -68,14 +74,15 @@ class RAGService:
             raise FileException("文档已移除")
         try:
             with self.db.begin_nested():
-                old_ids, count = self._replace_chunks(doc)
-                job_id = record_projection(self.db, doc.id, old_ids)
+                old_ids, count, keyword_only = self._replace_chunks(doc)
+                job_id = None if keyword_only else record_projection(self.db, doc.id, old_ids)
                 doc.index_status = "PARTIAL"
                 doc.indexed_at = datetime.now()
                 doc.chunk_count = count
-                doc.index_retry_at = None
-                doc.index_attempts = 0
-                doc.error_message = None
+                doc.index_retry_at = _next_attempt(doc.index_attempts) if keyword_only else None
+                doc.error_message = IndexIssue.KEYWORD_ONLY.value if keyword_only else None
+                if not keyword_only:
+                    doc.index_attempts = 0
         except Exception as exc:
             if isinstance(exc, (FileException, AIServiceUnavailable)):
                 error = exc
@@ -84,13 +91,16 @@ class RAGService:
             doc.index_status = "FAILED"
             doc.index_retry_at = None
             if isinstance(exc, AIServiceUnavailable):
-                delay = min(3600, 15 * (2 ** min(doc.index_attempts - 1, 8)))
-                doc.index_retry_at = datetime.now() + timedelta(seconds=delay)
+                doc.index_retry_at = _next_attempt(doc.index_attempts)
             doc.error_message = error.message
             self.db.commit()
             logger.warning("文档 %s 索引失败 (%s)", document_id, type(exc).__name__)
             raise error from None
         self.db.commit()
+
+        if keyword_only:
+            return {"document_id": document_id, "chunk_count": count, "status": "PARTIAL",
+                    "message": IndexIssue.KEYWORD_ONLY.value}
 
         # A crash after the SQL commit leaves a retryable job, including obsolete keys.
         synced = apply_projection(self.db, job_id, vector_store)
@@ -125,6 +135,7 @@ class RAGService:
         chunks = split_sections(self._read_sections(doc))
         if not chunks:
             raise FileException(IndexIssue.NO_TEXT.value)
+        keyword_only = False
         try:
             embedder = EmbeddingFactory.get()
             embeddings = []
@@ -136,12 +147,26 @@ class RAGService:
                     raise ValueError("unexpected embedding shape")
                 embeddings.extend(vectors)
         except Exception as exc:
-            if isinstance(exc, BusinessException) and exc.code == 50303:
-                # The SDK adapter has already translated this into a provider-independent message.
+            if self._can_use_keywords(doc, exc):
+                # 整批丢弃上游响应。仅以校内原件生成文本片段，不能写入部分向量、测试向量或假成功。
+                keyword_only = True
+                embeddings = [None] * len(chunks)
+            elif isinstance(exc, BusinessException) and exc.code == 50303:
                 raise AIServiceUnavailable(public_index_error(exc.message), exc.code) from None
-            raise AIServiceUnavailable(IndexIssue.EMBEDDING.value) from None
+            else:
+                raise AIServiceUnavailable(IndexIssue.EMBEDDING.value) from None
 
         old_ids = list(self.db.scalars(select(AIDocumentChunk.id).where(AIDocumentChunk.document_id == doc.id)))
+        if keyword_only and old_ids:
+            prior = self.db.scalars(select(AIDocumentChunk).where(AIDocumentChunk.document_id == doc.id)
+                                    .order_by(AIDocumentChunk.chunk_index)).all()
+            if len(prior) == len(chunks) and all(
+                row.content == chunk["content"] and row.section_title == chunk["section_title"]
+                and row.chunk_index == chunk["chunk_index"] and row.student_id == doc.student_id
+                and row.scope == doc.scope and row.topic_id == doc.topic_id and row.document_type == doc.document_type
+                for row, chunk in zip(prior, chunks)
+            ):
+                return [], len(chunks), True  # 等待服务恢复期间不反复重排已可查询的片段编号。
         for chunk, emb in zip(chunks, embeddings):
             metadata = {
                 "document_id": doc.id, "student_id": doc.student_id, "topic_id": doc.topic_id,
@@ -149,12 +174,25 @@ class RAGService:
                 "section_title": chunk["section_title"], "content": chunk["content"],
             }
             row = AIDocumentChunk(**metadata, chunk_index=chunk["chunk_index"], token_count=chunk["token_count"],
-                                  embedding=vec_to_b64(emb))
+                                  embedding=None if emb is None else vec_to_b64(emb))
             self.db.add(row)
         self.db.flush()
         if old_ids:
             self.db.execute(delete(AIDocumentChunk).where(AIDocumentChunk.id.in_(old_ids)))
-        return old_ids, len(chunks)
+        return old_ids, len(chunks), keyword_only
+
+    def _can_use_keywords(self, doc, error) -> bool:
+        from app.ai.runtime_config import resolve_ai_config
+
+        if not settings.bm25_enabled or not isinstance(error, (BusinessException, OSError)):
+            return False
+        if not resolve_ai_config(self.db).embedding_enabled:
+            return False
+        # 重建失败时沿用原保存点回退机制，不以空向量覆盖已有的投影和向量副本。
+        existing = self.db.scalar(select(AIDocumentChunk.id).where(
+            AIDocumentChunk.document_id == doc.id,
+            AIDocumentChunk.embedding.is_not(None) | AIDocumentChunk.vector_key.is_not(None)).limit(1))
+        return existing is None
 
     def index_stage_reports(self, student_id: int) -> dict:
         """Synchronize current uploads and approved stage reports; failed documents remain retryable."""

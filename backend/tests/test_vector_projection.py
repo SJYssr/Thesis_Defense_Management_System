@@ -182,6 +182,22 @@ class ProjectionTest(unittest.TestCase):
             self.assertEqual(0, dispatch_due_indexes())
             task.apply_async.assert_called_once_with(args=(31,), expires=15)
 
+    def test_keyword_only_rows_need_embedding_retry_not_a_projection(self):
+        from app.tasks.vector_repair import schedule_full_rebuild
+
+        self.doc.index_retry_at = datetime.now() + timedelta(minutes=1)
+        for chunk in self.db.scalars(select(AIDocumentChunk)):
+            chunk.embedding = None
+        self.db.commit()
+        cache = MagicMock()
+        self.assertTrue(apply_projection(self.db, self.job_id, cache))
+        cache.delete_chunks.assert_called_once_with([63])
+        cache.upsert_chunk.assert_not_called()
+        self.assertEqual("PARTIAL", self.doc.index_status)
+        with patch("app.tasks.vector_repair.SessionLocal", sessionmaker(self.engine)):
+            self.assertEqual(0, schedule_full_rebuild())
+        self.assertIsNone(self.db.scalar(select(VectorProjectionJob)))
+
     def test_full_rebuild_reuses_pending_jobs(self):
         from app.tasks.vector_repair import schedule_full_rebuild
 

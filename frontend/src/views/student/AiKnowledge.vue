@@ -74,6 +74,7 @@ const filtered = computed(() => {
 })
 
 function stateLabel(row: AiDocument) {
+  if (row.index_status === 'PARTIAL' && row.index_retry_at && row.practice_state) return '仅关键词'
   if (row.practice_eligible) return '可练习'
   if (row.practice_state === 'FAILED') return '需要处理'
   if (row.practice_state === 'PENDING') return row.index_retry_at ? '等待重试' : '准备中'
@@ -146,7 +147,7 @@ async function index(id?: number) {
   try {
     if (id != null) {
       const res = await aiApi.indexDocument(id)
-      if (res.data?.status === 'PARTIAL') ElMessage.warning('材料已保存，向量索引等待后台补建')
+      if (res.data?.status === 'PARTIAL') ElMessage.warning(res.data.message || '材料已保存，向量索引等待后台补建')
       else ElMessage.success(res.data?.message || '文档索引已更新')
     } else {
       const res = await aiApi.indexReports()
@@ -239,7 +240,9 @@ onBeforeUnmount(() => { disposed = true; chunkRequest++ })
             {{ stateLabel(row) }}
           </el-tag>
           <StatusTag v-else class="state" :status="row.index_retry_at ? 'RETRY_WAIT' : row.index_status" />
-          <p v-if="row.error_message" class="index-error">{{ row.error_message }}</p>
+          <p v-if="row.error_message" class="index-error" :class="{ partial: row.index_status === 'PARTIAL' }">
+            {{ row.error_message }}
+          </p>
           <div class="file-actions">
             <LayoutCheck v-if="row.layout_available && row.file_id" :input="{ source: 'document', document_id: row.id, file_id: row.file_id }" :disabled="busy" />
             <el-button link type="primary" :disabled="!row.chunk_count" @click="openChunks(row)">查看片段</el-button>
@@ -346,6 +349,7 @@ onBeforeUnmount(() => { disposed = true; chunkRequest++ })
 .file-info p, .footnote p, aside p { margin: 4px 0 0; color: var(--gx-text-sub); line-height: 1.65; font-size: 13px; }
 .file-info .date { font-size: 12px; font-variant-numeric: tabular-nums; }
 .file-actions, .index-error { grid-column: 2/-1; }
+.index-error.partial { background: var(--gx-surface-subtle); color: var(--gx-text-body); line-height: 1.65; }
 .file-actions { gap: 12px; }
 .file-actions .el-button { font-size: 13px; margin: 0; min-height: 30px; }
 .footnote { background: var(--gx-surface-subtle); padding: 12px 14px; border-radius: 10px; margin-top: 10px; }

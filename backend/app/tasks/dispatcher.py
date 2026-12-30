@@ -18,7 +18,7 @@ def index_due(now: datetime):
     doc = AIDocument
     return or_(
         and_(doc.index_status.in_(("WAITING", "PROCESSING")), or_(doc.index_retry_at.is_(None), doc.index_retry_at <= now)),
-        and_(doc.index_status == "FAILED", doc.index_retry_at <= now),
+        and_(doc.index_status.in_(("FAILED", "PARTIAL")), doc.index_retry_at <= now),
     )
 
 

@@ -26,13 +26,15 @@ def apply_projection(db: Session, job_id: int, store: VectorStore = vector_store
         db.commit()
         return True
     doc = db.get(AIDocument, job.document_id, with_for_update=True, populate_existing=True)
+    # 补建向量由索引重试负责。旧投影任务可以清理失效键，但不能把纯文本片段标成就绪。
+    pending_embedding = doc is not None and doc.index_status == "PARTIAL" and doc.index_retry_at is not None
     try:
         if job.retired_ids:
             still_in_use = set(db.scalars(select(AIDocumentChunk.id).where(AIDocumentChunk.id.in_(job.retired_ids))))
             retired = [cid for cid in job.retired_ids if cid not in still_in_use]
             if retired:
                 store.delete_chunks(retired)
-        if doc is not None:
+        if doc is not None and not pending_embedding:
             chunks = db.scalars(select(AIDocumentChunk).where(AIDocumentChunk.document_id == doc.id)
                                 .order_by(AIDocumentChunk.id).execution_options(yield_per=64))
             dimension = None
@@ -64,7 +66,7 @@ def apply_projection(db: Session, job_id: int, store: VectorStore = vector_store
         db.commit()
         logger.warning("向量投影等待重试 job_id=%d error=%s", job_id, type(exc).__name__)
         return False
-    if doc is not None and doc.index_status == "PARTIAL":
+    if doc is not None and doc.index_status == "PARTIAL" and not pending_embedding:
         doc.index_status = "SUCCESS"
     db.delete(job)
     db.commit()
