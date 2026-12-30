@@ -131,11 +131,15 @@ def _audit_excerpts(db, student_id, question, chunks):
     append_sources(sources, (document_source(chunk) for chunk in chunks))
     answer = confirm_documents(db, student_id, check_answer(question.question, "", sources))
     used = answer.citations["sources"]
-    return {"state": answer.citations["faithfulness"], "citations": [
-        {"chunk_id": s["chunk_id"], "document_id": s["document_id"], "version": s["document_version"],
-         "section": s["section"], "quotes": len(s["quotes"]), "relevant": s["chunk_id"] in question.relevant}
-        for s in used
-    ]}
+    cited = {s["chunk_id"] for s in used}
+    return {"state": answer.citations["faithfulness"],
+            "covers_all_labels": question.relevant.issubset(cited),
+            "exact_set": question.relevant == cited,
+            "citations": [
+                {"chunk_id": s["chunk_id"], "document_id": s["document_id"], "version": s["document_version"],
+                 "section": s["section"], "quotes": len(s["quotes"]), "relevant": s["chunk_id"] in question.relevant}
+                for s in used
+            ]}
 
 
 def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = STRATEGIES, *,
@@ -222,6 +226,8 @@ def evaluate_dataset(db: Session, dataset: dict, strategies: tuple[str, ...] = S
                 "answered": sum(bool(refs) for refs in groups),
                 "with_labeled_source": sum(any(s["relevant"] for s in refs) for refs in groups),
                 "all_sources_labeled": sum(bool(refs) and all(s["relevant"] for s in refs) for refs in groups),
+                "covers_all_labels": sum(row["excerpts"]["covers_all_labels"] for row in per_question),
+                "exact_set": sum(row["excerpts"]["exact_set"] for row in per_question),
                 "sources": sum(len(refs) for refs in groups),
                 "labeled_sources": sum(s["relevant"] for refs in groups for s in refs),
             }

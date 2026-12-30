@@ -138,6 +138,7 @@ def main() -> int:
             counts = arm["excerpts"]
             print(f"{name:<12}| 有出处 {counts['answered']}/{report['questions']} "
                   f"| 含标注出处 {counts['with_labeled_source']} 题 | 全部出处在标注内 {counts['all_sources_labeled']} 题 "
+                  f"| 覆盖全部标注 {counts['covers_all_labels']} 题 | 出处集合完全一致 {counts['exact_set']} 题 "
                   f"| 命中标注的引用 {counts['labeled_sources']}/{counts['sources']}")
 
     if args.with_answers:

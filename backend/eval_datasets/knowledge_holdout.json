@@ -1,0 +1,83 @@
+{
+  "name": "演示论文新问法留出集（20230001）",
+  "description": "固定检索及摘录逻辑后另写的 18 道问题，使用同一篇演示论文，不涉及真实用户数据。前 15 题各标一个章节，最后 3 题要求跨章核对。预期章节只用作离线计分依据。",
+  "student_no": "20230001",
+  "document_types": [
+    "THESIS"
+  ],
+  "top_k": 5,
+  "questions": [
+    {
+      "question": "学校的毕业设计人数变多之后，靠人工跟踪流程具体难在哪儿？",
+      "expected_sections": ["1.1 研究背景"]
+    },
+    {
+      "question": "出题和评价时为什么要看学生真实写过的东西？",
+      "expected_sections": ["1.2 研究意义"]
+    },
+    {
+      "question": "论文里提到的依赖注入把哪些校验放在了一起？",
+      "expected_sections": ["2.1 FastAPI 与 SQLAlchemy"]
+    },
+    {
+      "question": "需要按元数据筛选近邻，论文采用哪种索引和过滤方式？",
+      "expected_sections": ["2.2 Redis 向量检索"]
+    },
+    {
+      "question": "文件转成向量之前，原文提到了哪两种解析工具？",
+      "expected_sections": ["2.3 RAG 检索增强生成"]
+    },
+    {
+      "question": "哪些组件把不同厂商的模型调用隔开了？",
+      "expected_sections": ["3.1 系统架构"]
+    },
+    {
+      "question": "按文中的流程图，草稿送审后可能走向哪两个结果？",
+      "expected_sections": ["3.2 毕业设计状态机"]
+    },
+    {
+      "question": "知识库的整份文档和片段各存在哪张表？",
+      "expected_sections": ["3.3 数据库设计"]
+    },
+    {
+      "question": "能在指导老师的界面看到别的老师带的学生吗？依据是哪段描述？",
+      "expected_sections": ["3.4 权限设计"]
+    },
+    {
+      "question": "刚传完论文和后台处理结束时，记录上的标记分别是什么？",
+      "expected_sections": ["4.1 文档入库流水线"]
+    },
+    {
+      "question": "在书面设计中，系统什么时候会接着上一问再追问？",
+      "expected_sections": ["4.2 AI 模拟答辩"]
+    },
+    {
+      "question": "提醒老师的建议由谁生成，开题和终期所占比重是否一样？",
+      "expected_sections": ["4.3 进度风险分析"]
+    },
+    {
+      "question": "开发者用接口验证过多人同时抢最后一个名额吗？",
+      "expected_sections": ["5.1 功能测试"]
+    },
+    {
+      "question": "论文拿哪两项指标衡量返回的检索结果好不好？",
+      "expected_sections": ["5.2 检索质量测试"]
+    },
+    {
+      "question": "作者准备如何把答辩展示从文字扩展到其他形式？",
+      "expected_sections": ["第六章 总结与展望"]
+    },
+    {
+      "question": "请分别找出论文中数据库访问框架的版本及异步任务组件的名字。",
+      "expected_sections": ["2.1 FastAPI 与 SQLAlchemy", "3.1 系统架构"]
+    },
+    {
+      "question": "请对比文中针对选题的唯一约束和对名额并发做的接口测试。",
+      "expected_sections": ["3.3 数据库设计", "5.1 功能测试"]
+    },
+    {
+      "question": "找出文中关于动态追问的触发条件和后续多模态交互的计划。",
+      "expected_sections": ["4.2 AI 模拟答辩", "第六章 总结与展望"]
+    }
+  ]
+}

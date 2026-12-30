@@ -109,6 +109,24 @@ class CitationAuditTest(unittest.TestCase):
         self.assertEqual(stats["excerpts"]["sources"], 2)
         self.assertNotIn("80%", str(result))
 
+    def test_precision_and_complete_coverage_are_independent_on_compound_queries(self):
+        from app.ai.rag.evaluation import evaluate_dataset
+
+        data = {"questions": [
+            {"question": "命中率是多少", "expected_chunk_ids": [1, 2]},
+            {"question": "温度和命中率分别是多少", "expected_chunk_ids": [1]},
+            {"question": "温度和命中率分别是多少", "expected_chunk_ids": [1, 2]},
+            {"question": "规模是多少", "expected_chunk_ids": [1]},
+        ]}
+        report = evaluate_dataset(self.db, data, ("keyword",), audit_citations=True)
+        stats = report["strategies"]["keyword"]
+        self.assertEqual([q["excerpts"]["covers_all_labels"] for q in stats["per_question"]],
+                         [False, True, True, False])
+        self.assertEqual([q["excerpts"]["exact_set"] for q in stats["per_question"]], [False, False, True, False])
+        self.assertEqual(stats["excerpts"]["all_sources_labeled"], 2)
+        self.assertEqual(stats["excerpts"]["covers_all_labels"], 2)
+        self.assertEqual(stats["excerpts"]["exact_set"], 1)
+
     def test_judge_sees_marked_evidence_and_checked_output_and_rejects_string_booleans(self):
         from unittest.mock import Mock, patch
 
