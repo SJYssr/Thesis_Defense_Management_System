@@ -2,6 +2,8 @@
 import re
 import unicodedata
 
+from app.ai.inference import outside_reference
+
 # Technical terms such as HTTP, Redis and C++ can be spoken. File locations,
 # code expressions and markup belong in a citation, never in the examiner's voice.
 _WRITTEN = re.compile(
@@ -21,7 +23,7 @@ def oral_question(value: object) -> bool:
         return False
     text = unicodedata.normalize("NFKC", value.strip())
     return (5 <= len(text) <= 125 and bool(re.search(r"[\u3400-\u9fff]", text))
-            and not _WRITTEN.search(text) and not _EMPTY_REFERENCE.fullmatch(text)
+            and not outside_reference(text) and not _WRITTEN.search(text) and not _EMPTY_REFERENCE.fullmatch(text)
             and bool(re.search(r"[?？]|为何|怎样|怎么|如何|什么|哪些|哪[一处个种]|为什么|是否|能否|有何|多少|"
                                r"请(?:你|解释|介绍|说明|谈|比较|描述|分析|列举|举例)|讲讲|谈谈", text)))
 

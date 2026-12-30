@@ -15,6 +15,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.ai.defense.dialogue import LiveQuestion, choose_question, usable_question, usable_quote
+from app.ai.defense.evidence import excerpt, feedback, grounded_question, scored_report
 from app.ai.defense.oral import offers_choices, oral_question, question_key
 from app.ai.defense.rubric import accuracy_from_evidence, assess_points, mark_snapshot, marking_points, snapshot
 from app.ai.llm.factory import LLMFactory, extract_json
@@ -67,7 +68,15 @@ class _Evaluation(BaseModel):
         return self
 
 
+class _ReviewPlan(BaseModel):
+    model_config = ConfigDict(strict=True, str_strip_whitespace=True)
+    overall_score: int = Field(ge=0, le=100)
+    review_turn: int = Field(ge=1)
+    answer_quote: str = Field(max_length=180)
+
+
 class _Report(BaseModel):
+    """兼容已自定义的旧提示。仍然只读取与本次记录相符的分数和复习轮次。"""
     model_config = ConfigDict(strict=True, str_strip_whitespace=True)
 
     overall_score: int = Field(ge=0, le=100)
@@ -77,29 +86,13 @@ class _Report(BaseModel):
     weaknesses: list[str]
     risky_questions: list[str]
     suggestions: list[str]
-
-
-def _scored_report(turns: list[AIDefenseTurn]) -> dict:
-    """仅汇总实际逐题评分；旧记录缺失的维度不作推算。"""
-    dimensions = {}
-    for label, column, maximum in (("知识准确性", "accuracy_score", 35), ("逻辑完整性", "logic_score", 25),
-                                   ("表达清晰度", "clarity_score", 20), ("技术深度", "depth_score", 20)):
-        observed = [score for turn in turns if (score := getattr(turn, column)) is not None]
-        if observed:
-            dimensions[label] = round(sum(observed) * 100 / (maximum * len(observed)))
-    main = sum(not turn.is_follow_up for turn in turns)
-    return {
-        "summary_source": "scored_turns", "dimension_scores": dimensions,
-        "summary": f"AI 文字总评暂不可用。本次完成 {main} 道正题、{len(turns) - main} 道追问。"
-                   "综合分为已评分轮次的平均分，各维度按对应满分折算为百分制，可在逐题记录中核对。",
-        "strengths": [], "weaknesses": [], "risky_questions": [], "suggestions": [],
-    }
+    review_turn: int | None = Field(default=None, ge=1)
 
 
 def _source(hit: RetrievedChunk) -> dict:
     return {"chunk_id": hit.chunk_id, "document_id": hit.document_id, "document_type": hit.document_type,
             "document_name": hit.extra.get("document_name") or "", "section": hit.section_title or "",
-            "excerpt": hit.content.strip()[:750]}
+            "excerpt": excerpt(hit.content)}
 
 
 def _citations(ids: object, available: dict[int, dict]) -> list[dict]:
@@ -152,7 +145,7 @@ class DefenseService:
                     AIDocumentChunk.scope == "STUDENT",
                 ).group_by(AIDocumentChunk.document_id).order_by(AIDocumentChunk.document_id).limit(12 // len(groups)))
                 hits = self.rag.practice_chunks(student_id, list(first_ids))
-            source_groups.append([_source(hit) for hit in hits if hit.content.strip()])
+            source_groups.append([s for hit in hits if (s := _source(hit))["excerpt"]])
         # Preserve relevance within each material kind even for a three-question bank.
         sources = [source for pair in zip_longest(*source_groups) for source in pair if source is not None]
         if not sources:
@@ -200,7 +193,8 @@ class DefenseService:
                 closed = offers_choices(question)
                 if count >= 3 and closed and closed_count >= max(1, count // 3):
                     continue
-                if not points or key in seen:
+                if not points or key in seen or not grounded_question(
+                        question, points, cited, answer=(preceding or {}).get("answer", "")):
                     continue
                 seen.add(key)
                 closed_count += int(closed)
@@ -342,8 +336,9 @@ class DefenseService:
             ranked = HybridRetriever(self.db, document_ids=[d.id for d in docs]).keyword_search(
                 answer[:500], student_id, None, top_k=4)
             matches = [_source(hit) for hit in self.rag.practice_chunks(student_id, [cid for cid, _ in ranked])]
-        sample = matches + [s for s in first_per_doc.values() if s not in matches]
-        sample += [s for s in sources if s not in sample]
+        sample = [s for s in matches if s["excerpt"]]
+        sample += [s for s in first_per_doc.values() if s not in matches and s["excerpt"]]
+        sample += [s for s in sources if s not in sample and s["excerpt"]]
         cached = None
         allowed = {d.id for d in docs}
         candidates = self.db.scalars(select(AIDefenseQuestion).where(
@@ -361,7 +356,7 @@ class DefenseService:
                 continue
             current = [_source(s) for s in self._pinned_hits(student_id, evidence, allowed)]
             by_id = {src["chunk_id"]: src for src in current}
-            if (current and all(usable_quote(by_id[cid], point["expectation"])
+            if (current and grounded_question(row.question, points, current) and all(usable_quote(by_id[cid], point["expectation"])
                             for point in points for cid in point["source_ids"])):
                 cached = LiveQuestion(row.question, False, mark_snapshot(current, points))
                 break
@@ -525,7 +520,12 @@ class DefenseService:
         hits = self._pinned_hits(session.student_id, evidence) if evidence["sources"] else []
         if evidence["sources"] and not hits:
             raise BusinessException("旧题的材料已更新，请用当前材料重新生成练习", 40900)
-        if hits and oral_question(turn.question):
+        previous_answer = ""
+        if turn.is_follow_up and turn.turn_no > 1:
+            previous_answer = self.db.scalar(select(AIDefenseTurn.student_answer).where(
+                AIDefenseTurn.session_id == session.id, AIDefenseTurn.turn_no == turn.turn_no - 1)) or ""
+        if hits and oral_question(turn.question) and grounded_question(
+                turn.question, evidence.get("rubric", []), [_source(hit) for hit in hits], answer=previous_answer):
             return
         if not hits:
             # Old banks without citations have no trustworthy link to this cycle. Replace
@@ -646,10 +646,18 @@ class DefenseService:
         hits = self.rag.practice_chunks(session.student_id, list(ids), **options) if ids else []
         current = {hit.chunk_id: hit for hit in hits}
         for item, turn in zip(items, turns):
-            hits = self._matching_pins(snapshot(turn.reference_chunks), current)
+            evidence = snapshot(turn.reference_chunks)
+            hits = self._matching_pins(evidence, current)
             item["sources"] = [_source(hit) for hit in hits]
-            if not hits:
+            # 复盘时重新按本次可见材料核对。已撤回或无法复核的要点不经历史评语重现。
+            try:
+                item["assessment"] = assess_points(
+                    item["assessment"], evidence.get("rubric", []), turn.student_answer or "",
+                ) if hits and item["assessment"] else []
+            except BusinessException:
                 item["assessment"] = []
+            if turn.student_answer is not None and turn.total_score is not None:
+                item["ai_feedback"] = feedback(item["scores"], item["assessment"])
         return items
 
     def evaluate_answer(self, student_id: int, session_id: int, question: str, answer: str, user_id: int) -> dict:
@@ -665,7 +673,8 @@ class DefenseService:
             raise BusinessException("没有识别到回答，请再回答一次")
         if turn.student_answer is not None:
             if answer == turn.student_answer:
-                return {**self._review_items(session, [turn])[0], "feedback": turn.ai_feedback, "finished": False}
+                item = self._review_items(session, [turn])[0]
+                return {**item, "feedback": item["ai_feedback"], "finished": False}
             raise BusinessException("此轮已评分，请查看反馈并继续下一题", 40900)
 
         self._grade(session, turn, answer, user_id)
@@ -716,14 +725,16 @@ class DefenseService:
             hits = self.rag.retrieve_practice(turn.question, student_id, top_k=4, document_ids=document_ids)
         if not hits:
             raise BusinessException("缺少可核对的报告或源码，请先完成材料索引再作答")
-        sources = [_source(hit) for hit in hits]
+        sources = [s for hit in hits if (s := _source(hit))["excerpt"]]
+        if not sources:
+            raise BusinessException("没有可核对的校内原文，请重新选择练习材料")
         docs = list(dict.fromkeys(hit.document_id for hit in hits))
         rubric = snapshot(turn.reference_chunks).get("rubric", [])
         if not deferred or not rubric:
             query = turn.question if deferred else turn.question + " " + answer[:240]
             further = self.rag.retrieve_practice(query, student_id, top_k=3, document_ids=docs)
             seen = {s["chunk_id"] for s in sources}
-            sources.extend(_source(hit) for hit in further if hit.chunk_id not in seen)
+            sources.extend(s for hit in further if hit.chunk_id not in seen and (s := _source(hit))["excerpt"])
         previous = self.db.scalars(select(AIDefenseTurn).where(
             AIDefenseTurn.session_id == session_id, AIDefenseTurn.student_answer.is_not(None),
             AIDefenseTurn.turn_no < turn.turn_no
@@ -780,7 +791,8 @@ class DefenseService:
             next_rubric = marking_points(payload.get("follow_up_rubric"), cited)
             if rubric and not next_rubric:
                 raise BusinessException("追问缺少可核对的专属材料要点，请重试", 50302)
-            if not oral_question(evaluation.follow_up_question):
+            if not oral_question(evaluation.follow_up_question) or not grounded_question(
+                    evaluation.follow_up_question, next_rubric, cited, answer=answer):
                 draft, = self._draft_questions(student_id, user_id, topic.title if topic else "", cited, 1,
                                                preceding={"question": turn.question, "answer": answer},
                                                avoid=[turn.question, *(t.question for t in previous)])
@@ -799,7 +811,8 @@ class DefenseService:
             claimed_session.report_attempts = 0
             claimed_session.report_claim = claimed_session.report_lease_until = None
         turn.student_answer = answer
-        turn.ai_feedback = evaluation.feedback
+        turn.ai_feedback = feedback({"accuracy": accuracy, "logic": evaluation.logic, "clarity": evaluation.clarity,
+                                     "depth": evaluation.depth}, assessment)
         turn.accuracy_score = accuracy
         turn.logic_score = evaluation.logic
         turn.clarity_score = evaluation.clarity
@@ -820,7 +833,7 @@ class DefenseService:
         if session.live_request_id:
             return self._live_current(session)
         if session.status == "FINISHED":
-            return {"finished": True, "report": json.loads(session.summary)}
+            return {"finished": True, "report": self._saved_summary(session)}
         if session.status != "RUNNING":
             raise BusinessException("会话不在进行中")
         last_turn = self.db.scalar(select(AIDefenseTurn).where(AIDefenseTurn.session_id == session_id)
@@ -849,7 +862,7 @@ class DefenseService:
     def finish_session(self, student_id: int, session_id: int) -> dict:
         session = self._own_session(student_id, session_id, lock=True)
         if session.status == "FINISHED":
-            return json.loads(session.summary)
+            return self._saved_summary(session)
         data = self._compose_report(session)
         session.finished_at = datetime.now()
         session.overall_score = data["overall_score"]
@@ -880,14 +893,12 @@ class DefenseService:
         # New practice sessions use a fixed set of main questions for the composite.
         # Adaptive follow-ups retain their own scores without moving the main-question baseline.
         scored = [t for t in turns if not t.is_follow_up] if deferred else turns
+        if not scored:
+            raise BusinessException("缺少可计分的主问题记录")
         overall_score = round(sum(t.total_score for t in scored) / len(scored))
-        fallback = _scored_report(scored)
-        if deferred:
-            fallback["summary"] = (f"AI 文字总评暂不可用。本次完成 {len(scored)} 道正题、{len(turns) - len(scored)} 道追问。"
-                                   "综合分及维度分仅基于正题，追问得分单独展示。")
         records = [{"turn_no": t.turn_no, "is_follow_up": bool(t.is_follow_up),
                     "question": t.question, "student_answer": t.student_answer[:1100],
-                    "feedback": (t.ai_feedback or "")[:500], "total_score": t.total_score,
+                    "feedback": (item["ai_feedback"] or "")[:500], "total_score": t.total_score,
                     "scores": {"accuracy": t.accuracy_score, "logic": t.logic_score,
                                "clarity": t.clarity_score, "depth": t.depth_score},
                     "sources": [{"document_name": s["document_name"], "section": s["section"]}
@@ -898,28 +909,24 @@ class DefenseService:
         if deferred:
             self.db.rollback()
         started = datetime.now()
-        llm, raw = None, ""
+        llm, raw, model = None, "", None
         try:
             llm = LLMFactory.get()
             raw = llm.complete(system, prompt)
-            data = _Report.model_validate(extract_json(raw)).model_dump()
-            data["summary_source"] = "model"
+            payload = extract_json(raw)
+            schema = _ReviewPlan if isinstance(payload, dict) and "answer_quote" in payload else _Report
+            model = schema.model_validate(payload).model_dump()
         except (ValueError, TypeError):
             logger.warning("模拟答辩文字总评格式无效，保留逐轮评分汇总 session_id=%s", session_id)
-            data = fallback
         except BusinessException as exc:
             if exc.code not in (50301, 50303):
                 raise
             logger.warning("模拟答辩文字总评服务不可用 session_id=%s code=%s", session_id, exc.code)
-            data = fallback
         if llm is not None:
             self.db.add(AIUsageLog(user_id=user_id, scene="DEFENSE_REPORT", model=llm.name,
                                    input_tokens=len(prompt), output_tokens=len(raw),
                                    latency_ms=int((datetime.now() - started).total_seconds() * 1000)))
-        data["overall_score"] = overall_score
-        if deferred:
-            data["dimension_scores"] = fallback["dimension_scores"]
-        return data
+        return scored_report(records, overall_score, main_only=deferred, model=model)
 
     def retry_live_report(self, student_id: int, session_id: int, *,
                           on_report_pending: Callable[[int], None] | None = None) -> dict:
@@ -937,6 +944,23 @@ class DefenseService:
             on_report_pending(session_id)
         return result
 
+    @staticmethod
+    def _saved_summary(session: AIDefenseSession) -> dict:
+        try:
+            saved = json.loads(session.summary)
+        except (ValueError, TypeError):
+            saved = {}
+        if isinstance(saved, dict) and saved.get("score_source") == "practice_turns":
+            return saved
+        # 不改写旧存档，保留已登记的总分。不把历史生成的假设或缺少计算依据的维度当作已核实的结论。
+        return {
+            "summary_source": "legacy", "overall_score": session.overall_score, "dimension_scores": {},
+            "summary": "历史练习仅展示当时保存的总分和可核对的逐题记录。",
+            "strengths": [], "weaknesses": [], "risky_questions": [], "suggestions": [],
+            "source_notes": [{"label": "历史练习分", "source": f"练习记录 #{session.id}",
+                              "detail": "该记录生成于逐项核对功能启用前，原有文字总评未复核。"}],
+        }
+
     def get_report(self, student_id: int, session_id: int) -> dict:
         session = self._own_session(student_id, session_id)
         if session.status == "FINISHED" and session.report_status in {"pending", "failed"}:
@@ -947,7 +971,7 @@ class DefenseService:
             select(AIDefenseTurn).where(AIDefenseTurn.session_id == session_id,
                                         AIDefenseTurn.student_answer.is_not(None)).order_by(AIDefenseTurn.id)
         ).scalars().all()
-        report = json.loads(session.summary)
+        report = self._saved_summary(session)
         if session.report_status == "ready":
             report["report_status"] = "ready"
             report["score_basis"] = "main_questions"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { aiApi } from '@/api/common'
 import { syncObservations } from '@/api/practiceObservations'
@@ -11,6 +11,7 @@ import { useAiTasksStore } from '@/stores/aiTasks'
 import { formatDateTime } from '@/utils/datetime'
 import PracticeTurnReview from '@/components/PracticeTurnReview.vue'
 import StatusFilters from '@/components/StatusFilters.vue'
+import SourceNotes from '@/components/SourceNotes.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -46,6 +47,23 @@ const turnTabs = computed(() => groups.value.map(({ main }, index) => ({
   value: String(index), label: main.is_follow_up ? '追问' : `第 ${index + 1} 题`,
 })))
 const active = computed(() => groups.value[turnIndex.value])
+const reviewPanel = ref<HTMLElement | null>(null)
+const priority = computed(() => {
+  const number = report.value?.review_turn
+  if (!number) return null
+  const index = groups.value.findIndex(g => [g.main, ...g.followUps].some(t => t.turn_no === number))
+  return index < 0 ? null : { index, number }
+})
+async function openPriority() {
+  const target = priority.value
+  if (!target) return
+  turnIndex.value = target.index
+  await nextTick()
+  const section = reviewPanel.value?.querySelector<HTMLElement>(`[data-turn="${target.number}"]`)
+  if (section instanceof HTMLDetailsElement) section.open = true
+  section?.focus({ preventScroll: true })
+  section?.scrollIntoView({ block: 'nearest' })
+}
 const session = computed(() => sessions.value.find(s => s.id === selected.value))
 const subtitle = computed(() => {
   const turns = report.value?.turns || []
@@ -195,18 +213,21 @@ onBeforeUnmount(stopReport)
     </section>
 
     <div class="report-grid">
-      <section class="table-card review-turns">
+      <section class="table-card review-turns" ref="reviewPanel">
         <header>
           <h2>逐题复盘</h2>
           <span v-if="report.score_basis === 'main_questions'">只按主问题计分，追问单独反馈。</span>
+          <span v-else-if="report.score_basis === 'all_turns'">综合分按全部已评分轮次取平均值。</span>
         </header>
+        <SourceNotes :notes="report.source_notes" title="查看分数计算与复习依据" />
         <template v-if="active">
           <StatusFilters label="切换练习题" :options="turnTabs" :value="String(turnIndex)" @change="turnIndex = Number($event)" />
           <div :key="active.main.turn_no">
-            <h3>{{ active.main.question }}</h3>
+            <h3 tabindex="-1" :data-turn="active.main.turn_no">第 {{ active.main.turn_no }} 轮 · {{ active.main.question }}</h3>
             <PracticeTurnReview :turn="active.main" />
-            <details v-for="turn in active.followUps" :key="turn.turn_no" class="follow-up">
-              <summary>追问 · {{ turn.question }}</summary>
+            <details v-for="turn in active.followUps" :key="turn.turn_no" class="follow-up"
+                     tabindex="-1" :data-turn="turn.turn_no">
+              <summary>第 {{ turn.turn_no }} 轮追问 · {{ turn.question }}</summary>
               <PracticeTurnReview :turn="turn" />
             </details>
           </div>
@@ -214,6 +235,7 @@ onBeforeUnmount(stopReport)
         <p v-else>这份报告没有逐题记录。</p>
       </section>
       <aside class="table-card advice">
+        <el-button v-if="priority" type="primary" plain @click="openPriority">回看第 {{ priority.number }} 轮回答</el-button>
         <section v-for="section in reviewSections" :key="section.title">
           <h2>{{ section.title }}</h2>
           <ul>
@@ -240,7 +262,7 @@ onBeforeUnmount(stopReport)
           <div><dt>持续检测到多张人脸</dt><dd>{{ report.observation_counts.multiple_faces }} 次</dd></div>
           <div><dt>答题页转入后台</dt><dd>{{ report.observation_counts.tab_hidden }} 次</dd></div>
         </dl>
-        <p class="report-summary">仅统计你启用观察期间的提示，光线、遮挡也会影响识别。此记录仅供本人复盘，不参与评分。</p>
+        <p class="report-summary">仅统计你启用观察期间的提示，光线、遮挡也会影响识别。数据来自本次练习设备记录的提醒，仅供本人复盘，不参与评分。</p>
       </template>
     </section>
   </div>
@@ -267,6 +289,7 @@ onBeforeUnmount(stopReport)
 </template>
 
 <style scoped>
+.report-heading p, .summary p { text-wrap: balance; }
 .report-heading .el-select { width: 218px; max-width: 100%; }
 .report, .advice { display: grid; gap: 20px; min-width: 0; overflow-wrap: anywhere; }
 .report .table-card { margin: 0; min-width: 0; }
@@ -301,6 +324,8 @@ meter::-webkit-meter-optimum-value { background: var(--ink); border-radius: 12px
 meter::-moz-meter-bar { background: var(--ink); border-radius: 12px; }
 .report-grid { display: grid; grid-template-columns: minmax(0, 1.76fr) minmax(292px, 1fr); align-items: start; gap: 20px; }
 .review-turns header { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; margin-bottom: 18px; }
+.review-turns .source-notes { margin: -8px 0 14px; }
+.review-turns [data-turn] { scroll-margin-top: 96px; }
 .review-turns header span, .report-summary, small { color: var(--gx-text-sub); font-size: 13px; }
 .follow-up { border-radius: 12px; border: 1px solid var(--gx-border); margin-top: 14px; padding: 14px; }
 .follow-up summary { font-size: 14px; font-weight: 550; cursor: pointer; line-height: 1.7; }

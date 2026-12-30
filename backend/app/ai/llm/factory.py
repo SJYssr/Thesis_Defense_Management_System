@@ -356,32 +356,13 @@ class MockLLM(BaseLLMService):
                 "follow_up_question": f"你刚才提到“{answer[:48]}”，材料中的哪处实现或测试能验证这个说法？" if length < 120 else None,
             }, ensure_ascii=False)
 
-        if "dimension_scores" in system:  # 答辩报告
+        if "review_turn" in system or "dimension_scores" in system:  # 答辩报告
             turns = ctx.get("turns") or []
-            avg = ctx.get("overall_score", 0)
-            summary = f"本次模拟练习完成 {len(turns)} 轮问答，逐轮练习评分的平均分为 {avg}。"
             if ctx.get("score_basis") == "main_questions":
-                main = sum(not t.get("is_follow_up") for t in turns)
-                summary = f"本次完成 {main} 道主问题、{len(turns) - main} 次追问，主问题平均分为 {avg}。"
-            strongest = max(turns, key=lambda t: t["total_score"], default={})
+                turns = [t for t in turns if not t.get("is_follow_up")]
             weakest = min(turns, key=lambda t: t["total_score"], default={})
-            sources = weakest.get("sources") or []
-            section = "、".join(s.get("section") or s.get("document_name", "") for s in sources)
-            dimensions = {}
-            for label, field, limit in (("知识准确性", "accuracy", 35), ("逻辑完整性", "logic", 25),
-                                        ("表达清晰度", "clarity", 20), ("技术深度", "depth", 20)):
-                observed = [t["scores"][field] for t in turns if (t.get("scores") or {}).get(field) is not None]
-                if observed:
-                    dimensions[label] = round(100 * sum(observed) / (limit * len(observed)))
-            return json.dumps({
-                "overall_score": avg,
-                "dimension_scores": dimensions,
-                "summary": summary,
-                "strengths": [f"第{strongest.get('turn_no')}轮回答获得 {strongest.get('total_score')} 分。"],
-                "weaknesses": [weakest.get("feedback", "")],
-                "risky_questions": [weakest.get("question", "")],
-                "suggestions": [f"重读{section or '本轮引用材料'}，用一处材料依据重新回答第{weakest.get('turn_no')}轮的问题。"],
-            }, ensure_ascii=False)
+            return json.dumps({"overall_score": ctx.get("overall_score", 0),
+                               "review_turn": weakest.get("turn_no"), "answer_quote": ""})
 
         if "questions" in system and "问题库" in system:  # 问题生成
             angles = [
@@ -398,7 +379,9 @@ class MockLLM(BaseLLMService):
                 ("INNOVATION", "比较方案时应用什么指标"), ("LIMITATION", "优先改进的细节是什么"),
             ]
             questions = []
-            for i, (kind, angle) in enumerate(angles[:ctx.get("question_count", 22)]):
+            remaining = [(kind, angle) for kind, angle in angles
+                         if f"在你的项目里，{angle}？" not in ctx.get("already_asked", [])]
+            for i, (kind, angle) in enumerate(remaining[:ctx.get("question_count", 22)]):
                 if not chunks:
                     break
                 chunk = chunks[i % len(chunks)]

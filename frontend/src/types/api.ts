@@ -131,7 +131,9 @@ export interface PracticeSpeechCapabilities {
 
 export interface PracticeReadyReport {
   report_status?: 'ready'
-  score_basis?: 'main_questions'
+  score_basis?: 'main_questions' | 'all_turns'
+  review_turn?: number
+  source_notes?: { label: string; source: string; detail?: string }[]
   overall_score: number
   dimension_scores: Record<string, number>
   summary: string

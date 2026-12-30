@@ -3,6 +3,7 @@ import json
 import re
 from dataclasses import dataclass
 
+from app.ai.defense.evidence import grounded_question
 from app.ai.defense.oral import oral_question, question_key
 from app.ai.defense.rubric import mark_snapshot, marking_points
 from app.ai.llm.factory import LLMFactory, extract_json
@@ -56,9 +57,9 @@ def usable_question(text, asked) -> bool:
             and question_key(text) not in asked)
 
 
-def _ground(text, follow, source, quote):
+def _ground(text, follow, source, quote, answer=""):
     points = marking_points([{"expectation": quote, "source_ids": [source["chunk_id"]]}], [source])
-    if points and usable_quote(source, quote):
+    if points and usable_quote(source, quote) and grounded_question(text, points, [source], answer=answer):
         return LiveQuestion(text, follow, mark_snapshot([source], points))
     return None
 
@@ -173,7 +174,7 @@ def choose_question(*, title, sources, question, answer, asked, used, may_follow
     if isinstance(data, dict):
         text, topic, quote = (data.get(k) for k in ("question", "topic", "quote"))
         action, anchor = data.get("action"), data.get("anchor")
-        source = next((s for s in sources if s["chunk_id"] == data.get("id")), None)
+        source = next((s for s in sources if type(data.get("id")) is int and s["chunk_id"] == data["id"]), None)
         if (source and usable_question(text, keys) and isinstance(topic, str) and 2 <= len(topic) <= 32
                 and topic not in _VAGUE and topic in text and isinstance(quote, str)
                 and (topic in quote or source["document_type"] == "SOURCE_CODE" or not re.search(r"[\u3400-\u9fff]", quote))):
@@ -183,7 +184,7 @@ def choose_question(*, title, sources, question, answer, asked, used, may_follow
                     return draft
             if (action == "follow_up" and may_follow and isinstance(anchor, str) and 2 <= len(anchor) <= 32
                     and anchor not in _VAGUE and anchor in answer and anchor in text and not focus):
-                draft = _ground(text, True, source, quote)
+                draft = _ground(text, True, source, quote, answer)
                 if draft:
                     return draft
     if may_advance:

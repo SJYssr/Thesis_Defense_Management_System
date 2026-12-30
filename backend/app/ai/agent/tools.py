@@ -387,14 +387,14 @@ def _get_my_practice_summary(db: Session, ctx: AgentContext) -> dict:
         if s.summary:
             try:
                 raw = json.loads(s.summary)
-                if isinstance(raw, dict):
+                if isinstance(raw, dict) and raw.get("score_source") == "practice_turns":
                     report = {
-                        "overall_score": raw.get("overall_score", s.overall_score),
+                        "overall_score": s.overall_score,
                         "weaknesses": (raw.get("weaknesses") or [])[:3],
                         "suggestions": (raw.get("suggestions") or [])[:3],
                     }
             except (TypeError, ValueError):
-                report = {"summary": str(s.summary)[:300]}
+                report = None
         items.append({
             "session_id": s.id,
             "status": s.status,

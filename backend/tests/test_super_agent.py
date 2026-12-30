@@ -272,7 +272,8 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
             ArchivePackage(id=951, student_id=201, teacher_id=101, cycle_id=301, status="ARCHIVED", archived_at=now),
             AIDefenseSession(id=961, student_id=201, status="FINISHED", question_count=5, answered_count=5,
                              overall_score=84, summary=json.dumps(
-                                 {"overall_score": 84, "weaknesses": ["实验对比基线偏少"], "suggestions": ["补充消融实验"]},
+                                 {"score_source": "practice_turns", "overall_score": 84,
+                                  "weaknesses": ["实验对比基线偏少"], "suggestions": ["补充消融实验"]},
                                  ensure_ascii=False)),
             Announcement(id=971, title="2026 届正式答辩安排通知", content="请按时到场并携带纸质版论文。",
                          priority="HIGH", status="PUBLISHED", publish_time=now, publisher_id=1),
@@ -305,6 +306,13 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
         practice = box.execute("get_my_practice_summary", self.db, ctx, {})
         self.assertEqual(practice["total_recent"], 1)
         self.assertIn("实验对比基线偏少", practice["sessions"][0]["report"]["weaknesses"])
+        old = self.db.get(AIDefenseSession, 961)
+        old.summary = json.dumps({"overall_score": 99, "weaknesses": ["未经核对的旧评语"]}, ensure_ascii=False)
+        self.db.flush()
+        history = box.execute("get_my_practice_summary", self.db, ctx, {})
+        self.assertEqual(history["sessions"][0]["overall_score"], 84)
+        self.assertIsNone(history["sessions"][0]["report"])
+        self.assertNotIn("旧评语", str(history))
 
         notices = box.execute("get_announcements", self.db, ctx, {})
         self.assertEqual(notices[0]["title"], "2026 届正式答辩安排通知")

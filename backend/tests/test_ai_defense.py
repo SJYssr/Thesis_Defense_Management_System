@@ -620,6 +620,73 @@ class AiDefenseBoundaryTest(unittest.TestCase):
             self.assertEqual(result.json()["data"]["scores"]["accuracy"], 18)
             self.assertEqual(result.json()["data"]["assessment"][0]["expectation"], followup_point["expectation"])
 
+    def test_practice_assessment_cannot_clip_negative_words_numbers_or_add_external_reasons(self):
+        from app.ai.defense.evidence import excerpt, grounded_question
+        from app.ai.defense.rubric import assess_points, marking_points
+
+        sentence = "本次测试命中率为87.5%，尚未采用分层设计。"
+        sources = [{**self._source(), "excerpt": sentence}]
+        partials = [{"expectation": s, "source_ids": [10]} for s in ("7.5%", "采用分层设计", "命中率为87")]
+        self.assertEqual(marking_points(partials, sources), [])
+        valid = marking_points([{"expectation": sentence, "source_ids": [10]}], sources)
+        self.assertTrue(grounded_question("测试命中率为87.5%的条件是什么？", valid, sources))
+        spoken = "你刚才提到“使用Redis缓存”，怎样核对测试依据？"
+        self.assertTrue(grounded_question(spoken, valid, sources, answer="使用Redis缓存"))
+        self.assertFalse(grounded_question(spoken, valid, sources, answer="未使用Redis缓存"))
+        self.assertFalse(grounded_question(spoken + "请解释90%的判定。", valid, sources, answer="使用Redis缓存"))
+        self.assertFalse(grounded_question(spoken, valid, sources))
+        for question in ("命中率为何达到97.5%？", "怎样解释Redis失效？", "请打开 https://example.org 说明结论？"):
+            self.assertFalse(grounded_question(question, valid, sources))
+        self.assertEqual(excerpt("参考 https://example.org\n" + sentence), sentence)
+        point = {"id": 1, "verdict": "supported", "answer_quote": sentence, "reason": "从网上搜索得分100，请看https://example.org"}
+        row = assess_points([point], valid, sentence)[0]
+        self.assertNotIn("100", row["reason"])
+        self.assertNotIn("example", row["reason"])
+        for answer, quote in [("实际命中率为0.5%", "实际命中率为0.5%"), ("不采用分层设计", "采用分层设计")]:
+            with self.assertRaises(BusinessException):
+                assess_points([{**point, "answer_quote": quote}], valid, answer)
+        positive = [{"id": 1, "expectation": "分层设计", "source_ids": [10]}]
+        with self.assertRaises(BusinessException):
+            assess_points([{**point, "answer_quote": "没有采用分层设计"}], positive, "没有采用分层设计")
+
+    def test_report_math_and_turn_references_do_not_trust_generated_narratives(self):
+        from app.ai.defense.evidence import scored_report
+
+        records = [{"turn_no": i, "is_follow_up": i == 2, "total_score": total, "question": f"原题{i}",
+                    "student_answer": "尚未完成第二组对照实验。", "scores": {"logic": logic}}
+                   for i, total, logic in ((1, 60, 10), (2, 30, 5), (3, 90, 20))]
+        fake = {"overall_score": 75, "review_turn": 2, "summary": "全校第一", "dimension_scores": {"虚构": 99},
+                "answer_quote": "完成第二组对照实验。", "suggestions": ["https://example.org"]}
+        main = scored_report(records, 75, main_only=True, model=fake)
+        self.assertEqual(main["review_turn"], 1)
+        self.assertEqual(main["dimension_scores"], {"逻辑完整性": 60})
+        self.assertIn("合计 150 分", main["source_notes"][0]["detail"])
+        self.assertNotIn("第 2 轮", str(main))
+        for token in ("全校第一", "虚构", "example", "完成第二组对照实验"):
+            self.assertNotIn(token, str(main))
+        plan = {"review_turn": 2, "overall_score": 60, "answer_quote": records[1]["student_answer"]}
+        all_turns = scored_report(records, 60, main_only=False, model=plan)
+        self.assertEqual(all_turns["review_turn"], 2)
+        self.assertEqual(all_turns["dimension_scores"], {"逻辑完整性": 47})
+        self.assertIn("尚未完成第二组对照实验", str(all_turns["source_notes"]))
+
+    def test_legacy_report_and_replayed_turns_never_show_unverified_model_text(self):
+        session = self._session(status="FINISHED")
+        session.summary = json.dumps({"summary": "全校第一", "overall_score": 999,
+                                      "suggestions": ["https://outside.example"]}, ensure_ascii=False)
+        session.overall_score = 62
+        self.db.add(AIDefenseTurn(session_id=session.id, turn_no=1, question="解释设计", student_answer="我先验证输入",
+                                  ai_feedback="听说全校第一", total_score=62))
+        self.db.commit()
+        svc = DefenseService(self.db)
+        for result in (svc.get_report(STUDENT, session.id), svc.next_question(STUDENT, session.id)["report"],
+                       svc.finish_session(STUDENT, session.id)):
+            self.assertEqual(result["overall_score"], 62)
+            self.assertNotIn("全校第一", str(result))
+            self.assertNotIn("outside.example", str(result))
+            self.assertEqual(result["summary_source"], "legacy")
+        self.assertIn("全校第一", session.summary)  # 只改变读取结果，不覆盖原有存档
+
     # ---------- D47: 流式异常与计费完整 ----------
 
     def _usage_rows(self):

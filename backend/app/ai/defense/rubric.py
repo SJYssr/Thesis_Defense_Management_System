@@ -1,10 +1,18 @@
 """Freeze extractive marking points and check verdicts against the student's actual words."""
 import json
 
+from app.ai.defense.evidence import intact, numbers
 from app.core.exceptions import BusinessException
 
 MARKS = {"supported": 1, "partial": 0.5, "missing": 0, "contradicted": 0}
 VERDICTS = {*MARKS, "insufficient_evidence"}
+REASONS = {
+    "supported": "本轮评阅认为这句回答覆盖了该材料要点。",
+    "partial": "本轮评阅认为只覆盖了一部分，请对照原文补齐条件和依据。",
+    "missing": "本轮评阅未找到对应表述，请尝试用自己的话解释该要点。",
+    "contradicted": "本轮评阅标记了差异，请逐项核对回答与材料中的条件和结论。",
+    "insufficient_evidence": "材料不足以核对，本要点不计入准确性得分。",
+}
 
 
 def accuracy_from_evidence(assessment: list[dict]) -> int:
@@ -42,7 +50,7 @@ def marking_points(candidates, sources: list[dict]) -> list[dict]:
         if not isinstance(quote, str) or not 2 <= len(quote.strip()) <= 220 or not isinstance(ids, list) or not ids:
             continue
         quote = quote.strip()
-        if any(type(i) is not int or i not in by_id or quote not in by_id[i]["excerpt"] for i in ids):
+        if any(type(i) is not int or i not in by_id or not intact(quote, by_id[i]["excerpt"]) for i in ids):
             continue
         if not any(p["expectation"] == quote for p in result):
             result.append({"id": len(result) + 1, "expectation": quote, "source_ids": list(dict.fromkeys(ids))})
@@ -73,7 +81,13 @@ def assess_points(rows, rubric: list[dict], answer: str) -> list[dict]:
         if (row.get("expectation", fixed["expectation"]) != fixed["expectation"]
                 or row.get("source_ids", fixed["source_ids"]) != fixed["source_ids"]):
             raise BusinessException(error, 50302)
-        result[key] = {**fixed, "verdict": verdict, "reason": reason.strip(), "answer_quote": quote}
+        expectation = fixed["expectation"]
+        if ((quote and not intact(quote, answer))
+                or (verdict == "supported" and not numbers(expectation) <= numbers(quote))
+                or (verdict == "supported" and expectation in quote and not intact(expectation, quote))
+                or (verdict in {"missing", "contradicted"} and intact(expectation, answer))):
+            raise BusinessException(error, 50302)
+        result[key] = {**fixed, "verdict": verdict, "reason": REASONS[verdict], "answer_quote": quote}
     if set(result) != set(by_id):
         raise BusinessException(error, 50302)
     return [result[p["id"]] for p in rubric]
