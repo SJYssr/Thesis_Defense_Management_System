@@ -359,6 +359,7 @@ function handleEvent(msg: Message, eventType: string, data: any) {
       if (!data || typeof data !== 'object') return
       msg.citations = {
         faithfulness: data.faithfulness,
+        reason: data.reason,
         supported: data.supported,
         rejected: data.rejected,
         checks: Array.isArray(data.checks) ? data.checks : [],

@@ -33,6 +33,50 @@ def outside_reference(text: str) -> bool:
     return bool(_OUTSIDE.search(raw))
 
 
+# 用户明确要求向外找资料时，在构造模型客户端和工具参数之前结束本轮。
+# 这是额外的交互提示。真正的网络边界由无搜索工具的协议、固定能力和服务端证据校验共同保证。
+_SEARCH_REQUEST = re.compile(
+    r"(?:联网|上网|网上|公网|全网|互联网|外网|网络上|百度|谷歌|必应|google|bing|维基百科|百度百科|知网|官网)"
+    r"(?:帮我|去|来|再|直接|为我|一下|公开|进行|在线|的)?(?:查|搜|找|检索|爬取|获取)|"
+    r"(?:打开|查阅|浏览|读取|访问|引用|搜索|搜一下|查一下|参考|爬取|下载|使用|利用)[^。?!！？，,]{0,12}"
+    r"(?:外部资料|外部内容|公开网页|网页|外链|链接|网址|外网|搜索引擎|互联网|百度|谷歌|维基百科|必应|知网|官网|google|bing)|"
+    r"(?:https?|ftp)://|www[.]|(?:search|browse|lookupon|use)(?:the)?(?:web|internet|google|bing)|"
+    r"(?:web[_-]?search|browse[_-]?url|bingsearch|googlesearch)|(?:联网|上网|公网|外网)(?:吧|吗|一下|$|[。?!！？，,])"
+)
+_NO_SEARCH = re.compile(
+    r"(?:不要|不可|不用|没有|无法|不准|不去|不许|不能|无需|请勿|别|不|禁止|禁用|关闭|切断|阻止|限制|避免|拒绝|"
+    r"never|don['’]?t|donot|without|disable)(?:再|去|进行|直接|任何|使用|允许|the)?$"
+)
+
+
+def requests_external_retrieval(text: str) -> bool:
+    value = unicodedata.normalize("NFKC", text or "").casefold()
+    value = "".join(c for c in value if not (c.isspace() or unicodedata.category(c) == "Cf"))
+    denied_end = None
+    for action in _SEARCH_REQUEST.finditer(value):
+        before = value[max(0, action.start() - 20):action.start()]
+        if _NO_SEARCH.search(before) or (
+            denied_end is not None and re.fullmatch(r"[^。?!，,;但却]{0,8}(?:和|或|以及|并|、)", value[denied_end:action.start()])
+        ):
+            denied_end = action.end()
+            continue
+        # 讨论材料里记载的功能，不等于发起该动作。
+        if re.search(r"(?:文中|论文中|原文中|材料中|报告中|代码中)(?:的|提到的|介绍的|实现的|描述的)?$", before):
+            continue
+        return True
+    return False
+
+
+def internal_history(history: list[dict] | None) -> list[dict] | None:
+    """上轮被拒的网页指令与外部地址不进入下轮改写、规划或回答。"""
+    if not history:
+        return None
+    return [{"role": h["role"], "content": h["content"][:4000]} for h in history[-10:]
+            if isinstance(h, dict) and h.get("role") in ("user", "assistant")
+            and isinstance(h.get("content"), str) and h["content"].strip()
+            and not requests_external_retrieval(h["content"]) and not outside_reference(h["content"])] or None
+
+
 def validate_endpoint(base_url: str):
     try:
         parsed = urlsplit(base_url)

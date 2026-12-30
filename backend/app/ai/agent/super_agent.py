@@ -328,6 +328,7 @@ class SuperAgentOrchestrator:
                history: list[dict] | None = None, scene: str = "QA",
                page_context: dict | None = None, show_route: bool = True) -> Generator[dict, None, None]:
         """三角色共用问答路径。输出顺序为进度、核对依据、完整结论、结束。"""
+        from app.ai.inference import internal_history, outside_reference, requests_external_retrieval
         from app.ai.rag.evidence import asks_for_standard, personal_questions
         from app.ai.rag.grounding import check_answer, confirm_documents, invalid_references
         from app.ai.rag.question import analyze_query
@@ -347,8 +348,10 @@ class SuperAgentOrchestrator:
         runner = llm = None
         citations = {"sources": [], "invalid": []}
         try:
+            history = internal_history(history)
             ctx = self._build_context(user, scene=scene, history=history)
-            if not asks_for_standard(query) and not (student_id and personal_questions(query)):
+            external = requests_external_retrieval(query)
+            if not (external or asks_for_standard(query) or (student_id and personal_questions(query))):
                 try:
                     llm = LLMFactory.get()
                     model_name = llm.name
@@ -363,10 +366,10 @@ class SuperAgentOrchestrator:
                 "max_steps": int(getattr(settings, "agent_max_steps", 4) or 4), "scene": scene,
                 "analysis": analyze_query(query).public(),
             }
-            if show_route:
+            if show_route and not external:
                 meta["vector_engine"] = self._vector_engine_summary()
             yield {"event": "meta", "data": meta}
-            if show_route:
+            if show_route and not external:
                 yield {"event": "step", "data": {
                     "index": 0, "kind": "route", "thought": "正在确定可用的校内资料",
                     "tool": None, "args": {}, "observation": None, "elapsed_ms": 0,
@@ -378,7 +381,7 @@ class SuperAgentOrchestrator:
                 parts = []
                 for k, lbl in (("title", "所在页面"), ("path", "页面路径"), ("stage", "当前阶段"), ("entity_label", "当前对象")):
                     val = str(page_context.get(k) or "").strip()[:120]
-                    if val:
+                    if val and not outside_reference(val) and not requests_external_retrieval(val):
                         parts.append(f"{lbl}={val}")
                 if parts:
                     ctx_note = "\n页面信息仅作语境参考，不作为证据。" + "，".join(parts)

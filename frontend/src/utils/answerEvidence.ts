@@ -94,7 +94,7 @@ export function evidenceView(message: EvidenceMessage) {
   const state = info?.faithfulness
   // 对旧版只有 checked 的编号检查，以及传输中断导致的正文不完整，都不显示逐句核对成功。
   let label = ''
-  if (state === 'insufficient') label = '依据不足'
+  if (state === 'insufficient') label = info?.reason === 'internal_only' ? '仅限校内查询' : '依据不足'
   else if (complete && state === 'verified') {
     if (rows.every(r => r.kind === '业务记录')) label = '已核对记录'
     else if (rows.every(r => r.kind === '学校规范')) label = '已核对条款'

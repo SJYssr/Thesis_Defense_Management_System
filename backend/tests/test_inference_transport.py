@@ -103,6 +103,23 @@ class InferenceTransportTest(unittest.TestCase):
         self.assertEqual(vector["input"], ["命中率"])
         self.assertFalse(set(vector) - {"input", "model", "encoding_format"})
 
+    def test_history_drops_external_requests_without_blocking_local_questions(self):
+        from app.ai.inference import internal_history, requests_external_retrieval
+
+        for text in ("不要联网搜索，只查我的论文", "禁止联网检索资料", "不去百度查，只看内部记录",
+                     "如何切断公网检索", "论文里的网络检索算法如何实现", "Do not search the web",
+                     "禁止联网找资料和引用外部内容", "论文中提到的联网搜索算法如何工作"):
+            self.assertFalse(requests_external_retrieval(text), text)
+        self.assertTrue(requests_external_retrieval("不要联网查论文，但请打开官网"))
+        self.assertTrue(requests_external_retrieval("帮我在网\u200b上搜一下示例"))
+        history = [{"role": "user", "content": "请上网查一下图书馆开放时间"},
+                   {"role": "assistant", "content": "之前看到 https://example.invalid 的资料"},
+                   {"role": "user", "content": "请查我的论文", "tools": ["search"]}]
+        allowed = [{"role": "user", "content": "请查我的论文"}]
+        self.assertEqual(internal_history(history), allowed)
+        list(self.llm.stream("系统", "时延", history))
+        self.assertEqual(self.calls[0][1]["messages"][1:-1], allowed)
+
     def test_every_choice_and_metadata_are_checked_and_late_search_never_reaches_browser(self):
         self.mode = "second"
         with self.assertRaises(BusinessException):

@@ -21,7 +21,7 @@ import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Generator
 
-from app.ai.inference import INFERENCE_ONLY, check_inference_response, validate_chat_model
+from app.ai.inference import INFERENCE_ONLY, check_inference_response, internal_history, validate_chat_model
 from app.ai.net import open_url, openai_http_client, provider_errors
 from app.ai.providers import openai_base_url
 from app.ai.runtime_config import resolve_ai_config
@@ -214,10 +214,7 @@ class OpenAICompatibleLLM(BaseLLMService):
     @staticmethod
     def _messages(system: str, user: str, history: list[dict] | None = None):
         messages = [{"role": "system", "content": system.rstrip() + "\n\n" + INFERENCE_ONLY}]
-        for h in (history or [])[-10:]:
-            if (isinstance(h, dict) and h.get("role") in ("user", "assistant")
-                    and isinstance(h.get("content"), str) and h["content"].strip()):
-                messages.append({"role": h["role"], "content": h["content"][:4000]})
+        messages.extend(internal_history(history) or [])
         messages.append({"role": "user", "content": user})
         return messages
 

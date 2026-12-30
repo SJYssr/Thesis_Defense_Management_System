@@ -354,6 +354,7 @@ class RAGService:
     def answer_stream(self, query: str, student_id: int | None, history: list[dict] | None = None,
                       user_id: int | None = None, scene: str = "QA") -> Generator[dict, None, None]:
         """单轮问答与多步助手共用证据校验。模型中途失败时完全丢弃草稿。"""
+        from app.ai.inference import internal_history, requests_external_retrieval
         from app.ai.prompts import resolve_system_prompt, untrusted_note
         from app.ai.rag.evidence import append_sources, direct_sources, document_source, render_source
         from app.ai.rag.grounding import ANSWER_CONTRACT, check_answer, confirm_documents
@@ -363,7 +364,8 @@ class RAGService:
         sources, llm = [], None
         status, full_text, prompt, system = "FAILED", "", "", ""
         try:
-            direct = direct_sources(self.db, query, student_id, user_id=user_id)
+            history = internal_history(history)
+            direct = [] if requests_external_retrieval(query) else direct_sources(self.db, query, student_id, user_id=user_id)
             if direct is not None:
                 append_sources(sources, direct)
             else:

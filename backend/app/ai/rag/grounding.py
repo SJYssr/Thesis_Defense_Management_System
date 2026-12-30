@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from difflib import SequenceMatcher
 
-from app.ai.inference import INFERENCE_ONLY, outside_reference
+from app.ai.inference import INFERENCE_ONLY, outside_reference, requests_external_retrieval
 from app.ai.llm.factory import extract_json
 from app.ai.rag.evidence import asks_for_measurement, asks_for_standard, layout_selection, personal_questions
 from app.ai.rag.question import analyze_query, mentioned_groups, schema_evidence
@@ -32,6 +32,7 @@ _STRICT = re.compile(
 )
 _VAGUE = frozenset("材料 论文 课题 文档 报告 章节 内容 本文 系统 作者 使用 提供 说明 相关 请问 回答 结论 学生 学校 老师 教师 毕设 毕业 设计 "
                    "依据 出处 原文 来源 引文 描述 哪段 文中 片段 段落 列出 找出 查询 分别 对比 比较".split())
+SCOPE_NOTICE = "这里仅查询授权的校内材料和业务记录，无法联网查找资料或打开外部链接。请改问已收录的内容。"
 EMPTY_ANSWER = "在你有权查看的校内资料和业务记录中，未找到足以回答这个问题的依据。请补充对应材料或说明要查的具体事项。"
 NO_MEASUREMENT = "暂时无法确认原件的这项设置。请在对应材料页选择文件，点击「检查排版」。"
 NO_STANDARD = "没有找到适用于这项要求的已启用学校条款，暂时无法确认。请向学校管理员核对正式规范。"
@@ -270,6 +271,11 @@ def _excerpts(analysis, sources, units):
 
 def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regenerated=False) -> CheckedAnswer:
     """检查每句与指定证据的对应关系。永远不返回未通过的文字，包括重试和无来源场景。"""
+    if requests_external_retrieval(query):
+        return CheckedAnswer(SCOPE_NOTICE, {
+            "checked": True, "faithfulness": "insufficient", "reason": "internal_only", "regenerated": False,
+            "invalid": [], "supported": 0, "rejected": 0, "checks": [], "sources": [],
+        })
     school = asks_for_standard(query)
     personal = bool(personal_questions(query))
     measure = school and asks_for_measurement(query)

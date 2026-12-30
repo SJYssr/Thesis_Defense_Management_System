@@ -44,6 +44,13 @@ for (const [faithfulness, expected] of [['partial', '仅保留有依据的结论
   assert.equal(result.verified, false)
   assert.equal(result.label, expected)
 }
+const restricted = evidenceView({
+  content: '这里只查校内资料。',
+  citations: { checked: true, faithfulness: 'insufficient', reason: 'internal_only', sources: [], checks: [] }
+})
+assert.equal(restricted.label, '仅限校内查询')
+assert.equal(restricted.verified, false)
+assert.equal(restricted.rows.length, 0)
 const versioned = structuredClone(message)
 Object.assign(versioned.citations.sources[0], { document_version: 3, as_of: '2026-03-01T11:30:08' })
 assert.match(answerWithEvidence(versioned), /实验.docx · 文档版本 3 · 第2页 · 查询于 2026-03-01 11:30:08/)

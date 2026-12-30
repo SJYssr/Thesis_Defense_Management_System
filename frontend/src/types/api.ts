@@ -413,6 +413,7 @@ export interface AiCitationsPayload {
   sources: AiCitationSource[]
   checked: boolean
   faithfulness?: 'verified' | 'partial' | 'excerpt' | 'insufficient'
+  reason?: 'internal_only'
   supported?: number
   rejected?: number
   checks?: Array<{ source: number; method: 'literal' | 'reviewed' | 'excerpt' }>

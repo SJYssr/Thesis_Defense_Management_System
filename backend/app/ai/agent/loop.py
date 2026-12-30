@@ -21,6 +21,7 @@ from typing import Any
 
 from app.ai.agent.localization import sanitize_answer_text, tool_label_cn
 from app.ai.agent.tools import RETRIEVAL_TOOLS, AgentContext, AgentToolbox, tools_prompt
+from app.ai.inference import requests_external_retrieval
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import AGENT_TOOLS_PLACEHOLDER, resolve_system_prompt, untrusted_note
 from app.ai.rag.evidence import append_sources, business_sources, direct_sources, render_source
@@ -121,6 +122,10 @@ class AgentRunner:
 
         max_steps = max(1, int(getattr(settings, "agent_max_steps", 4) or 1))
         timeout = float(getattr(settings, "agent_timeout_seconds", 120.0) or 0.0)
+
+        if requests_external_retrieval(self._query):
+            yield self._step("plan", "查询范围仅限校内资料")
+            return
 
         analysis = analyze_query(self._query)
         intents = "、".join(analysis.public()["intents"])

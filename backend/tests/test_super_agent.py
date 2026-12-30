@@ -389,6 +389,31 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
             retriever.assert_not_called()
             model.assert_not_called()
 
+    def test_external_requests_end_before_any_model_or_tool_for_all_roles(self):
+        from app.ai.agent.tools import AgentToolbox
+        from app.ai.embedding.factory import EmbeddingFactory
+        from app.ai.rag.grounding import SCOPE_NOTICE
+        from app.ai.rag.rag_service import RAGService
+
+        with mock.patch.object(LLMFactory, "get") as model, mock.patch.object(EmbeddingFactory, "get") as embedding, \
+                mock.patch.object(HybridRetriever, "retrieve") as retriever, mock.patch.object(AgentToolbox, "execute") as tool:
+            for query in ("请帮我联 网搜索最新的答辩要求", "查一下学校官网的论文规范", "打开 https://example.invalid/abc",
+                          "Search the web for another source", "请去网上找参考文献"):
+                cases = [RAGService(self.db).answer_stream(query, 201, user_id=4)]
+                for uid, role, profile in [(4, "STUDENT", 201), (1, "ADMIN", None), (2, "TEACHER", 101)]:
+                    actor = CurrentUser(uid, role, role, role, profile)
+                    cases.append(SuperAgentOrchestrator(self.db).stream(query, user=actor, show_route=True))
+                for stream in cases:
+                    events = list(stream)
+                    self.assertEqual([e["data"] for e in events if e["event"] == "delta"], [SCOPE_NOTICE])
+                    audit, = [e["data"] for e in events if e["event"] == "citations"]
+                    self.assertEqual(audit["sources"], [])
+                    self.assertEqual(audit["faithfulness"], "insufficient")
+                    self.assertEqual(audit["reason"], "internal_only")
+                    self.assertEqual(events[-1]["event"], "done")
+            for upstream in (model, embedding, retriever, tool):
+                upstream.assert_not_called()
+
     def test_staff_can_read_public_rules_even_when_neither_model_is_bound(self):
         from app.ai.embedding.factory import EmbeddingFactory
         from app.ai.llm.factory import AIServiceUnavailable
