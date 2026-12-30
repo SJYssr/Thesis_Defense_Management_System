@@ -174,6 +174,8 @@ report_dir="$(mktemp -d)"
 AI_TEST_MODE=mock .venv/bin/python rag_experiment.py --save "$report_dir/report.json"
 ```
 
+加 `--audit-citations` 可同时对照标注，分别检查是否漏引及是否多引。该模式不调用对话模型。使用 `mock` 只能验收流程，语义检索需要真实的向量模型。题集、跨章节测试、五类学校规范和三角色检查见[校内问答与排版检查](knowledge-verification.md)。
+
 `--with-answers` 另做回答与裁判实验，需要关闭测试替身并配置真实会话和向量模型。向量模型改变后，先对测试材料重新索引。整届数据隔离和负载复测使用[另一套空环境](cohort-load-test.md#环境与复测)。
 
 ## 常见现象

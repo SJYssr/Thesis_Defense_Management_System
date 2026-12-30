@@ -89,9 +89,11 @@
 
 1. [上传策略](../backend/app/shared/upload_policy.py)与[文件存储](../backend/app/shared/storage.py)统一校验文件。页面从 `GET /files/upload-policy` 获取限制。练习上传记录归属 `AI_PRACTICE`，与正式毕业材料分开。
 2. 解析器提取正文、章节或源码行段。[源码 ZIP 解析器](../backend/app/ai/document/source_archive.py)跳过依赖、构建产物及部分敏感文件，只在额度内提取代码片段。上传前应自行移除密钥和隐私数据。PostgreSQL 保存片段、嵌入和 [Redis 投影任务](../backend/app/ai/rag/vector_projection.py)。写入 Redis 失败可按已保存向量补建，替换向量模型则需重新嵌入。
-3. [混合检索器](../backend/app/ai/rag/retriever.py)合并 Redis Search 向量候选和 BM25 倒排候选，用倒数排名融合（RRF）排序。可用时再精排。精排不可用时沿用融合顺序。向量查询有 PostgreSQL 余弦降级路径，不能据一次成功问答判断 Redis 索引完整。
-4. [学生问答页](../frontend/src/views/student/AiChat.vue)可切换多步检索。教师、管理员助手和[侧栏助手](../frontend/src/components/AiCopilotDrawer.vue)使用 Super-Agent 流式入口。服务端按角色裁剪工具，根据问题选择流程、检索或备考方向。Agent-RAG 通过 JSON 动作调用只读工具，校验来源编号，受总步数、检索轮数、超时和上下文预算限制。写入审批结果、发送提醒等操作仍需本人确认。
+3. [本地意图分类器](question-analysis.md)分析问题。[混合检索器](../backend/app/ai/rag/retriever.py)在授权范围内分路召回原词、扩展词与向量候选，通过加权倒数排名融合（RRF）、短语和章节线索排序。可用时再精排。向量查询有 PostgreSQL 余弦降级路径。新材料可在向量服务不可用时先建立关键词索引，暂不满足练习就绪条件。
+4. [学生问答页](../frontend/src/views/student/AiChat.vue)可切换多步检索。教师、管理员助手和[侧栏助手](../frontend/src/components/AiCopilotDrawer.vue)使用 Super-Agent 流式入口。服务端按角色裁剪工具，根据问题选择流程、检索或备考方向。Agent-RAG 通过 JSON 动作调用只读校内工具，受总步数、检索轮数、超时和上下文预算限制。服务端暂存草稿，[逐句核验依据](../backend/app/ai/rag/grounding.py)并复查所用文档，先发送来源事件，再发送带编号的完整结论。写入审批结果、发送提醒等操作仍需本人确认。
 5. 五类能力的供应商和模型由 [运行时配置](../backend/app/ai/runtime_config.py)解析。供应商位于 `ai_provider`，绑定键在 `system_config`，会话、向量、精排、答辩语音、回答转写分别解析。调用失败时在对应页面查看原因，业务审批仍可手动办理。
+
+管理员从「系统设置 → 基本信息 → 排版规范」按材料类型维护正式条款。未启用时仅展示结构及实测值。详见[校内问答与排版检查](knowledge-verification.md)，其中包括推理范围、原件回查、引文限制和逐题评测记录。
 
 ### 学生练习材料何时就绪
 
