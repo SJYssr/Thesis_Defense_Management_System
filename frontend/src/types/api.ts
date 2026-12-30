@@ -370,6 +370,7 @@ export interface SuperAgentSpecialist {
 
 export interface SuperAgentCapabilities {
   role: string
+  keyword_search?: boolean
   architecture: {
     storage: string
     orchestration: string

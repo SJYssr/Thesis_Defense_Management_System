@@ -389,6 +389,30 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
             retriever.assert_not_called()
             model.assert_not_called()
 
+    def test_staff_can_read_public_rules_even_when_neither_model_is_bound(self):
+        from app.ai.embedding.factory import EmbeddingFactory
+        from app.ai.llm.factory import AIServiceUnavailable
+
+        self.db.add_all([
+            AIDocument(id=982, document_name="校内流程", document_type="DEFENSE_RULE",
+                       scope="GLOBAL", index_status="SUCCESS", chunk_count=1),
+            AIDocumentChunk(id=992, document_id=982, document_type="DEFENSE_RULE", scope="GLOBAL",
+                            chunk_index=0, section_title="现场", content="答辩规范要求提前十五分钟到场。"),
+        ])
+        self.db.get(AIDocumentChunk, 991).content = "学生个人笔记认为答辩规范要求提前九小时到场。"
+        self.db.commit()
+        with mock.patch.object(LLMFactory, "get", side_effect=AIServiceUnavailable("未绑定")), \
+                mock.patch.object(EmbeddingFactory, "get", side_effect=AIServiceUnavailable("未绑定")):
+            for role, uid, profile in (("TEACHER", 2, 101), ("ADMIN", 1, None)):
+                user = CurrentUser(uid, role, role, role, profile)
+                events = list(SuperAgentOrchestrator(self.db).stream("学校的答辩规范有哪些要求？", user=user, show_route=False))
+                rows = next(e["data"] for e in events if e["event"] == "citations")
+                self.assertEqual(rows["faithfulness"], "excerpt")
+                self.assertIn("十五分钟", str(events))
+                self.assertNotIn("九小时", str(events))
+                self.assertEqual([s["document_id"] for s in rows["sources"]], [982])
+                self.assertEqual(events[-1]["data"]["status"], "DEGRADED")
+
     def test_teacher_tools_are_strictly_isolated_to_guided_students(self):
         ctx = AgentContext(role="TEACHER", teacher_id=101, user_id=2)
         box = toolbox_for_role("TEACHER")

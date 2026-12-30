@@ -291,6 +291,7 @@ class SuperAgentOrchestrator:
             },
             "specialists": list(SPECIALISTS.values()),
             "tools": toolbox.describe(),
+            "keyword_search": settings.bm25_enabled,
             "vector_engine": self._vector_engine_summary(),
             "quick_prompts": _QUICK_PROMPTS.get(clean_role, _QUICK_PROMPTS["STUDENT"]),
             "max_steps": int(getattr(settings, "agent_max_steps", 4) or 4),
@@ -412,6 +413,19 @@ class SuperAgentOrchestrator:
                         if event["event"] == "delta":
                             text += event["data"]
                         yield event
+                elif (role in ("TEACHER", "ADMIN") and not runner.tool_calls and not runner.sources
+                      and "search_regulations" in toolbox.names() and not asks_for_standard(query)
+                      and _contains_any(query, ("规范", "制度", "规定", "参考资料", "材料要求", "答辩要求"))):
+                    # 非学生端不借用学生问答路径。只按当前角色的公共资料权限给出原句。
+                    from app.ai.rag.evidence import append_sources
+
+                    yield {"event": "step", "data": {"index": runner.step_count + 1, "kind": "fallback",
+                                                     "thought": "正在查找校内公共资料原文"}}
+                    runner.step_count += 1
+                    runner.tool_calls.append("search_regulations")
+                    records = toolbox.execute("search_regulations", self.db, ctx, {"query": query})
+                    if isinstance(records, list):
+                        append_sources(runner.sources, records)
 
             if not skip_usage:
                 yield {"event": "step", "data": {"index": runner.step_count + 1, "kind": "verify",

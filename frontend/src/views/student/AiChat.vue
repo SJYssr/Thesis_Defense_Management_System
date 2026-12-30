@@ -114,6 +114,18 @@ const vectorModeTag = computed(() => {
   return { type: 'warning' as const, text: 'PostgreSQL 向量回退' }
 })
 const quickPrompts = computed(() => {
+  if (aiNotice.value?.paused) return []
+  if (aiNotice.value?.direct) {
+    const prompts = [
+      { label: '论文格式', query: '学校对论文正文字号有什么要求？' },
+      { label: '答辩规范', query: '学校的答辩规范有哪些要求？' },
+    ]
+    if (isStudent.value) prompts.unshift(
+      { label: '查看进度', query: '我的毕设进度怎么样？' },
+      { label: '正式成绩', query: '我的正式答辩成绩是多少？' },
+    )
+    return prompts
+  }
   const list = capabilities.value?.quick_prompts
   if (list && list.length) return list
   return promptsForRoute(route.path, userStore.role || 'STUDENT').map((q) => ({ label: q, query: q }))
@@ -258,7 +270,7 @@ async function handleDeleteConversation(conv: AiConversationSummary) {
 
 async function send() {
   const q = input.value.trim()
-  if (!q || sending.value || messagesLoading.value) return
+  if (!q || aiNotice.value?.paused || sending.value || messagesLoading.value) return
   input.value = ''
   followingLatest = true
   const history = aiTasks.chat.messages
@@ -420,7 +432,8 @@ onMounted(async () => {
   ])
   if (!mounted) return
   if (healthRes.status === 'fulfilled') {
-    aiNotice.value = aiAvailabilityNotice(healthRes.value as unknown as AiHealthSnapshot)
+    const keyword = capRes.status === 'fulfilled' ? capRes.value?.data?.keyword_search : undefined
+    aiNotice.value = aiAvailabilityNotice(healthRes.value as unknown as AiHealthSnapshot, userStore.role || 'STUDENT', keyword)
   } else {
     aiNotice.value = null
   }
@@ -527,7 +540,7 @@ onBeforeUnmount(() => {
           <div ref="conversationRef" class="chat-stream">
             <div v-if="!hasMessages && !messagesLoading" class="welcome-stage">
               <span class="spark" aria-hidden="true"></span>
-              <h2>想先了解什么？</h2>
+              <h2>{{ aiNotice?.paused ? '可从历史对话查看已保存的回答' : '想先了解什么？' }}</h2>
               <div class="prompt-grid">
                 <button v-for="item in quickPrompts" :key="item.label" type="button" class="prompt-card" @click="fillQuestion(item.query)">
                   <span>
@@ -590,7 +603,8 @@ onBeforeUnmount(() => {
             </article>
           </div>
         </div>
-        <ChatComposer ref="composer" :scope="config.scope" :placeholder="config.placeholder" @send="send" />
+        <ChatComposer ref="composer" :scope="config.scope" :disabled="aiNotice?.paused"
+          :placeholder="aiNotice?.paused ? '智能问答已暂停' : config.placeholder" @send="send" />
         <p class="chat-note">仅查询校内资料。点击编号可核对原文，审批和成绩以正式记录为准。</p>
       </section>
     </div>

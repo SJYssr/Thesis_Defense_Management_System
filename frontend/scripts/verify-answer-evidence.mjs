@@ -1,6 +1,22 @@
 // Run with Node >=22.18: node scripts/verify-answer-evidence.mjs
 import assert from 'node:assert/strict'
+import { aiAvailabilityNotice } from '../src/utils/chatAvailability.ts'
 import { answerTopic, answerWithEvidence, evidenceView, markdownText } from '../src/utils/answerEvidence.ts'
+
+const unbound = { llm: { status: 'not_configured', detail: '内部详情' }, embedding: { status: 'ok' } }
+const limited = aiAvailabilityNotice(unbound)
+assert.equal(limited.direct, true)
+assert.match(limited.title, /可查原文/)
+assert.doesNotMatch(limited.title, /问答暂不可用|内部详情/)
+for (const role of ['ADMIN', 'TEACHER']) {
+  assert.doesNotMatch(aiAvailabilityNotice(unbound, role).title, /成绩|进度/)
+}
+const noVector = { llm: { status: 'ok' }, embedding: { status: 'down' } }
+assert.match(aiAvailabilityNotice(noVector, 'STUDENT', true).title, /关键词/)
+assert.doesNotMatch(aiAvailabilityNotice(noVector, 'STUDENT', false).title, /关键词/)
+assert.equal(aiAvailabilityNotice({ llm: { status: 'disabled' } }).paused, true)
+assert.equal(aiAvailabilityNotice({ llm: { status: 'disabled', provider: 'mock' } }), null)
+assert.equal(aiAvailabilityNotice({ llm: { status: 'ok' }, embedding: { status: 'ok' } }), null)
 
 const message = {
   content: '甲组为48份 [2]。\n\n乙组为36份 [5]。',

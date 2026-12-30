@@ -3,12 +3,12 @@ import { computed, ref } from 'vue'
 import { FolderOpened, Position } from '@element-plus/icons-vue'
 import { useAiTasksStore } from '@/stores/aiTasks'
 
-defineProps<{ scope: string; placeholder: string }>()
+const props = defineProps<{ scope: string; placeholder: string; disabled?: boolean }>()
 const emit = defineEmits<{ send: [] }>()
 const tasks = useAiTasksStore()
 const field = ref<HTMLTextAreaElement>()
 const length = computed(() => Array.from(tasks.chat.draft.trim()).length)
-const valid = computed(() => !tasks.chat.messagesLoading && length.value >= 2 && length.value <= 2000)
+const valid = computed(() => !props.disabled && !tasks.chat.messagesLoading && length.value >= 2 && length.value <= 2000)
 
 function send() {
   if (valid.value && !tasks.chat.sending) emit('send')
@@ -30,7 +30,7 @@ defineExpose({ focus: () => field.value?.focus() })
     <textarea
       ref="field"
       v-model="tasks.chat.draft"
-      :disabled="tasks.chat.messagesLoading"
+      :disabled="disabled || tasks.chat.messagesLoading"
       aria-label="输入问题"
       :placeholder="placeholder"
       rows="2"
@@ -39,7 +39,7 @@ defineExpose({ focus: () => field.value?.focus() })
     <div class="composer-tools">
       <span class="scope"><el-icon><FolderOpened /></el-icon>{{ scope }}</span>
       <small v-if="length === 1 || length > 2000" role="status">{{ length === 1 ? '至少 2 个字' : '请缩减至 2000 字' }}</small>
-      <span v-else class="key-tip" title="Shift + Enter 换行">Enter 发送</span>
+      <span v-else-if="!disabled" class="key-tip" title="Shift + Enter 换行">Enter 发送</span>
       <el-button v-if="tasks.chat.sending" plain type="danger" @click="tasks.stopChatStream()">停止</el-button>
       <el-button v-else type="primary" :icon="Position" :disabled="!valid" aria-label="发送问题" title="发送问题" @click="send" />
     </div>

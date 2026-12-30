@@ -269,25 +269,7 @@ export function aiHealthFixHint(health?: AiHealthSnapshot | null): string {
   return hints.join(' ')
 }
 
-/** 学生端可用性提示: 未配置或降级必须可见, 不允许静默 */
-export interface AiNotice {
-  type: 'info' | 'warning'
-  title: string
-}
-
-export function aiAvailabilityNotice(health?: AiHealthSnapshot | null): AiNotice | null {
-  if (!health) return null
-  const rows = healthRows(health).filter((row) => row.key === 'llm' || row.key === 'embedding')
-  const notConfigured = rows.some((row) => row.status === 'not_configured')
-  const broken = rows.filter((row) => !isHealthyStatus(row.status) && row.status !== 'disabled' && row.status !== 'not_configured')
-  if (notConfigured) {
-    return { type: 'info', title: '尚未配置 AI 服务, AI 问答暂不可用: ' + healthIssueDetail(health) }
-  }
-  if (broken.length) {
-    return { type: 'warning', title: 'AI 服务异常: ' + broken[0].label + ' ' + broken[0].detail }
-  }
-  return null
-}
+export { aiAvailabilityNotice, type AiNotice } from './chatAvailability'
 
 /** ------------------------------------------------------------ AI 管理端(供应商 + 能力绑定) */
 
