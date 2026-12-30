@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, defer
 
 from app.ai.document.loader import Section, clean_text, parse_document, split_by_headings
 from app.ai.document.source_archive import SourceArchiveError, parse_source_archive
-from app.ai.document.splitter import split_sections
+from app.ai.document.splitter import search_preview, split_sections
 from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import AIServiceUnavailable, LLMFactory
 from app.ai.rag.index_diagnostics import IndexIssue, public_index_error
@@ -300,7 +300,7 @@ class RAGService:
         rows = self.db.scalars(select(AIDocumentChunk).options(defer(AIDocumentChunk.embedding)).where(
             AIDocumentChunk.id.in_(chunk_ids), AIDocumentChunk.document_id.in_(list(docs)),
             AIDocumentChunk.scope == "STUDENT", student_scope_filter(student_id)))
-        chunks = {c.id: RetrievedChunk(c.id, c.document_id, c.document_type, c.section_title, c.content[:1200],
+        chunks = {c.id: RetrievedChunk(c.id, c.document_id, c.document_type, c.section_title, search_preview(c.content),
                                        score=0, source="citation", extra={"document_name": docs[c.document_id].document_name})
                   for c in rows}
         return [chunks[cid] for cid in chunk_ids if cid in chunks]

@@ -295,6 +295,14 @@ class MockLLM(BaseLLMService):
             yield text[i:i + 12]
             time.sleep(0.02)
 
+    @staticmethod
+    def _quote(text: str, limit: int = 220) -> str:
+        """离线验收也只取完整原句，避免截去条件、后半个数字或单位。"""
+        for sentence in re.split(r"(?<=[。！？；])|\n", text):
+            if 2 <= len(sentence.strip()) <= limit:
+                return sentence.strip()
+        return ""
+
     def _render(self, system: str, user: str) -> str:
         # 本地验收替身也通过角色工具实际取数。不得从测试样例或历史消息拼造业务事实。
         if "「规划器」" in system:
@@ -333,7 +341,7 @@ class MockLLM(BaseLLMService):
 
         # 场景识别依据 System Prompt 中的 JSON schema 关键词, 分支条件互斥且顺序敏感
         if "为给定问题选择" in system:
-            return json.dumps({"rubric": [{"expectation": c["excerpt"][:50].strip(),
+            return json.dumps({"rubric": [{"expectation": self._quote(c["excerpt"]),
                                            "source_ids": [c["chunk_id"]]} for c in chunks[:1]]}, ensure_ascii=False)
 
         if "accuracy" in system:  # 回答评价
@@ -341,18 +349,20 @@ class MockLLM(BaseLLMService):
             base = max(60, min(90, 55 + length // 8))
             deferred = "口试结束后的评分" in system
             rubric = ctx.get("rubric", [])
+            quote = self._quote(answer, 240)
+            spoken = f"你刚才提到“{quote}”，" if quote and len(quote) <= 100 else ""
             return json.dumps({
                 "accuracy": int(base * 0.35), "logic": int(base * 0.25),
                 "clarity": int(base * 0.2), "depth": int(max(50, base - 12) * 0.2),
-                "assessment": [{"id": p["id"], "verdict": "partial", "answer_quote": answer[:40],
+                "assessment": [{"id": p["id"], "verdict": "partial" if quote else "insufficient_evidence", "answer_quote": quote,
                                 "reason": "请对照本题原文进一步说明回答的依据。"} for p in rubric],
                 "rubric": rubric,
-                "follow_up_rubric": [{"expectation": c["excerpt"][:50], "source_ids": [c["chunk_id"]]}
+                "follow_up_rubric": [{"expectation": self._quote(c["excerpt"]), "source_ids": [c["chunk_id"]]}
                                      for c in chunks[:1]],
-                "feedback": f"练习反馈：你的回答提到“{answer[:48]}”。请用材料中具体的实现或测试结果支撑这个说法。",
+                "feedback": "请用材料中具体的实现或测试结果支撑这个说法。",
                 "source_ids": [c["chunk_id"] for c in chunks[:1] if "chunk_id" in c],
                 "follow_up_needed": not deferred and length < 120,
-                "follow_up_question": f"你刚才提到“{answer[:48]}”，材料中的哪处实现或测试能验证这个说法？" if length < 120 else None,
+                "follow_up_question": f"{spoken}材料中的哪处实现或测试能验证这个说法？" if length < 120 else None,
             }, ensure_ascii=False)
 
         if "review_turn" in system or "dimension_scores" in system:  # 答辩报告
@@ -385,7 +395,7 @@ class MockLLM(BaseLLMService):
                     break
                 chunk = chunks[i % len(chunks)]
 
-                quote = chunk.get("excerpt", "")[:40].strip()
+                quote = self._quote(chunk.get("excerpt", ""))
                 questions.append({"question": f"在你的项目里，{angle}？",
                                   "question_type": kind, "difficulty": "MEDIUM",
                                   "source_ids": [chunk.get("chunk_id")], "reference": quote,

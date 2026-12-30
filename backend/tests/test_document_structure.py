@@ -10,9 +10,12 @@ from openpyxl import Workbook
 from pptx import Presentation
 from pptx.util import Inches
 
+from app.ai.defense.evidence import excerpt
 from app.ai.document.loader import Section, parse_document, split_by_headings
 from app.ai.document.pdf_layout import read_pages
-from app.ai.document.splitter import split_section_content, split_sections
+from app.ai.document.splitter import FRAGMENT_SUFFIX, search_preview, split_section_content, split_sections
+from app.ai.rag.evidence import append_sources
+from app.ai.rag.grounding import check_answer
 
 
 class DocumentStructureTest(TestCase):
@@ -92,6 +95,56 @@ class DocumentStructureTest(TestCase):
         self.assertEqual(parts[0] + "".join(p[60:] for p in parts[1:]), data)
         with self.assertRaises(ValueError):
             split_section_content(data, 0)
+
+    def test_overlap_never_turns_a_negative_into_a_positive_answer(self):
+        original = "完整的结论为当前条件下没有达到验收要求。"
+        content = original + "请核对。" * 8
+        for metadata in ({}, {"paragraphs": [(3, content)]}):
+            chunks = split_sections([Section("正文", content, metadata=metadata)], 20, 7)
+            rows = []
+            for chunk in chunks:
+                section, text = chunk["section_title"], chunk["content"]
+                body = text.removeprefix(f"[{section}] ")
+                self.assertIn(body, content)
+                self.assertLessEqual(len(body), 20)
+                self.assertFalse(body.startswith("达到验收要求"))
+                append_sources(rows, [{"content": text, "section": section}])
+            answer = check_answer("是否达到验收要求？", "达到验收要求[2]。", rows)
+            self.assertIn(original[:-1], answer.text)
+            self.assertEqual(answer.citations["rejected"], 1)
+            self.assertEqual(answer.citations["sources"][0]["quotes"], [original])
+
+    def test_unbroken_sentences_and_table_rows_are_searchable_but_never_cited_in_parts(self):
+        data = "前置条件" * 15 + "，只有同时满足才可通过，严禁提前放行。"
+        cases = [Section("结论", data), Section("表格 1", "", metadata={"rows": ["条件 | 结果", data + " | 18"]})]
+        for section in cases:
+            parts = split_sections([section], 32, 8)
+            self.assertGreater(len(parts), 1)
+            self.assertIn("通过", "".join(row["content"] for row in parts))
+            sources = []
+            for part in parts:
+                title, text = part["section_title"], part["content"]
+                if title.endswith(FRAGMENT_SUFFIX):
+                    self.assertEqual(excerpt(text, title), "")
+                    append_sources(sources, [{"section": title, "content": text}])
+                else:
+                    self.assertNotIn("前置条件", text)
+            self.assertFalse(sources)
+        complete = "前置条件满足。"
+        body = complete + "记录" * 600 + "未完成。"
+        self.assertEqual(excerpt(body), complete)
+        rows = []
+        append_sources(rows, [{"content": search_preview(body)}])
+        self.assertEqual(rows[0]["content"], complete)
+        self.assertEqual(excerpt("指标 | 数据\n实验组 | " + "备注" * 500, "表格 1"), "")
+
+    def test_whole_sentence_overlap_covers_long_sections_without_rewriting_content(self):
+        text = "".join(f"第{i}项内容。" for i in range(80))
+        chunks = split_sections([Section("正文", text)], 50, 18)
+        self.assertLess(len(chunks), 25)
+        self.assertTrue(all(c["content"] in text and len(c["content"]) <= 50 for c in chunks))
+        self.assertEqual({s for c in chunks for s in c["content"].split("。")}, set(text.split("。")))
+        self.assertTrue(set(chunks[0]["content"].split("。")[:-1]) & set(chunks[1]["content"].split("。")[:-1]))
 
     def test_visible_sheets_and_slide_table(self):
         path = self.file.with_suffix(".xlsx")

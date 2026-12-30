@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
+from app.ai.document.splitter import search_preview
 from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import resolve_system_prompt
@@ -283,7 +284,7 @@ class HybridRetriever:
                 continue
             results.append(RetrievedChunk(
                 chunk_id=cid, document_id=c.document_id, document_type=c.document_type,
-                section_title=c.section_title, content=c.content[:1200],
+                section_title=c.section_title, content=search_preview(c.content),
                 score=round(fused, 6), source="+".join(votes[cid]),
                 extra={"document_name": names[cid], "document_version": versions[cid],
                        "chunk_index": c.chunk_index, "channels": votes[cid],

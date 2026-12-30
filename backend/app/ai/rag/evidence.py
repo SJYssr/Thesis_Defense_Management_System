@@ -3,6 +3,7 @@ import re
 from collections.abc import Iterable
 from datetime import datetime
 
+from app.ai.document.splitter import FRAGMENT_SUFFIX, complete_prefix
 from app.ai.document.standards import LABELS, SCOPES, TARGETS, display_value, read_standard
 from app.ai.inference import outside_reference
 from app.ai.prompts import DOC_TYPE_CN
@@ -43,19 +44,23 @@ def append_sources(sources: list[dict], items: Iterable[dict], *, budget: int = 
             break
         kind = item.get("kind", "document")
         section = str(item.get("section") or "正文")
-        if kind == "document" and _BIB.search(section):
+        if kind == "document" and (_BIB.search(section) or section.endswith(FRAGMENT_SUFFIX)):
             continue
         original = (item.get("content") or "").removeprefix(f"[{section}] ")
+        table = "表格" in section and " | " in original
+        if kind == "document" and original.endswith("…"):
+            original = complete_prefix(original, len(original) - 1, table=table)
+        if table and not _safe_line(original.partition("\n")[0]):
+            continue  # 删除原始列头后不能把下一条数据当成列头。
         content = "\n".join(clean for line in original.splitlines() if (clean := _safe_line(line)))
         if not content:
             continue
         if len(content) > MAX_SOURCE_CHARS:
             if kind != "document":
                 continue
-            end = max(content.rfind(c, 0, MAX_SOURCE_CHARS) for c in "。！？；\n")
-            if end < 0:
+            content = complete_prefix(content, MAX_SOURCE_CHARS, table=table)
+            if not content:
                 continue
-            content = content[:end+1]
         doc_type = item.get("document_type")
         name = _label(item.get("document_name"), DOC_TYPE_CN.get(doc_type, "内部材料"))
         section = _label(section, "正文")

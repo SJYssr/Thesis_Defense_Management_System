@@ -92,7 +92,7 @@ class _Report(BaseModel):
 def _source(hit: RetrievedChunk) -> dict:
     return {"chunk_id": hit.chunk_id, "document_id": hit.document_id, "document_type": hit.document_type,
             "document_name": hit.extra.get("document_name") or "", "section": hit.section_title or "",
-            "excerpt": excerpt(hit.content)}
+            "excerpt": excerpt(hit.content, hit.section_title or "")}
 
 
 def _citations(ids: object, available: dict[int, dict]) -> list[dict]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from app.ai.document.splitter import FRAGMENT_SUFFIX, complete_prefix
 from app.ai.inference import outside_reference
 from app.ai.review_evidence import segments
 
@@ -63,9 +64,15 @@ def grounded_question(text: str, points: list[dict], sources: list[dict], *, ans
     return all(token.casefold() in available for token in _NAMED.findall(text))
 
 
-def excerpt(content: str) -> str:
+def excerpt(content: str, section: str = "") -> str:
     """只展示连续的校内原文，不能跨外链拼接出一句话。"""
-    value = content.strip()[:750]
+    if section.endswith(FRAGMENT_SUFFIX):
+        return ""
+    body = content.removeprefix(f"[{section}] ").strip()
+    table = "表格" in section and " | " in body
+    value = complete_prefix(body, 750, table=table)
+    if table and (outside_reference(value) or ("\n" in body and "\n" not in value)):
+        return ""
     if not outside_reference(value):
         return value
     sentences = re.split(r"(?<=[。！？；])|\r?\n", value)

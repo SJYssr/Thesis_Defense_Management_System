@@ -1,10 +1,27 @@
 """按章节、段落和表格行切分。正文不满足长度上限时才打断单段。"""
 import re
+from collections import deque
 
 from app.ai.document.loader import Section
 
 DEFAULT_CHUNK_SIZE = 700
 DEFAULT_OVERLAP = 120
+FRAGMENT_SUFFIX = " · 非完整片段"
+_BOUNDARY = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)(?=\s+[A-Z\u3400-\u9fff])")
+
+
+def complete_prefix(text: str, limit: int, *, table: bool = False) -> str:
+    """只在完整句子或表格行之后截短，不用残缺的条件、金额和单位作答。"""
+    if len(text) <= limit:
+        return text
+    end = (text.rfind("\n", 0, limit) + 1 if table
+           else max((m.start() for m in _BOUNDARY.finditer(text, 0, limit)), default=0))
+    return text[:end].rstrip()
+
+
+def search_preview(text: str) -> str:
+    """兼容早期大块。仍可搜索的长句须明确标成截断，用于展示而不能取作引文。"""
+    return text if len(text) <= 1200 else text[:1199] + "…"
 
 
 def split_section_content(content: str, chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP) -> list[str]:
@@ -28,13 +45,40 @@ def split_section_content(content: str, chunk_size: int = DEFAULT_CHUNK_SIZE, ov
     return pieces
 
 
+def _index_parts(content: str, size: int, overlap: int, *, row: bool = False):
+    """索引重叠区只重复完整原句。单句或单行已超长时，所有分片都仅供搜索。"""
+    if size < 1:
+        raise ValueError("分块长度必须大于零")
+    content = content.strip()
+    if len(content) <= size:
+        yield "", content
+        return
+    overlap = min(max(0, overlap), size // 2)
+    buf = deque()
+    length = 0
+    for sentence in ([content] if row else _BOUNDARY.split(content)):
+        if not sentence:
+            continue
+        if buf and length + len(sentence) > size:
+            yield "", "".join(buf)
+            while buf and (length > overlap or length + len(sentence) > size):
+                length -= len(buf.popleft())
+        if len(sentence) > size:
+            for part in split_section_content(sentence, size, overlap):
+                yield FRAGMENT_SUFFIX, part
+            continue
+        buf.append(sentence)
+        length += len(sentence)
+    if buf:
+        yield "", "".join(buf)
+
+
 def _positioned_parts(sec: Section, size: int, overlap: int):
     """保留行号和段落号。后续表格块重复首行作为列上下文，但不推断首行一定是表头。"""
     rows = sec.metadata.get("rows")
     items = sec.metadata.get("paragraphs")
     if rows is None and items is None:
-        for part in split_section_content(sec.content, size, overlap):
-            yield "", part
+        yield from _index_parts(sec.content, size, overlap)
         return
     unit = "行" if rows is not None else "段"
 
@@ -55,8 +99,8 @@ def _positioned_parts(sec: Section, size: int, overlap: int):
             buf = ""
         prefix = header if not buf and number != items[0][0] else ""
         if len(prefix) + len(line) > size:
-            for part in split_section_content(line, size - len(prefix), overlap):
-                yield location(number, number), prefix + part
+            for flag, part in _index_parts(line, size - len(prefix), overlap, row=rows is not None):
+                yield location(number, number) + flag, prefix + part
             continue
         if not buf:
             start = number

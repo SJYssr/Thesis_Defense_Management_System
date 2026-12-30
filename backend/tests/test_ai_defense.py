@@ -549,6 +549,17 @@ class AiDefenseBoundaryTest(unittest.TestCase):
         self.assertEqual(prompt["follow_up_to"], {"question": question, "answer": "是"})
         self.assertEqual([c["chunk_id"] for c in prompt["chunks"]], [10])
 
+    def test_offline_grading_preserves_numbers_on_quoted_boundaries(self):
+        note = "甲" * 49 + "500至900字符。"
+        answer = "乙" * 39 + "37.5毫秒。"
+        raw = MockLLM().complete("accuracy", json.dumps({
+            "chunks": [{"excerpt": note, "chunk_id": 10}], "answer": answer,
+            "rubric": [{"id": 1, "expectation": note, "source_ids": [10]}],
+        }))
+        payload = json.loads(raw)
+        self.assertEqual(payload["follow_up_rubric"][0]["expectation"], note)
+        self.assertEqual(payload["assessment"][0]["answer_quote"], answer)
+
     def test_marking_points_reject_fabricated_references_quotes_and_verdicts(self):
         from app.ai.defense.rubric import accuracy_from_evidence, assess_points, marking_points
 
