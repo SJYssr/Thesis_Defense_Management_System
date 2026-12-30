@@ -423,6 +423,109 @@ class WorkflowAssistTests(unittest.TestCase):
             stream.close()
             self.assertIsNone(db.get(GuidanceRecord, self.gr_id).teacher_feedback)
 
+    def test_never_streams_draft_or_lets_provider_invent_a_score_rule_or_bibliography(self):
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as factory:
+            service = WorkflowAssistService(db)
+            factory.return_value.name = "structured"
+            injected = "学校规定95.6%合格，来源 https://outside.example/a"
+            raw = "本周尚未完成测试。计划抽取32份样本。"
+            for scene, user, payload, fields in (
+                ("topic_audit", self.s1, {"title": "推荐系统设计"}, {"score": 99, "verdict": injected}),
+                ("opening_assist", self.s1, {"current_text": raw}, {"draft": injected}),
+                ("guidance_polish", self.s1, {"student_summary": raw}, {"polished_summary": injected}),
+                ("guidance_feedback", self.t1, {"record_id": self.gr_id}, {"feedback": injected}),
+                ("stage_review_assist", self.t1, {"stage": "opening", "report_id": self.op_id},
+                 {"summary": injected, "suggested_comment": injected}),
+                ("defense_questions", self.t2, {"assignment_id": self.asgn_id},
+                 {"questions": [{"question": injected, "focus": "机密姓名学生", "expected_points": injected}]}),
+                ("defense_minutes_polish", self.t2, {"assignment_id": self.asgn_id, "qa_minutes": raw},
+                 {"polished_minutes": injected}),
+                ("showcase_digest", self.s1, {"nomination_id": self.nom_id}, {"quotes": [injected]}),
+                ("task_book_draft", self.t1, {"cycle_id": self.cycle_id},
+                 {"main_tasks": injected, "basic_requirements": injected, "schedule_items": [injected] * 9,
+                  "reference_materials": "模型杜撰的参考书目"}),
+            ):
+                with self.subTest(scene):
+                    wire = json.dumps({"reviews": [], **fields}, ensure_ascii=False)
+                    factory.return_value.stream.return_value = [wire[:12], wire[12:]]
+                    events = list(service.stream(scene=scene, payload=payload, user=user))
+                    self.assertNotIn("delta", [e["event"] for e in events])
+                    for token in ("95.6", "outside.example", "机密姓名学生", "模型杜撰", "成绩优异"):
+                        self.assertNotIn(token, str(events))
+                    data = next(e["data"] for e in events if e["event"] == "result")
+                    self.assertTrue(all(x["source"] and x["label"] for x in data["source_notes"]))
+                    self.assertTrue(data["source_notes"])
+                    self.assertNotIn("score", data)
+                    if scene == "task_book_draft":
+                        self.assertEqual(data["reference_materials"], "")
+                        self.assertEqual(data["schedule_items"], DEFAULT_TASK_BOOK_SCHEDULE_ITEMS)
+                    if scene in ("guidance_polish", "defense_minutes_polish"):
+                        text = data.get("polished_summary") or data.get("polished_minutes")
+                        self.assertEqual(text.replace("\n", ""), raw)
+
+    def test_late_failure_and_changed_input_cannot_release_a_single_draft_fragment(self):
+        def broken(*args, **kwargs):
+            yield "未经复核的进展和引用"
+            raise ValueError("模型尾部返回检索注解")
+
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as factory:
+            service = WorkflowAssistService(db)
+            args = dict(scene="guidance_polish", payload={"student_summary": "未通过单元测试"}, user=self.s1)
+            factory.return_value.name = "structured"
+            factory.return_value.stream.side_effect = broken
+            events = list(service.stream(**args))
+            self.assertEqual({e["event"] for e in events}, {"stage", "error", "done"})
+            self.assertNotIn("未经复核", str(events))
+            prepared = service.preflight(**args)
+            args["payload"]["student_summary"] = "还未提交测试报告"
+            factory.return_value = MockLLM()
+            events = {e["event"]: e["data"] for e in service.stream(prepared=prepared, **args)}
+            self.assertEqual(events["error"]["code"], "STALE_CONTEXT")
+            self.assertNotIn("result", events)
+
+    def test_excerpt_keeps_negation_and_cannot_cross_fields_or_claim_invented_results(self):
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as factory:
+            record = db.get(GuidanceRecord, self.gr_id)
+            record.student_summary = "修改了计划。尚未完成模型测试与对照实验。"
+            db.commit()
+            factory.return_value.name = "structured"
+            factory.return_value.stream.return_value = [json.dumps({"reviews": [
+                {"field": "current_summary", "quote": "完成模型测试与对照实验", "focus": "test"},
+                {"field": "current_summary", "quote": "对照实验成功率为90%", "focus": "test"},
+                {"field": "recent_history", "quote": "修改了计划。", "focus": "plan"},
+            ]}, ensure_ascii=False)]
+            events = {e["event"]: e["data"] for e in WorkflowAssistService(db).stream(
+                scene="guidance_feedback", payload={"record_id": self.gr_id}, user=self.t1,
+            )}
+            result = events["result"]
+            self.assertIn("尚未完成模型测试与对照实验。", result["feedback"])
+            self.assertNotIn("90%", str(result))
+            self.assertEqual(len(result["source_notes"]), 1)
+            self.assertIn("第 3 周", result["source_notes"][0]["source"])
+
+    def test_nomination_only_cites_published_score_and_approved_material(self):
+        from app.modules.excellence.review import record_for, thresholds, version
+        from app.shared import state_machine as sm
+
+        with self.SessionLocal() as db, patch("app.ai.workflow_assist.LLMFactory.get") as factory:
+            nom = db.get(ExcellenceNomination, self.nom_id)
+            sm.transition(db, sm.EXCELLENCE, nom, "revoke", self.admin, comment="补实测依据")
+            db.commit()
+            factory.return_value.name = "structured"
+            factory.return_value.stream.return_value = [json.dumps({
+                "quotes": ["已完成原型", "获得国际大奖"], "nomination_reason": "98分，获得国际大奖",
+            }, ensure_ascii=False)]
+            payload = {"cycle_id": self.cycle_id,
+                       "expected_version": version(record_for(db, self.cycle_id), thresholds(db))}
+            events = {e["event"]: e["data"] for e in WorkflowAssistService(db).stream(
+                scene="excellence_reason", payload=payload, user=self.t1,
+            )}
+            result = events["result"]
+            self.assertIn("已完成原型", result["nomination_reason"])
+            self.assertIn("95", result["nomination_reason"])
+            self.assertIn("已发布", result["source_notes"][0]["source"])
+            self.assertNotIn("国际大奖", str(result))
+
     def test_workflow_assist_all_core_scenes_and_guards(self) -> None:
         with patch("app.ai.workflow_assist.LLMFactory.get", return_value=MockLLM()), \
              patch("app.db.session.SessionLocal", self.SessionLocal):

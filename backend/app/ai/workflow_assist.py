@@ -21,7 +21,18 @@ from sqlalchemy.orm import Session
 
 from app.ai.llm.factory import LLMFactory
 from app.ai.prompts import untrusted_note
-from app.ai.review_evidence import check_action
+from app.ai.review_evidence import REVIEW_CONTRACT, check_action
+from app.ai.workflow_evidence import (
+    SELECT_EXCERPTS,
+    excerpts,
+    internal,
+    local_reviews,
+    note,
+    oral_questions,
+    polish,
+    reviewed,
+    task_book,
+)
 from app.core.exceptions import (
     BusinessException,
     ConflictException,
@@ -96,20 +107,17 @@ def _extract_json_block(text: str) -> dict | None:
         return None
 
 
-def _text(obj: dict, key: str, *, required: bool = True) -> str:
+def _text(obj: dict, key: str) -> str:
     value = obj.get(key) if isinstance(obj, dict) else None
     if isinstance(value, str) and value.strip():
         return value.strip()
-    if required:
-        raise ValueError("模型未返回有效建议")
-    return ""
+    raise ValueError("模型未返回有效建议")
 
 
-def _points(obj: dict, key: str) -> list[str]:
-    values = obj.get(key)
-    if not isinstance(values, list):
-        return []
-    return [v.strip() for v in values if isinstance(v, str) and v.strip()][:5]
+def _comparison_note(meta: dict) -> dict:
+    return note("题名相似度", "校内已发布题目 · 本地比对",
+                f"从最近发布的题目中比对了 {meta['compared_count']} 项，按题名的字符顺序和相邻字对计算。"
+                "只列出相似度达到 35% 的前三项，不代表抄袭或审核结论。")
 
 
 def _record_usage(
@@ -177,18 +185,15 @@ class WorkflowAssistService:
         started = datetime.now()
         model_name = "unavailable"
 
-        yield {"event": "stage", "data": {"scene": scene, "message": "正在读取业务上下文与校标规范..."}}
+        yield {"event": "stage", "data": {"scene": scene, "message": "正在核对可用材料和业务记录…"}}
 
         system_prompt, user_prompt, meta, mock_result, parser = (
             prepared if prepared is not None else self._prepare_scene(scene, payload, user)
         )
         # 依赖业务记录的建议要在返回前重读授权、状态和输入。校验通过前仅传进度，
         # 避免另一窗口已通过审核、评委被移出或公开授权撤回后仍泄露旧内容。
-        guarded = scene in {
-            "guidance_feedback", "stage_review_assist", "task_book_draft", "defense_questions",
-            "defense_minutes_polish", "excellence_reason", "showcase_digest",
-        } or (scene == "topic_audit" and "proposal_id" in payload)
-        if meta and not guarded:
+        public_audit = scene == "topic_audit" and "proposal_id" not in payload
+        if public_audit:
             yield {"event": "meta", "data": meta}
         yield {"event": "stage", "data": {"scene": scene, "message": "AI 正在生成结构化建议..."}}
 
@@ -198,41 +203,36 @@ class WorkflowAssistService:
             llm = LLMFactory.get()
             model_name = getattr(llm, "name", "unknown")
             if model_name == "mock":
-                preview = mock_result.get("_preview") or json.dumps(mock_result, ensure_ascii=False, indent=2)
-                pieces = (preview[i:i + 24] for i in range(0, len(preview), 24))
+                pieces = [json.dumps(mock_result, ensure_ascii=False)]
             else:
                 pieces = llm.stream(system_prompt + "\n" + untrusted_note(), user_prompt, temperature=0.35)
             last_stage = datetime.now()
             for piece in pieces:
                 chunks.append(piece)
-                if not guarded:
-                    yield {"event": "delta", "data": piece}
-                elif (datetime.now() - last_stage).total_seconds() >= 4:
+                if (datetime.now() - last_stage).total_seconds() >= 4:
                     # 长生成也保留流的取消点，不向浏览器发送未经复核的正文。
                     last_stage = datetime.now()
                     yield {"event": "stage", "data": {"scene": scene, "message": "正在整理建议，可继续操作。"}}
 
-            if guarded:
-                self.db.expire_all()
-                try:
-                    account = self.db.get(SysUser, user.id)
-                    if not account or account.deleted_at or account.status != 1 or account.role != user.role:
-                        raise PermissionDeniedException()
-                    latest = self._prepare_scene(scene, payload, user)
-                    current = latest[:3] == (system_prompt, user_prompt, meta)
-                except BusinessException:
-                    current = False
-                if not current:
-                    status = "STALE"
-            if status == "STALE":
+            self.db.expire_all()
+            try:
+                account = self.db.get(SysUser, user.id)
+                if not account or account.deleted_at or account.status != 1 or account.role != user.role:
+                    raise PermissionDeniedException()
+                latest = self._prepare_scene(scene, payload, user)
+                current = latest[:3] == (system_prompt, user_prompt, meta)
+            except BusinessException:
+                current = False
+            if not current:
+                status = "STALE"
                 yield {"event": "error", "data": {"code": "STALE_CONTEXT", "message": "记录已变化，请重新打开后核对。"}}
             else:
+                parsed = parser("".join(chunks).strip(), mock_result)
+                if scene == "task_book_draft":
+                    parsed = task_book(parsed, json.loads(user_prompt))
                 if model_name == "mock":
-                    parsed = {k: v for k, v in mock_result.items() if not k.startswith("_")}
                     parsed["demo"] = True
-                else:
-                    parsed = parser("".join(chunks).strip(), mock_result)
-                if guarded and meta:
+                if meta and not public_audit:
                     yield {"event": "meta", "data": meta}
                 yield {"event": "result", "data": parsed}
         except GeneratorExit:
@@ -241,10 +241,11 @@ class WorkflowAssistService:
         except Exception as exc:  # noqa: BLE001
             status = "FAILED"
             logger.warning("流程 AI 辅助失败 scene=%s error=%s", scene, type(exc).__name__)
-            if scene == "topic_audit" and not guarded:
+            if public_audit:
                 # 题名相似度由本地规则计算，模型故障时仍可显示真实检索结果。
                 yield {"event": "result", "data": {
                     **meta, "degraded": True, "verdict": "AI 分析暂不可用，已比对最近发布的题目。",
+                    "source_notes": [_comparison_note(meta)],
                 }}
             else:
                 yield {"event": "error", "data": {"message": "AI 暂未生成有效建议，请稍后重试。"}}
@@ -330,47 +331,35 @@ class WorkflowAssistService:
         top_sims = sims[:3]
         lint = lint_terminology({"title": title, "description": desc, "requirements": req})
 
-        system = (
-            "你是高校本科毕业设计选题评审专家。请用中文评估课题工作量、难度、边界清晰度与工程可行性，"
-            "只依据已填写的内容提出修改建议，不能假定具体框架、数据规模或实验结果。"
-            "仅输出紧凑 JSON 对象，包含字段：verdict(60字内的结论)、score(0-100整数)、strengths(字符串数组)、"
-            "risks(字符串数组)、polished_description(课题简介)、polished_requirements(技术与成果要求)。"
-            "优点和风险各至多2项，每项40字以内。润色时保留原文关键约束，空白栏目仅按题意建议，每栏建议不超过150字。"
-            f"不要复述相似题目。\n{term_clause}"
-        )
-        user_p = json.dumps({
-            "title": title, "description": desc, "requirements": req,
-            "similar_existing_topics": top_sims, "terminology_issues": lint["issues"][:8],
-        }, ensure_ascii=False)
-        mock = {
-            "verdict": f"课题「{title}」方向明确、工程闭环完整，建议进一步量化核心性能与实验对比指标。",
-            "score": 86,
-            "strengths": ["选题贴合本科专业培养目标，兼具系统实现与算法/数据验证价值。", "技术栈清晰，具备按学期节奏分阶段交付的可行性。"],
-            "risks": [
-                "若存在高相似历史课题，请明确差异化创新模块避免撞题。" if top_sims else "建议细化数据集规模与评测指标，防止工作量评估模糊。",
-            ],
-            "polished_description": desc or f"本课题围绕「{title}」开展需求调研、架构设计与原型系统研发，采用前后端分离与规范数据持久化方案，解决核心业务痛点并完成对比测试。",
-            "polished_requirements": req or "1. 规范使用 Spring Boot/FastAPI、Vue.js 与 MySQL/PostgreSQL 等主流技术栈；\n2. 完成核心业务闭环与单元测试，输出完整毕业设计说明书（论文）。",
-            "similar_topics": top_sims,
-            "terminology": lint,
-            "_preview": f"【选题体检结论】课题「{title}」可行性良好（86分），已生成润色后的课题简介与技术要求，可一键回填。",
-        }
+        fields = {"title": title, "description": desc, "requirements": req}
+        system = "帮助教师检查选题的边界与可验证性。仅选择题名、课题简介或研究要求中的原句。" + REVIEW_CONTRACT + "\n" + term_clause
+        user_p = json.dumps(fields, ensure_ascii=False)
+        meta = {"similar_topics": top_sims, "compared_count": compared, "terminology_issue_count": lint["issue_count"]}
 
         def parser(raw: str, fb: dict) -> dict:
-            obj = _extract_json_block(raw) or {}
+            points = reviewed(_extract_json_block(raw) or {}, fields)
+            risks = []
+            if top_sims:
+                risks.append("对照相近题名，说明研究对象、方法或交付物的差异。")
+            if not desc:
+                risks.append("补充课题简介，写清希望解决的问题。")
+            if not req:
+                risks.append("明确预期成果和验收方式。")
+            risks.extend(dict.fromkeys(p["tip"] for p in points))
+            labels = {"title": "题名", "description": "课题简介", "requirements": "技术与成果要求"}
             return {
-                "verdict": _text(obj, "verdict"),
-                "score": obj["score"] if type(obj.get("score")) is int and 0 <= obj["score"] <= 100 else None,
-                "strengths": _points(obj, "strengths"),
-                "risks": _points(obj, "risks"),
-                "polished_description": _text(obj, "polished_description", required=False),
-                "polished_requirements": _text(obj, "polished_requirements", required=False),
-                "similar_topics": top_sims,
-                "terminology": lint,
+                "verdict": f"发现相近题名，最高相似度为 {top_sims[0]['similarity']}%。" if top_sims else
+                           ("比对范围内没有相近题名。" if compared else "暂无可比对的已发布题目。"),
+                "risks": risks[:4] or ["核对选题范围和预期成果能否一一对应。"],
+                "polished_description": lint["fixed_fields"].get("description", "") if internal(desc) else "",
+                "polished_requirements": lint["fixed_fields"].get("requirements", "") if internal(req) else "",
+                "similar_topics": top_sims, "terminology": lint,
+                "source_notes": [_comparison_note(meta), note("内容和术语", "本次提交的选题 · 系统术语表",
+                                                              f"{title} · 术语提醒 {lint['issue_count']} 处")]
+                                + [note("核对建议", labels[p["field"]], p["quote"]) for p in points],
             }
 
-        meta = {"similar_topics": top_sims, "compared_count": compared, "terminology_issue_count": lint["issue_count"]}
-        return system, user_p, meta, mock, parser
+        return system, user_p, meta, local_reviews(fields), parser
 
     # ---------- 2. 校标任务书一键起草 ----------
     def _prep_task_book_draft(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -393,17 +382,15 @@ class WorkflowAssistService:
         })
         if payload.get("expected_version", version) != version:
             raise ConflictException("任务书已变化，请重新打开后核对")
-        title = topic.title if topic else "毕业设计课题"
+        if not topic or not internal(topic.title):
+            raise BusinessException("无法核对当前课题，请先确认选题。")
+        title = topic.title
 
         system = (
-            "你是高校毕业设计指导教师助手。请严格按照学校正式《毕业论文（设计）任务书》格式起草完整任务书，"
-            "输出严格 JSON，包含 4 个键：\n"
-            "- main_tasks: 250字内，分「一、研究目的」与「二、研究任务（系统需求分析、系统设计、功能开发与实现、系统测试与优化）」\n"
-            "- basic_requirements: 250字内，分「调查研究」「技术与方法」「设计技术要求」「原始资料（数据）」「注意事项」\n"
-            "- schedule_items: 9个字符串，按给定的校标阶段顺序，每项只写一条与本课题相关、可核验的任务，"
-            "每项35字内，不输出序号或日期。\n"
-            "- reference_materials: 字符串，最多3条与课题相关的真实官方文档名，无法确认则留空，不得编造引文。\n"
-            "只输出紧凑 JSON，禁止补造技术栈、数据规模和验收数值。\n"
+            "你是高校毕业设计指导教师助手。仅整理课题原文，按原顺序分段，不改动事实。"
+            "严格输出 JSON，main_tasks 对应 topic_description，basic_requirements 对应 topic_requirements。"
+            "没有内容时填待确认。schedule_items 为九个字符串，依次从对应的任务模板选取一条适合课题的原始任务，"
+            "不带序号和日期。禁止提供参考文献、数据、要求或其他外部内容。\n"
             f"{term_clause}"
         )
         user_p = json.dumps({
@@ -414,35 +401,17 @@ class WorkflowAssistService:
             "schedule_template": [item["tasks"] for item in DEFAULT_TASK_BOOK_SCHEDULE_ITEMS],
         }, ensure_ascii=False)
         mock = {
-            "main_tasks": (
-                f"一、研究目的\n本课题旨在围绕「{title}」构建架构清晰、性能可靠的软件系统，提升业务数字化与智能化水平。\n\n"
-                "二、研究任务\n系统需求分析\n（1）调研核心业务场景与多角色痛点，形成完整《需求规格说明书》；\n"
-                "系统设计\n（1）采用前后端分离架构完成模块划分、RESTful 接口定义与数据库 E-R 设计；\n"
-                "功能开发与实现\n（1）完成核心业务闭环、权限控制与数据可视化展示；\n"
-                "系统测试与优化\n（1）完成单元测试、集成测试及并发性能优化。"
-            ),
-            "basic_requirements": (
-                "调查研究\n（1）查阅国内外相关文献不少于 10 篇，梳理主流技术方案与不足。\n\n"
-                "技术与方法\n（1）规范采用 Spring Boot / Python、Vue.js、MySQL / PostgreSQL 与 Redis 等技术栈。\n\n"
-                "设计技术要求\n（1）数据库表结构满足第三范式并建立合理索引；\n（2）接口遵循 RESTful 规范并具备完善异常处理。\n\n"
-                "原始资料（数据）\n（1）公开基准数据集及开源框架官方文档。\n\n"
-                "注意事项\n（1）严守学术诚信，严格遵守《毕业设计专业术语及英文大小写规范》，定期向导师汇报进展。"
-            ),
-            "schedule_items": [dict(it) for it in DEFAULT_TASK_BOOK_SCHEDULE_ITEMS],
-            "reference_materials": (
-                "[1] Craig Walls. Spring Boot 实战[M]. 北京: 人民邮电出版社, 2022.\n"
-                "[2] 霍春阳. Vue.js 设计与实现[M]. 北京: 人民邮电出版社, 2022.\n"
-                "[3] Baron Schwartz. 高性能 MySQL[M]. 北京: 电子工业出版社, 2022."
-            ),
-            "_preview": f"已按学校《毕业论文（设计）任务书》标准结构为「{title}」生成研究目的与任务、基本要求、9 阶段进度安排及参考资料，请在本地核对并完善任务书，上传后下发。",
+            "main_tasks": topic.description if topic and topic.description else "待确认",
+            "basic_requirements": topic.requirements if topic and topic.requirements else "待确认",
+            "schedule_items": [it["tasks"] for it in DEFAULT_TASK_BOOK_SCHEDULE_ITEMS],
         }
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
             items = obj.get("schedule_items")
             if not isinstance(items, list) or len(items) != len(DEFAULT_TASK_BOOK_SCHEDULE_ITEMS):
-                raise ValueError("任务书进度表缺少校标要求的九个阶段")
-            # 校标序号和周次由系统提供。模型只需按顺序给出各阶段的课题任务。
+                raise ValueError("任务书进度表未覆盖全部模板阶段")
+            # 模板序号和周次由系统提供。解析后统一核对阶段任务。
             if not all(isinstance(item, str) and item.strip() for item in items):
                 raise ValueError("任务书进度表存在无效任务")
             out = {
@@ -452,17 +421,8 @@ class WorkflowAssistService:
                     {**template, "tasks": task.strip()}
                     for template, task in zip(DEFAULT_TASK_BOOK_SCHEDULE_ITEMS, items, strict=True)
                 ],
-                "reference_materials": _text(obj, "reference_materials", required=False),
+                "reference_materials": "",
             }
-            # 二次过一遍术语规则自动修大小写
-            lint = lint_terminology({
-                "main_tasks": out["main_tasks"],
-                "basic_requirements": out["basic_requirements"],
-                "reference_materials": out["reference_materials"],
-            })
-            out["main_tasks"] = lint["fixed_fields"]["main_tasks"]
-            out["basic_requirements"] = lint["fixed_fields"]["basic_requirements"]
-            out["reference_materials"] = lint["fixed_fields"]["reference_materials"]
             return out
 
         return system, user_p, {"topic_title": title, "version": version}, mock, parser
@@ -477,26 +437,22 @@ class WorkflowAssistService:
         target_field = str(payload.get("field") or "literature_review").strip()
         current_text = str(payload.get("current_text") or "").strip()
 
-        system = (
-            "你是高校开题报告写作辅导专家。请根据学生课题名称和指定栏目，生成规范、学术、可直接参考修改的中文段落或大纲，"
-            f"输出 JSON: {{\"field\": \"字段名\", \"draft\": \"规范化正文\"}}。\n{term_clause}"
-        )
-        user_p = json.dumps({
-            "topic_title": title, "target_field": target_field, "current_text": current_text,
-        }, ensure_ascii=False)
-        mock = {
-            "field": target_field,
-            "draft": current_text or f"围绕「{title}」，建议从（1）国外研究现状、（2）国内研究现状及（3）现有系统不足与本课题改进方向三个层次展开论述，并在架构中规范使用 Spring Boot、Vue.js、MySQL 与 Redis 等术语。",
-            "_preview": "已提供写作参考，请核对后在本地完善报告。",
-        }
+        system = "只检查学生开题栏目中提供的内容及课题名称。" + REVIEW_CONTRACT + "\n" + term_clause
+        fields = {"topic_title": title, "current_text": current_text}
+        user_p = json.dumps({**fields, "target_field": target_field}, ensure_ascii=False)
 
         def parser(raw: str, fb: dict) -> dict:
-            obj = _extract_json_block(raw) or {}
-            draft = _text(obj, "draft")
-            fixed = lint_terminology({"draft": draft})["fixed_fields"]["draft"]
-            return {"field": target_field, "draft": fixed}
+            points = reviewed(_extract_json_block(raw) or {}, fields)
+            tips = list(dict.fromkeys(p["tip"] for p in points))
+            return {
+                "field": target_field,
+                "draft": "\n".join(tips) or "先列出本栏要回答的问题，再对照现有材料写明依据和待验证的内容。",
+                "source_notes": [note("写作提纲", "当前选题和开题草稿", title)] + [
+                    note("核对建议", "栏目原文" if p["field"] == "current_text" else "选题名称", p["quote"]) for p in points
+                ],
+            }
 
-        return system, user_p, {"target_field": target_field}, mock, parser
+        return system, user_p, {"target_field": target_field}, local_reviews(fields), parser
 
     # ---------- 4. 学生周报要点一键整理 ----------
     def _prep_guidance_polish(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -509,27 +465,18 @@ class WorkflowAssistService:
             raise BusinessException("周报要点不能超过 4000 字")
         week_no = payload.get("week_no") or 1
         system = (
-            "你是毕业设计周报整理助手。请将学生的零散记录整理为条理清晰、客观具体的中文周报（分「本周完成进展」「遇到的问题与思考」「下周计划」三段），"
-            "仅整理原文，保留事实和不确定性。缺少的部分标注待补充，不要虚构进度、困难或计划。"
-            f"直接输出 JSON: {{\"polished_summary\": \"整理后的完整周报\"}}。\n{term_clause}"
+            "你是毕业设计周报整理助手。仅在原文句末调整分段，允许规范术语大小写。"
+            "保留每句的所有文字、数字和标点，不添加标题、进展、计划或评价。"
+            f'只输出 JSON 对象 {{"polished_summary": "按原顺序分段的周报"}}。\n{term_clause}'
         )
         user_p = json.dumps({"week_no": week_no, "raw_notes": raw_notes}, ensure_ascii=False)
-        mock = {
-            "polished_summary": (
-                f"【第 {week_no} 周进展总结】\n"
-                f"1. 本周完成进展：{raw_notes}\n"
-                "2. 存在问题与思考：部分核心边界场景与性能测试尚待补充验证。\n"
-                "3. 下周计划：对照任务书里程碑完善模块联调，并整理阶段文档提交导师审阅。"
-            ),
-            "_preview": "已将您的零散要点整理为「本周完成进展 / 存在问题 / 下周计划」三段式规范周报，可一键回填。",
-        }
 
         def parser(raw: str, fb: dict) -> dict:
-            obj = _extract_json_block(raw) or {}
-            text = _text(obj, "polished_summary")
-            return {"polished_summary": lint_terminology({"t": text})["fixed_fields"]["t"]}
+            text = _text(_extract_json_block(raw) or {}, "polished_summary")
+            return {"polished_summary": polish(raw_notes, text),
+                    "source_notes": [note("整理依据", "学生本次填写的周报要点", raw_notes)]}
 
-        return system, user_p, {"week_no": week_no}, mock, parser
+        return system, user_p, {"week_no": week_no}, {"polished_summary": raw_notes}, parser
 
     # ---------- 5. 导师周报批阅意见生成 ----------
     def _prep_guidance_feedback(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -557,11 +504,10 @@ class WorkflowAssistService:
             .order_by(GuidanceRecord.week_no.desc(), GuidanceRecord.id.desc())
             .limit(3)
         ).all()
-        system = (
-            "你是高校本科毕业设计指导教师助手。结合学生历史周报与本周进展，生成具体、鼓励与纠偏并重的中文指导意见（120-260字），"
-            "点明本周具体进展与待解决的问题，结合上次意见给出一条可核查的下一步任务，不臆测未报告的工作。"
-            f"输出 JSON: {{\"feedback\": \"指导意见正文\"}}。\n{term_clause}"
-        )
+        system = ("帮助老师批阅本周报告。仅从 current_summary 栏目选择原句，历史意见只用于确定本周核对重点。"
+                  + REVIEW_CONTRACT + "\n" + term_clause)
+        fields = {"current_summary": rec.student_summary or ""}
+        source = f"第 {rec.week_no} 周 · 学生周报"
         user_p = json.dumps({
             "week_no": rec.week_no,
             "current_summary": rec.student_summary or "",
@@ -570,20 +516,18 @@ class WorkflowAssistService:
                 for r in recent
             ],
         }, ensure_ascii=False)
-        mock = {
-            "feedback": (
-                f"第 {rec.week_no} 周工作推进有序，已按计划完成阶段任务。建议下周重点强化核心模块的异常边界测试与数据校验，"
-                "同步对照《毕业设计专业术语及英文大小写规范》整理设计文档，如有阻塞及时线下沟通。"
-            ),
-            "_preview": "已结合该生历史周报生成针对性导师指导意见，可一键填入批阅框。",
-        }
 
         def parser(raw: str, fb: dict) -> dict:
-            obj = _extract_json_block(raw) or {}
-            text = _text(obj, "feedback")
-            return {"feedback": lint_terminology({"t": text})["fixed_fields"]["t"]}
+            points = reviewed(_extract_json_block(raw) or {}, fields)
+            if not points:
+                return {"feedback": "请对照任务书说明本周进展，并列出可以核查的成果与下一步安排。",
+                        "source_notes": [note("核对范围", source, fields["current_summary"])]}
+            return {
+                "feedback": "\n".join(f"关于“{p['quote']}”，请{p['tip']}" for p in points[:2]),
+                "source_notes": [note("批阅建议", source, p["quote"]) for p in points[:2]],
+            }
 
-        return system, user_p, {"record_id": rec.id, "history_count": len(recent)}, mock, parser
+        return system, user_p, {"record_id": rec.id, "history_count": len(recent)}, local_reviews(fields), parser
 
     # ---------- 6. 阶段报告导师 AI 辅审摘要 + 评语建议 ----------
     def _prep_stage_review_assist(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -616,50 +560,41 @@ class WorkflowAssistService:
             field_map = {"file_text": rep.file_text[:12000]}
         lint = lint_terminology(field_map)
 
-        system = (
-            "你是高校本科毕业设计审核专家辅助助手。请阅读学生提交的阶段材料及术语校验结果，"
-            "仅引用材料中的具体事实，指出一项能实际验证的改进措施，不代替教师作出审批或评分决定。"
-            "输出 JSON: {\"summary\": \"120字内核心内容摘要\", \"weaknesses\": [\"薄弱点1\", \"薄弱点2\"], "
-            "\"suggested_comment\": \"可直接发送给学生的结构化审核评语(100-220字)\"}。\n"
-            f"{term_clause}"
-        )
+        system = "辅助教师审阅本版阶段材料，只选取 content 中的原句。" + REVIEW_CONTRACT + "\n" + term_clause
         facts = {"stage": stage, "version": rep.current_version, "content": field_map,
                  "terminology_issues": lint["issues"][:10]}
         if revision:
             facts["退回复查"] = revision.prompt(FIELD_LABELS_CN)
             system += "\n" + FOLLOWUP_PROMPT
         user_p = json.dumps(facts, ensure_ascii=False)
-        mock = {
-            "summary": f"该生提交了第 v{rep.current_version or 1} 版材料，整体结构较完整，技术路线与研究目标基本清晰。",
-            "weaknesses": [
-                f"检测到 {lint['issue_count']} 处专业术语/英文大小写不规范，建议修改后重新定稿。" if lint["issue_count"] else "部分核心实验指标与对比方案描述偏简略，建议补充量化验证标准。",
-                "参考文献与国内外研究现状的关联论述可进一步增强。",
-            ],
-            "suggested_comment": (
-                "材料整体框架符合学院要求，研究目标明确。"
-                + (f"请按《专业术语及英文大小写规范》修正 {lint['issue_count']} 处英文大小写与术语表述；" if lint["issue_count"] else "")
-                + "建议补充核心模块的测试指标与进度细化节点，完善后推进下一阶段工作。"
-            ),
-            "terminology": lint,
-            "_preview": "已完成阶段材料核心摘要、术语体检与审核评语建议，可点击一键填入评语框。",
-        }
+        version = rep.current_version or 1
+        stage_name = {"opening": "开题", "midterm": "中期", "final": "终期"}[stage]
+        origin = f"{stage_name}材料 · 第 {version} 版"
 
         def parser(raw: str, fb: dict) -> dict:
             obj = _extract_json_block(raw) or {}
+            points = reviewed(obj, field_map)
+            notes = [note("送审版本与术语提醒", origin, f"系统术语表在本次送审摘录中标记 {lint['issue_count']} 处。")]
+            notes.extend(note("核对建议", origin + " · " + FIELD_LABELS_CN.get(p["field"], "正文"), p["quote"])
+                         for p in points)
+            tips = list(dict.fromkeys(p["tip"] for p in points))
+            if lint["issue_count"]:
+                tips.append("请对照术语提醒核实英文拼写和大小写。")
+            if revision:
+                notes.append(note("退回复查", "上次审核意见与本次材料对照", revision.comment))
             return {
-                "summary": _text(obj, "summary"),
-                "weaknesses": _points(obj, "weaknesses"),
-                "suggested_comment": _text(obj, "suggested_comment"),
+                "summary": origin + ("，以下内容建议人工核对。" if points else "，未提取到可核对的重点原句。"),
+                "weaknesses": [f"{FIELD_LABELS_CN.get(p['field'], '正文')} · {p['quote']}" for p in points],
+                "suggested_comment": "".join(tips) or "请对照本阶段的研究目标，标明各项结论的依据。",
                 "terminology": lint,
                 "followups": revision.followups(obj.get("followups")) if revision else [],
+                "source_notes": notes,
             }
 
         meta = {"terminology_issue_count": lint["issue_count"]}
         if revision:
             meta["revision"] = revision.public()
-            mock["revision"] = revision.public()
-            mock["followups"] = []
-        return system, user_p, meta, mock, parser
+        return system, user_p, meta, local_reviews(field_map), parser
 
     # ---------- 7. 现场答辩盲审安全 AI 追问建议 ----------
     def _defense_context(self, payload: dict, user: CurrentUser):
@@ -724,7 +659,8 @@ class WorkflowAssistService:
         ]
         for stage, model, fields in stages:
             report = self.db.scalar(select(model).where(
-                model.cycle_id == cycle.id, model.status.in_(("SUBMITTED", "APPROVED"))
+                model.cycle_id == cycle.id, model.student_id == cycle.student_id,
+                model.topic_id == cycle.topic_id, model.status.in_(("SUBMITTED", "APPROVED"))
             ))
             if report and report.file_id:
                 # 盲审原件可能内嵌身份信息，仅使用已脱敏的课题信息。
@@ -736,41 +672,21 @@ class WorkflowAssistService:
                 }
             if sess.stage == stage:
                 break
+        from app.modules.stages.engine import FIELD_LABELS_CN
+
         system = (
-            "你是高校本科毕业答辩评委助手。请依据提供的答辩材料（不涉及任何个人身份信息），"
-            "每道题应围绕材料中一项具体主张，开题侧重方案，中期侧重进度，终期侧重验证。材料未提及的工作不可视作已完成。"
-            "设计 4 道便于现场口述的追问。每题只问一件事，问题55字以内，考察维度8字以内，"
-            "参考要点仅列出评分时应核实的证据，最多60字，不写示范答案。只输出紧凑 JSON: "
-            "{\"questions\": [{\"question\": \"具体问题\", \"focus\": \"考察维度\", \"expected_points\": \"参考作答要点\"}]}。\n"
-            f"{term_clause}"
+            "为现场评委选出适合追问的材料原句。开题侧重方案，中期侧重进度，终期侧重验证。"
+            "field 用 阶段.字段 形式，例如 opening.technical_route。不得补充身份、假定进展或代替评委评分。"
+            + REVIEW_CONTRACT + "\n" + term_clause
         )
-        user_p = json.dumps(mat_ctx, ensure_ascii=False)
-        t_title = mat_ctx["topic_title"]
-        mock = {
-            "is_blind": blind,
-            "questions": [
-                {"question": f"在「{t_title}」的系统架构设计中，相比传统单体方案，你当前方案的核心权衡与瓶颈是什么？", "focus": "架构合理性", "expected_points": "能讲清模块解耦、数据一致性及高并发下的瓶颈应对方案。"},
-                {"question": "请结合实际测试数据，说明核心功能或算法在异常输入与边界条件下的鲁棒性表现。", "focus": "测试与验证", "expected_points": "给出具体指标、对比基线及失败回退处理逻辑。"},
-                {"question": "你的数据库表结构如何保证并发写入下的数据一致性与查询效率？", "focus": "工程实现深度", "expected_points": "阐述主键/唯一约束、索引设计及事务边界。"},
-                {"question": "如果后续要将该成果落地到真实生产环境，最先需要重构或补充的环节是什么？", "focus": "工程视野与反思", "expected_points": "能客观分析当前局限并提出可落地改进路径。"},
-            ],
-            "_preview": f"已为「{t_title}」生成 4 道高区分度现场答辩追问及考察要点" + ("（匿名盲审脱敏模式）" if blind else "") + "。",
-        }
+        fields = {f"{stage}.{k}": v for stage, material in mat_ctx.items()
+                  if isinstance(material, dict) for k, v in material.items()}
 
         def parser(raw: str, fb: dict) -> dict:
-            obj = _extract_json_block(raw) or {}
-            questions = obj.get("questions")
-            if not isinstance(questions, list) or not questions:
-                raise ValueError("模型未返回有效追问")
-            return {"is_blind": blind, "questions": [
-                {
-                    "question": _text(q, "question"),
-                    "focus": _text(q, "focus", required=False),
-                    "expected_points": _text(q, "expected_points", required=False),
-                } for q in questions[:6]
-            ]}
+            return oral_questions(_extract_json_block(raw) or {}, mat_ctx, FIELD_LABELS_CN)
 
-        return system, user_p, {"is_blind": blind, "topic_title": t_title}, mock, parser
+        meta = {"is_blind": blind, "topic_title": mat_ctx["topic_title"]}
+        return system, json.dumps(mat_ctx, ensure_ascii=False), meta, local_reviews(fields), parser
 
     # ---------- 8. 答辩问答纪要一键规范化 ----------
     def _prep_defense_minutes_polish(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -781,22 +697,17 @@ class WorkflowAssistService:
         if len(raw_notes) < 4:
             raise BusinessException("请先在纪要框中输入现场速记要点后再整理")
         system = (
-            "你是高校答辩委员会记录秘书。请将评委现场速记整理为客观、规范、可直接写入《答辩评分记录与评审签字表》的中文问答纪要"
-            "（按「问 1 / 答 1」条理编号，不编造速记之外的事实），输出 JSON: {\"polished_minutes\": \"规范化纪要正文\"}。\n"
-            f"{term_clause}"
+            "整理现场速记。仅在句末分段，允许规范术语大小写。保留原文每个字和符号，不编造问题、发言人、编号或评价。"
+            f'只输出 JSON 对象 {{"polished_minutes":"按原顺序分段的纪要"}}。\n{term_clause}'
         )
-        user_p = json.dumps({"raw_notes": raw_notes}, ensure_ascii=False)
-        mock = {
-            "polished_minutes": f"【答辩现场问答纪要】\n问 1：评委就系统核心架构与实现细节进行提问。\n答 1：{raw_notes}\n（评委组记录：学生作答思路较清晰，建议终稿进一步补充实验数据对比说明。）",
-            "_preview": "已将现场速记整理为规范《答辩问答纪要》，可一键回填并保存。",
-        }
 
         def parser(raw: str, fb: dict) -> dict:
-            obj = _extract_json_block(raw) or {}
-            text = _text(obj, "polished_minutes")
-            return {"polished_minutes": lint_terminology({"t": text})["fixed_fields"]["t"]}
+            text = _text(_extract_json_block(raw) or {}, "polished_minutes")
+            return {"polished_minutes": polish(raw_notes, text),
+                    "source_notes": [note("整理依据", "本席位 · 当前现场速记", raw_notes)]}
 
-        return system, user_p, {}, mock, parser
+        user_p = json.dumps({"raw_notes": raw_notes}, ensure_ascii=False)
+        return system, user_p, {}, {"polished_minutes": raw_notes}, parser
 
     # ---------- 9. 优秀论文推荐理由起草 ----------
     def _prep_excellence_reason(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -824,34 +735,32 @@ class WorkflowAssistService:
         title = row.topic_title or "毕业论文（设计）"
         score = row.score
         reuse = row.status == "REJECTED" and row.teacher_id == row.nominated_teacher and row.student_id == row.nominated_student
-        system = (
-            "你是高校优秀毕业论文评审推荐助手。请依据学生课题、创新点与终期答辩成绩，起草 120-220 字规范、庄重的中文推荐理由，"
-            "若有教务意见，结合原稿回应意见。仅引用已有材料，缺少证据时不要编造数据、奖项、引用或结论。"
-            f"输出 JSON: {{\"nomination_reason\": \"推荐理由正文\"}}。\n{term_clause}"
-        )
+        system = ("根据退回意见，从本次通过审核的终期原件或摘要和创新点中选取推荐依据，"
+                  "不得将退回意见或上次推荐原稿作为证据。" + SELECT_EXCERPTS + "\n" + term_clause)
+        fields = {}
+        if fin and fin.status == "APPROVED":
+            if fin.file_id:
+                fields["终期原件"] = (fin.file_text or "")[:1200]
+            else:
+                fields = {"终期摘要": (fin.summary or "")[:600], "创新点": (fin.innovation or "")[:400]}
         user_p = json.dumps({
             "topic_title": title, "final_score": score,
             "previous_reason": row.nomination_reason if reuse else "",
             "review_comment": row.review_comment if reuse else "",
-            "summary": (fin.summary or "")[:600] if fin else "",
-            "终期原件摘录": fin.file_text[:1200] if fin and fin.status == "APPROVED" and fin.file_text else "",
-            "innovation": (fin.innovation or "")[:400] if fin else "",
+            "approved": fields,
         }, ensure_ascii=False)
-        mock = {
-            "nomination_reason": (
-                f"该生毕业论文（设计）《{title}》选题紧贴行业实际需求，研究思路严谨、工程实现完整，创新点突出"
-                + (f"，终期正式答辩取得 {score} 分的优异成绩" if score is not None else "")
-                + "。论文结构规范、图表详实，具备较强示范推广价值，特推荐参评优秀毕业论文（设计）。"
-            ),
-            "_preview": "已生成优秀毕业论文规范推荐理由，可一键回填。",
-        }
 
         def parser(raw: str, fb: dict) -> dict:
-            obj = _extract_json_block(raw) or {}
-            text = _text(obj, "nomination_reason")
-            return {"nomination_reason": lint_terminology({"t": text})["fixed_fields"]["t"]}
+            selected = excerpts(_extract_json_block(raw) or {}, fields, count=2)
+            reason = f"《{internal(title) or '毕业论文（设计）'}》终期答辩成绩为 {score} 分。"
+            notes = [note("课题与成绩", "本流程选题 · 最新已发布终期成绩", reason)]
+            for field, quote in selected:
+                reason += f"{field}中写道“{quote}”。"
+                notes.append(note("推荐依据", "已审核的终期材料 · " + field, quote))
+            reason += "现推荐参评优秀毕业论文（设计），请结合终期材料复核。"
+            return {"nomination_reason": reason, "source_notes": notes}
 
-        return system, user_p, {"topic_title": title}, mock, parser
+        return system, user_p, {"topic_title": title}, {"quotes": []}, parser
 
     # ---------- 10. 优秀展馆作品亮点速览(严守 ArchiveConsent) ----------
     def _prep_showcase_digest(self, payload: dict, user: CurrentUser, term_clause: str):
@@ -871,31 +780,23 @@ class WorkflowAssistService:
             "abstract": work.abstract,
             "keywords": work.keywords,
         }
-        system = (
-            "你是全校优秀毕设展馆导览员。仅依据获奖题名、已公开摘要与关键词，无摘要时仅说明可以从题名了解的方向，不编造技术细节、效果或成绩，"
-            "用简洁易懂的中文提炼 3 个可供低年级学生借鉴的亮点，输出 JSON: "
-            "{\"one_liner\": \"一句话看懂亮点\", \"highlights\": [\"亮点1\", \"亮点2\", \"亮点3\"]}。\n"
-            f"{term_clause}"
-        )
+        system = "从获奖作品已授权的公开摘要和关键词中选择亮点。" + SELECT_EXCERPTS + "\n" + term_clause
         user_p = json.dumps(safe_ctx, ensure_ascii=False)
-        mock = {
-            "one_liner": f"《{safe_ctx['title']}》荣获{safe_ctx['award_level']}。",
-            "highlights": [
-                "选题紧扣真实场景痛点，目标与验收指标清晰可量化。",
-                "系统架构规范，文档与专业术语表达严谨，具备良好示范价值。",
-                "答辩表现与综合评审成绩优异，适合作为同专业毕设参考标杆。",
-            ],
-            "_preview": f"已为《{safe_ctx['title']}》生成亮点速览。",
-        }
 
         def parser(raw: str, fb: dict) -> dict:
-            obj = _extract_json_block(raw) or {}
-            highlights = _points(obj, "highlights")
-            if not highlights:
-                raise ValueError("缺少展品亮点")
-            return {"one_liner": _text(obj, "one_liner"), "highlights": highlights[:3]}
+            selected = excerpts(_extract_json_block(raw) or {}, {
+                "公开摘要": safe_ctx["abstract"], "公开关键词": safe_ctx["keywords"],
+            })
+            title = internal(safe_ctx["title"]) or "该作品"
+            heading = f"《{title}》 · {safe_ctx['academic_year']} · {safe_ctx['award_level']}"
+            return {
+                "one_liner": heading,
+                "highlights": [text for _, text in selected] or ["暂无可引用的公开摘要或关键词。"],
+                "source_notes": [note("获奖信息", "优秀作品展馆 · 公开题录", heading)]
+                                + [note("作品摘录", "授权展品 · " + field, text) for field, text in selected],
+            }
 
-        return system, user_p, {"consent_metadata": can_meta}, mock, parser
+        return system, user_p, {"consent_metadata": can_meta}, {"quotes": []}, parser
 
 
 class DashboardBriefService:

@@ -62,6 +62,15 @@ def related_to(text: str, quotes: list[str]) -> bool:
     return any(t in body for t in re.findall(r"(?=([a-zA-Z]{3,}|[\u3400-\u9fff]{3}))", text))
 
 
+def segments(text: str, limit: int = 180):
+    """保留否定条件与同句数值，不允许引用连续子串改变原意。"""
+    for sentence in re.split(r"(?<=[。！？；;])|[\r\n]+", text or ""):
+        sentence = sentence.strip()
+        if (4 <= len(sentence) <= limit and not outside_reference(sentence)
+                and not re.match(r"^(?:参考文献|来源[：:]|\[\d+\]|【来源)", sentence)):
+            yield sentence
+
+
 def review_points(payload, fields: dict[str, str]) -> list[dict]:
     """拒绝错栏、伪造的原句及无关主题。保留原句而非模型对原句的自由改写。"""
     items = payload.get("reviews") if isinstance(payload, dict) else None
@@ -78,8 +87,11 @@ def review_points(payload, fields: dict[str, str]) -> list[dict]:
         if (not 6 <= len(quote) <= 180 or quote not in fields.get(field, "") or outside_reference(quote)
                 or not re.search(FOCUS[focus][0], quote) or quote in seen):
             continue
+        quote = next((s for s in segments(fields[field]) if quote in s), "")
+        if not quote or quote in seen:
+            continue
         seen.add(quote)
-        points.append({"field": field, "quote": quote, "tip": FOCUS[focus][1]})
+        points.append({"field": field, "quote": quote, "focus": focus, "tip": FOCUS[focus][1]})
         if len(points) == 3:
             break
     return points

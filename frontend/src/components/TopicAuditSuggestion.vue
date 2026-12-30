@@ -67,12 +67,7 @@ watch([description, requirements], ([desc, req]) => {
     </template>
     <template #default="{ result, apply }">
       <div class="audit-result">
-        <div>
-          <el-tag v-if="result.score != null" size="small" :type="result.score >= 80 ? 'success' : 'warning'">
-            {{ result.score }} 分
-          </el-tag>
-          {{ result.verdict }}
-        </div>
+        <div>{{ result.verdict }}</div>
         <ul v-if="result.risks?.length">
           <li v-for="(risk, i) in result.risks" :key="i">{{ risk }}</li>
         </ul>
