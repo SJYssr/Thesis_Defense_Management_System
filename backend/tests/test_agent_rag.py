@@ -1,7 +1,7 @@
 """Agent 多步 RAG 问答单测(P10-C).
 
-覆盖 7 个验收面:
-1. 正常路径事件序: meta -> step(plan/tool/observe/answer) -> delta -> citations -> done;
+覆盖以下验收面:
+1. 正常路径事件序: meta -> step(plan/tool/observe/answer/verify) -> citations -> delta -> done;
 2. 步数上限强制收束(kind="forced"), kind=="tool" 步数 == settings.agent_max_steps;
 3. 检索轮次上限: 超限的检索不真正执行, 只回 error observation;
 4. 工具异常: observation 带 error, 循环继续, 最终仍有 done;
@@ -249,28 +249,30 @@ class AgentFlowTest(_AgentTestBase):
         ]
         llm = ScriptedLLM(decisions=[_tool_decision("search_knowledge", query="系统怎么分层"),
                                     _answer_decision()],
-                          answers=("根据材料 [1], 系统采用三层架构; 材料 [2] 说明了研究范围。",))
+                          answers=("系统分为接入层/服务层/数据层三层[1]。本课题研究答辩管理系统的可信性[2]。",))
         events = self._run_agent(llm)
 
         names = [e["event"] for e in events]
         self.assertEqual(names[0], "meta")
-        self.assertEqual(names[-2:], ["citations", "done"])
+        self.assertEqual(names[-1], "done")
+        self.assertLess(names.index("citations"), names.index("delta"))
         self.assertEqual(names.count("meta"), 1)
         self.assertIn("step", names)
 
         # 事件序: plan -> tool -> observe -> answer, 且 delta 全部落在 step 之后
         kinds = [s["kind"] for s in self._steps(events)]
-        self.assertEqual(kinds, ["plan", "tool", "observe", "answer"])
+        self.assertEqual(kinds, ["plan", "tool", "observe", "answer", "verify"])
         first_delta = names.index("delta")
         last_step = max(i for i, n in enumerate(names) if n == "step")
         self.assertLess(last_step, first_delta, "delta 必须在全部 step 之后")
 
         tool_step = self._steps(events)[1]
         self.assertEqual(tool_step["tool"], "search_knowledge")
-        self.assertEqual(tool_step["args"], {"query": "系统怎么分层"})
+        self.assertEqual(tool_step["args"], {})
+        self.assertEqual(self.retrieve_calls[0][0][0], "系统怎么分层")
         observe = self._steps(events)[2]
-        self.assertTrue(observe["observation"].lstrip().startswith("["), "检索观察应是 chunk 列表")
-        self.assertIn("三层", observe["observation"])
+        self.assertIn("已读取", observe["observation"])
+        self.assertNotIn("三层", observe["observation"], "校验之前不能将原始观察当作回答展示")
 
         # meta: agent 标记 + 工具清单 + 初始 sources 为空
         meta = events[0]["data"]
@@ -279,13 +281,15 @@ class AgentFlowTest(_AgentTestBase):
         self.assertEqual(sorted(meta["tools"]), sorted(TOOL_REGISTRY.keys()))
 
         text = "".join(self._by_event(events, "delta"))
-        self.assertEqual(text, "根据材料 [1], 系统采用三层架构; 材料 [2] 说明了研究范围。")
+        self.assertEqual(text, "系统分为接入层/服务层/数据层三层 [1]。\n\n本课题研究答辩管理系统的可信性 [2]。")
 
         cit = self._by_event(events, "citations")[0]
         self.assertTrue(cit["checked"])
         self.assertFalse(cit["regenerated"])
         self.assertEqual(cit["invalid"], [])
         self.assertEqual([s["index"] for s in cit["sources"]], [1, 2])
+        self.assertEqual(cit["faithfulness"], "verified")
+        self.assertEqual(cit["sources"][0]["quotes"], [self.chunks[0].content])
 
         done = events[-1]["data"]
         self.assertEqual(done["status"], "SUCCESS")
@@ -362,15 +366,16 @@ class AgentFlowTest(_AgentTestBase):
             decisions=[_tool_decision("get_rubric"),
                        _tool_decision("search_knowledge", query="兜底检索"),
                        _answer_decision()],
-            answers=("工具异常也不影响作答。",))
+            answers=("系统背景与范围[1]。",))
         with mock.patch.dict(TOOL_REGISTRY, {"get_rubric": broken}):
             events = self._run_agent(llm)
 
         observes = [s for s in self._steps(events) if s["kind"] == "observe"]
         self.assertEqual(len(observes), 2)
-        self.assertIn("error", observes[0]["observation"])
-        self.assertIn("review_rubric 表不可用", observes[0]["observation"])
-        self.assertNotIn("error", observes[1]["observation"], "异常后循环必须继续执行后续工具")
+        self.assertIn("未完成", observes[0]["observation"])
+        self.assertNotIn("review_rubric", json.dumps(events, ensure_ascii=False))
+        self.assertIn("已读取", observes[1]["observation"], "异常后循环必须继续执行后续工具")
+        self.assertEqual([s["chunk_id"] for s in self._by_event(events, "citations")[0]["sources"]], [1])
         self.assertEqual(events[-1]["event"], "done")
         self.assertEqual(events[-1]["data"]["status"], "SUCCESS")
 
@@ -422,9 +427,24 @@ class AgentFlowTest(_AgentTestBase):
             answers=("越权参数被拒绝后照常作答。",))
         events = self._run_agent(llm)
         observes = [s for s in self._steps(events) if s["kind"] == "observe"]
-        self.assertIn("student_id", observes[0]["observation"])
+        self.assertIn("查询未完成", observes[0]["observation"])
+        self.assertFalse(self._by_event(events, "citations")[0]["sources"])
+        self.assertNotIn("越权参数", "".join(self._by_event(events, "delta")))
         self.assertEqual(len([c for c in self.retrieve_calls if c[0][1] == STUDENT_B]), 0)
         self.assertEqual(events[-1]["event"], "done")
+
+    def test_disabling_retry_never_disables_numeric_checks(self):
+        self.chunks = [_chunk(1, "THESIS", "结果", "系统测试命中率为67%。")]
+        llm = ScriptedLLM(decisions=[_tool_decision("search_knowledge", query="q"), _answer_decision()],
+                          answers=("系统测试命中率为99% [1]。又达到100% [9]。",))
+        with mock.patch.object(settings, "agent_citation_check", False):
+            events = self._run_agent(llm)
+        self.assertEqual(llm.stream_calls, 1)
+        self.assertNotIn("99%", str(events))
+        self.assertNotIn("100%", str(events))
+        self.assertEqual(self._by_event(events, "citations")[0]["invalid"], [9])
+        kinds = [e["event"] for e in events]
+        self.assertLess(kinds.index("citations"), kinds.index("delta"))
 
     def test_citation_invalid_triggers_one_regeneration(self):
         self.chunks = [_chunk(1, "THESIS", "第一章", "甲的说明。"),
@@ -432,7 +452,7 @@ class AgentFlowTest(_AgentTestBase):
                        _chunk(3, "THESIS", "第三章", "丙的说明。")]
         llm = ScriptedLLM(decisions=[_tool_decision("search_knowledge", query="q"),
                                     _answer_decision()],
-                          answers=("见材料 [9] 的结论。", "见材料 [1] 的结论。"))
+                          answers=("见材料 [9] 的结论。", "甲的说明 [1]。"))
         events = self._run_agent(llm)
 
         self.assertEqual(llm.stream_calls, 2, "越界必须正好触发一次重生成")
@@ -441,7 +461,7 @@ class AgentFlowTest(_AgentTestBase):
         self.assertTrue(cit["regenerated"])
         self.assertEqual(cit["invalid"], [])
         text = "".join(self._by_event(events, "delta"))
-        self.assertEqual(text, "见材料 [1] 的结论。", "只有核验通过的答案才会下发")
+        self.assertEqual(text, "甲的说明 [1]。", "只有核验通过的答案才会下发")
         self.assertNotIn("[9]", text)
         stream_calls = [(s, u) for kind, s, u in llm.systems if kind == "stream"]
         self.assertEqual(len(stream_calls), 2, "首次生成 + 一次重生成")
@@ -465,8 +485,10 @@ class AgentFlowTest(_AgentTestBase):
         self.assertEqual(cit["invalid"], [9], "二次仍越界的编号必须写进 citations.invalid")
         text = "".join(self._by_event(events, "delta"))
         self.assertNotIn("[9]", text, "二次越界的标记必须被丢弃")
-        self.assertIn("依然错误", text, "下发的应是二次生成的正文")
-        self.assertIn("材料", text, "丢弃标记不得丢弃正文")
+        self.assertNotIn("依然错误", text)
+        self.assertNotIn("说明一切", text)
+        self.assertEqual(cit["faithfulness"], "insufficient")
+        self.assertFalse(cit["sources"])
         done = events[-1]["data"]
         self.assertEqual(done["status"], "DEGRADED")
         self.assertTrue(done["degraded"])
@@ -486,7 +508,8 @@ class AgentFlowTest(_AgentTestBase):
         self_check_steps = [s for s in steps if s.get("self_check")]
         self.assertEqual(len(self_check_steps), 1)
         self.assertEqual(self_check_steps[0]["kind"], "tool")
-        self.assertEqual(self_check_steps[0]["args"], {"query": "答辩迟到规定"})
+        self.assertEqual(self_check_steps[0]["args"], {})
+        self.assertEqual(self.retrieve_calls[-1][0][0], "答辩迟到规定")
         self.assertEqual(len(self.retrieve_calls), 2)
         sufficiency_systems = [s for k, s, _ in llm.systems if k == "sufficiency"]
         self.assertEqual(len(sufficiency_systems), 1, "充分性自检每轮只允许一次")
@@ -534,7 +557,7 @@ class AgentFlowTest(_AgentTestBase):
         self.assertEqual(events[-1]["event"], "done")
 
     def test_internal_failure_falls_back_to_single_turn(self):
-        llm = ScriptedLLM(answers=("单轮兜底答案。",))
+        llm = ScriptedLLM(answers=("系统背景与范围[1]。",))
         self.chunks = [_chunk(1, "THESIS", "第一章", "系统背景与范围。")]
         with mock.patch.object(AgentRunner, "run", side_effect=RuntimeError("loop 炸了")), \
                 mock.patch.object(LLMFactory, "get", return_value=llm):
@@ -542,21 +565,23 @@ class AgentFlowTest(_AgentTestBase):
                                                                  user_id=1))
         names = [e["event"] for e in events]
         self.assertEqual(names[0], "meta")
-        self.assertIn("error", names)
-        error = self._by_event(events, "error")[0]
-        self.assertIn("loop 炸了", error["detail"])
-        self.assertIn("单轮兜底答案。", "".join(self._by_event(events, "delta")))
+        self.assertIn("fallback", [s["kind"] for s in self._steps(events)])
+        self.assertNotIn("loop 炸了", json.dumps(events, ensure_ascii=False))
+        self.assertIn("系统背景与范围 [1]。", "".join(self._by_event(events, "delta")))
+        self.assertEqual(self._by_event(events, "citations")[0]["sources"][0]["chunk_id"], 1)
         done = events[-1]["data"]
         self.assertEqual(done["status"], "DEGRADED")
         self.assertTrue(done["degraded"])
 
-    def test_answer_stream_unchanged(self):
+    def test_single_turn_also_blocks_unverified_text(self):
         self.chunks = [_chunk(1, "THESIS", "第一章", "系统背景与范围。")]
         llm = ScriptedLLM(answers=("单轮答案。",))
         with mock.patch.object(LLMFactory, "get", return_value=llm):
             events = list(RAGService(self.db).answer_stream("问题是什么", STUDENT_A))
-        self.assertEqual([e["event"] for e in events], ["meta", "delta", "done"])
-        self.assertEqual(events[-1]["data"]["status"], "SUCCESS")
+        self.assertEqual([e["event"] for e in events], ["meta", "step", "citations", "delta", "done"])
+        self.assertEqual(events[-1]["data"]["status"], "DEGRADED")
+        self.assertNotIn("单轮答案", json.dumps(events, ensure_ascii=False))
+        self.assertEqual(events[2]["data"]["faithfulness"], "insufficient")
         self.assertNotIn("agent", events[0]["data"])
 
 

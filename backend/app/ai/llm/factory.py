@@ -297,6 +297,35 @@ class MockLLM(BaseLLMService):
             time.sleep(0.02)
 
     def _render(self, system: str, user: str) -> str:
+        # 本地验收替身也通过角色工具实际取数。不得从测试样例或历史消息拼造业务事实。
+        if "「规划器」" in system:
+            if "【预算】已用步数 0/" not in user:
+                return '{"action":"answer"}'
+            question = user.partition("【学生问题】")[2].split("\n", 1)[0]
+            if "search_knowledge" in system:
+                tool = "get_my_progress" if re.search(r"进度|我.*毕业|下一步", question) else "search_knowledge"
+            elif "get_teacher_pending_reviews" in system:
+                tool = "get_teacher_pending_reviews"
+            elif "get_cohort_overview" in system:
+                tool = "get_cohort_overview"
+            else:
+                tool = "search_regulations"
+            args = {"query": question} if tool.startswith("search_") else {}
+            return json.dumps({"action": "tool", "tool": tool, "args": args}, ensure_ascii=False)
+        if "「充分性自检器」" in system:
+            return '{"enough":true}'
+        if "每行一个完整事实" in user:
+            from app.ai.rag.question import analyze_query
+
+            question = user.partition("【用户问题】")[2].split("\n", 1)[0]
+            keys = analyze_query(question).keywords
+            quotes = []
+            for no, label, body in re.findall(r"^\[(\d+)\] ([^\n]+)\n(.+?)(?=\n\n|\Z)", user.split("【用户问题】")[0], re.M | re.S):
+                for line in re.split(r"(?<=[。！？；])|\n", body):
+                    score = sum(len(k) for k in keys if k in line.lower())
+                    if line.strip() and score:
+                        quotes.append((score, f"{line.strip().rstrip('。')}[{no}]。"))
+            return max(quotes, key=lambda item: item[0])[1] if quotes else "无法确认"
         ctx = self._extract_context(user)
 
         topic = ctx.get("topic_title") or ctx.get("topic") or ctx.get("学生毕业设计题目") or "本毕业设计"

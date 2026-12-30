@@ -15,11 +15,9 @@ import logging
 import time
 from collections.abc import Generator
 from dataclasses import dataclass
-from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from app.ai.agent.localization import sanitize_answer_text
 from app.ai.agent.loop import AgentRunner
 from app.ai.agent.tools import AgentContext, toolbox_for_role
 from app.ai.agent.trace import agent_trace
@@ -327,241 +325,130 @@ class SuperAgentOrchestrator:
 
     def stream(self, query: str, *, user: CurrentUser,
                history: list[dict] | None = None, scene: str = "QA",
-               page_context: dict | None = None) -> Generator[dict, None, None]:
-        """三角色 Super-Agent SSE 事件流: meta → step(route) → step* → delta* → citations → done."""
+               page_context: dict | None = None, show_route: bool = True) -> Generator[dict, None, None]:
+        """三角色共用问答路径。输出顺序为进度、核对依据、完整结论、结束。"""
+        from app.ai.rag.evidence import asks_for_standard
+        from app.ai.rag.grounding import check_answer, invalid_references
+        from app.ai.rag.question import analyze_query
         from app.ai.rag.rag_service import RAGService
+        from app.shared.terminology import terminology_prompt_clause
 
-        role = str(getattr(user, "role", "STUDENT") or "STUDENT").upper()
+        role = user.role.upper()
+        student_id = user.profile_id if role == "STUDENT" else None
         route = route_query(query, role)
         toolbox = toolbox_for_role(role)
         rag = RAGService(self.db)
-
-        started = datetime.now()
-        wall = time.monotonic()
-        model_name = "unknown"
-        status = "FAILED"
+        started = time.monotonic()
+        model_name, status, text = "internal", "FAILED", ""
+        forced = ""
         degraded = False
-        failure = ""
-        text = ""
-        emitted_delta = False
         skip_usage = False
-        runner = None
-        sources: list[dict] = []
-        citations = {"checked": False, "regenerated": False, "invalid": []}
-        student_id = user.profile_id if role == "STUDENT" else None
-
+        runner = llm = None
+        citations = {"sources": [], "invalid": []}
         try:
             ctx = self._build_context(user, scene=scene, history=history)
-        except Exception as exc:  # noqa: BLE001
-            ctx = None
-            failure = f"AgentContext 构建失败: {exc}"
-
-        llm = None
-        try:
-            llm = LLMFactory.get()
-            model_name = llm.name
-        except Exception as exc:  # noqa: BLE001
-            degraded = True
-            failure = f"模型不可用: {exc}"
-            logger.exception("Super-Agent 取模型失败, 将降级")
-
-        citation_check = bool(getattr(settings, "agent_citation_check", True))
-        vector_engine = self._vector_engine_summary()
-
-        try:
-            yield {
-                "event": "meta",
-                "data": {
-                    "provider": model_name,
-                    "agent": True,
-                    "super_agent": True,
-                    "role": role,
-                    "specialist": route.primary,
-                    "specialist_label": route.primary_label,
-                    "collaborators": route.collaborators,
-                    "recommended_tools": route.recommended_tools,
-                    "vector_engine": vector_engine,
-                    "tools": [item["name"] for item in toolbox.describe()],
-                    "tool_details": toolbox.describe(),
-                    "sources": [],
-                    "max_steps": int(getattr(settings, "agent_max_steps", 4) or 4),
-                    "scene": scene,
-                },
+            if not asks_for_standard(query):
+                try:
+                    llm = LLMFactory.get()
+                    model_name = llm.name
+                except Exception:
+                    logger.warning("对话模型未就绪，尝试使用校内证据")
+            details = toolbox.describe()
+            meta = {
+                "provider": model_name, "agent": True, "super_agent": True, "role": role, "grounding": True,
+                "specialist": route.primary, "specialist_label": route.primary_label,
+                "collaborators": route.collaborators, "recommended_tools": route.recommended_tools,
+                "tools": [item["name"] for item in details], "tool_details": details, "sources": [],
+                "max_steps": int(getattr(settings, "agent_max_steps", 4) or 4), "scene": scene,
+                "analysis": analyze_query(query).public(),
             }
-            yield {
-                "event": "step",
-                "data": {
-                    "index": 0,
-                    "kind": "route",
-                    "thought": f"Super-Agent 已路由至【{route.primary_label}】",
-                    "tool": None,
-                    "args": {
-                        "specialist": route.primary,
-                        "recommended_tools": route.recommended_tools,
-                    },
-                    "observation": route.reason,
-                    "elapsed_ms": 0,
-                    "specialist": route.primary,
-                    "specialist_label": route.primary_label,
-                },
-            }
-
-            if ctx is None:
-                raise RuntimeError(failure or "Super-Agent 上下文不可用")
-
-            from app.shared.terminology import terminology_prompt_clause
+            if show_route:
+                meta["vector_engine"] = self._vector_engine_summary()
+            yield {"event": "meta", "data": meta}
+            if show_route:
+                yield {"event": "step", "data": {
+                    "index": 0, "kind": "route", "thought": "正在确定可用的校内资料",
+                    "tool": None, "args": {}, "observation": None, "elapsed_ms": 0,
+                    "specialist": route.primary, "specialist_label": route.primary_label,
+                }}
 
             ctx_note = ""
-            if isinstance(page_context, dict) and page_context:
+            if isinstance(page_context, dict):
                 parts = []
                 for k, lbl in (("title", "所在页面"), ("path", "页面路径"), ("stage", "当前阶段"), ("entity_label", "当前对象")):
                     val = str(page_context.get(k) or "").strip()[:120]
                     if val:
                         parts.append(f"{lbl}={val}")
                 if parts:
-                    ctx_note = "\n当前前端页面上下文（仅作语境参考，仍须以工具查询到的真实数据为准）：" + "；".join(parts)
+                    ctx_note = "\n页面信息仅作语境参考，不作为证据。" + "，".join(parts)
 
-            runner = AgentRunner(
-                self.db,
-                ctx,
-                toolbox=toolbox,
-                llm=llm,
-                stream_deltas=not citation_check,
-                specialist_note=route.specialist_note + ctx_note,
-                answer_note=route.answer_note + ctx_note + "\n" + terminology_prompt_clause(),
-            )
-            for event in runner.run(query, history):
-                name = event["event"]
-                if name == "answer_text":
-                    text = str(event["data"].get("text") or "")
-                    continue
-                if name == "delta":
-                    emitted_delta = True
-                yield event
-
-            sources = [
-                {
-                    "index": item["index"],
-                    "chunk_id": item.get("chunk_id"),
-                    "document_type": item.get("document_type"),
-                    "section": item.get("section"),
-                    "score": item.get("score"),
-                }
-                for item in runner.sources
-            ]
-
-            if citation_check:
-                citations["checked"] = True
-                invalid = rag._invalid_citations(text, len(runner.sources))
-                if invalid:
-                    logger.info("super-agent 引用越界 %s, 触发一次重生成", invalid)
-                    text = rag._regenerate_for_citations(query, runner, invalid, history)
-                    citations["regenerated"] = True
-                    still_bad = rag._invalid_citations(text, len(runner.sources))
-                    if still_bad:
-                        citations["invalid"] = still_bad
-                        text = rag._strip_markers(text, still_bad)
-                        degraded = True
-
-            if not emitted_delta:
-                text = sanitize_answer_text(text)
-                for piece in rag._chunks(text):
-                    emitted_delta = True
-                    yield {"event": "delta", "data": piece}
-
-            yield {
-                "event": "citations",
-                "data": {
-                    "sources": sources,
-                    "checked": citations["checked"],
-                    "regenerated": citations["regenerated"],
-                    "invalid": citations["invalid"],
-                },
-            }
-
-            if runner.forced:
+            runner = AgentRunner(self.db, ctx, toolbox=toolbox, llm=llm,
+                                 specialist_note=route.specialist_note + ctx_note,
+                                 answer_note=route.answer_note + ctx_note + "\n" + terminology_prompt_clause())
+            try:
+                for event in runner.run(query, history):
+                    if event["event"] == "step":
+                        yield event
+                draft = runner.answer_text
+            except Exception:
+                # 上游可能在最后一个片段才报告引用、工具调用或传输失败。
+                # 本次草稿整体作废。已有工具证据仍可用于展示逐字原文。
+                draft = ""
                 degraded = True
-            status = "DEGRADED" if degraded else "SUCCESS"
+                forced = "生成中断，已转为核对原文"
+                logger.warning("多步回答中断，角色 %s", role)
+                if not runner.sources and role == "STUDENT":
+                    skip_usage = True
+                    yield {"event": "step", "data": {"index": runner.step_count + 1, "kind": "fallback",
+                                                     "thought": "正在改用单轮校内检索"}}
+                    for event in rag.answer_stream(query, student_id, history, user_id=user.id, scene=scene):
+                        if event["event"] == "meta":
+                            continue
+                        if event["event"] == "done":
+                            status = "FAILED" if event["data"]["status"] == "FAILED" else "DEGRADED"
+                            continue
+                        if event["event"] == "citations":
+                            citations = event["data"]
+                        if event["event"] == "delta":
+                            text += event["data"]
+                        yield event
+
+            if not skip_usage:
+                yield {"event": "step", "data": {"index": runner.step_count + 1, "kind": "verify",
+                                                 "thought": "正在逐句核对原文与数据"}}
+                invalid = invalid_references(draft, len(runner.sources))
+                # 旧开关只控制是否允许一次纠正请求。校验本身不可关闭。
+                retry = bool(settings.agent_citation_check and invalid and runner.sources and llm)
+                if retry:
+                    draft = rag._regenerate_for_citations(query, runner, invalid, history)
+                checked = check_answer(query, draft, runner.sources, llm=llm, regenerated=retry)
+                text, citations = checked.text, checked.citations
+                forced = forced or runner.forced
+                degraded = bool(degraded or forced or citations["invalid"] or citations["rejected"])
+                status = "DEGRADED" if degraded else "SUCCESS"
+                yield from checked.events()
         except GeneratorExit:
             status = "CANCELLED"
             raise
-        except Exception as exc:  # noqa: BLE001 — 绝不让前端看到裸 500 或白屏
-            status = "DEGRADED"
-            degraded = True
-            failure = f"{type(exc).__name__}: {exc}"[:200]
-            logger.exception("Super-Agent 执行失败(role=%s)", role)
-            yield {
-                "event": "error",
-                "data": {
-                    "message": "Super-Agent 执行受阻，已触发降级处理",
-                    "detail": failure,
-                },
-            }
-            if role == "STUDENT" and not emitted_delta:
-                skip_usage = True
-                for event in rag.answer_stream(query, student_id, history, user_id=user.id, scene=scene):
-                    if event["event"] in ("done", "meta"):
-                        continue
-                    if event["event"] == "delta":
-                        emitted_delta = True
-                        text += event["data"]
-                    yield event
-            elif not emitted_delta:
-                fallback = "当前 AI 模型或底层服务暂不可用，请检查「系统设置 → AI 服务」配置后重试。"
-                text = fallback
-                emitted_delta = True
-                yield {"event": "delta", "data": fallback}
+        except Exception:
+            status, degraded = "FAILED", True
+            logger.exception("校内问答失败，角色 %s", role)
+            yield {"event": "error", "data": {"message": "本次查询未能完成核对，请稍后重试"}}
         finally:
-            elapsed_ms = int((datetime.now() - started).total_seconds() * 1000)
-            steps = runner.step_count if runner is not None else 0
-            forced = runner.forced if runner is not None else failure
-            tool_calls = list(runner.tool_calls) if runner is not None else []
-            source_count = len(runner.sources) if runner is not None else len(sources)
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            steps = runner.step_count if runner else 0
             if not skip_usage:
-                rag._write_usage_log(
-                    user_id=user.id,
-                    scene=scene,
-                    model=model_name,
-                    input_tokens=len(query or ""),
-                    output_tokens=len(text),
-                    latency_ms=elapsed_ms,
-                    status=status,
-                )
+                rag._write_usage_log(user_id=user.id, scene=scene, model=model_name, input_tokens=len(query or ""),
+                                     output_tokens=len(text), latency_ms=elapsed_ms, status=status)
             try:
-                agent_trace.record(
-                    query=query,
-                    student_id=student_id,
-                    steps=steps,
-                    elapsed_ms=elapsed_ms,
-                    tool_calls=tool_calls,
-                    status=status,
-                    degraded=degraded,
-                    forced=forced or "",
-                    sources=source_count,
-                    role=role,
-                    specialist=route.primary,
-                    user_id=user.id,
-                )
-            except Exception:  # noqa: BLE001
-                logger.exception("super-agent trace 记录失败")
-
-        logger.info(
-            "super-agent 完成: role=%s specialist=%s status=%s steps=%s degraded=%s %dms",
-            role, route.primary, status, steps, degraded, int((time.monotonic() - wall) * 1000),
-        )
-        yield {
-            "event": "done",
-            "data": {
-                "length": len(text),
-                "status": status,
-                "agent": True,
-                "super_agent": True,
-                "role": role,
-                "specialist": route.primary,
-                "degraded": degraded,
-                "steps": steps,
-                "forced": forced or "",
-                "sources": len(sources),
-                "invalid_citations": citations["invalid"],
-            },
-        }
+                agent_trace.record(query=query, student_id=student_id, steps=steps, elapsed_ms=elapsed_ms,
+                                   tool_calls=list(runner.tool_calls) if runner else [], status=status, degraded=degraded,
+                                   forced=forced, sources=len(citations["sources"]), role=role, specialist=route.primary,
+                                   user_id=user.id)
+            except Exception:
+                logger.exception("助手轨迹记录失败")
+        yield {"event": "done", "data": {
+            "length": len(text), "status": status, "agent": True, "super_agent": True, "role": role,
+            "specialist": route.primary, "degraded": degraded, "steps": steps, "forced": forced,
+            "sources": len(citations["sources"]), "invalid_citations": citations["invalid"],
+        }}

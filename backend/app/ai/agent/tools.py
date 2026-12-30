@@ -35,7 +35,6 @@ IDENTITY_ARG_NAMES = frozenset({
 })
 
 _MAX_TOP_K = 10
-_CONTENT_LIMIT = 600
 
 
 class AgentToolError(RuntimeError):
@@ -121,7 +120,7 @@ def _result_refs(chunks: list) -> list[dict]:
             "vector_kind": chunk.extra.get("vector_kind"),
             "section": chunk.section_title,
             "score": chunk.score,
-            "content": (chunk.content or "")[:_CONTENT_LIMIT],
+            "content": chunk.content or "",  # 由 append_sources 按完整句子控制预算，不能截断金额、单位或限制条件。
         })
     return items
 

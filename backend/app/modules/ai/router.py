@@ -671,6 +671,8 @@ def _persist_stream_events(
                     specialist_label = str(edata["specialist_label"])
             elif ename == "citations" and isinstance(edata, dict):
                 citations = edata
+                if isinstance(edata.get("sources"), list):
+                    sources = edata["sources"]
             elif ename == "done" and isinstance(edata, dict):
                 if edata.get("degraded"):
                     degraded = True
@@ -793,7 +795,7 @@ def chat_stream(body: ChatRequest, user: CurrentUser = Depends(require_student),
     agent=True(或未显式指定时运维开关 AGENT_ENABLED=settings.agent_enabled 为真)走多步 Agent 路径:
     注意该开关是部署级环境变量, 不在「系统设置」里, 只能在 .env / compose 里改并重启:
     事件名只在 meta/delta/error/done 之外新增 step/citations/conversation, 旧事件语义不变;
-    多步路径内部任何异常都会先发 error 再回退单轮 answer_stream, 前端不会白屏。
+    确认原文后先发 citations，随后按完整结论发 delta。核验失败的草稿不进入响应或会话历史。
     """
     _check_ai_rate(user, db)
     if body.conversation_id is not None:

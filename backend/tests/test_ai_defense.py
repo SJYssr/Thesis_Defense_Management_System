@@ -643,6 +643,8 @@ class AiDefenseBoundaryTest(unittest.TestCase):
                 mock.patch.object(RAGService, "retrieve", return_value=[]):
             gen = RAGService(self.db).answer_stream("系统怎么分层", STUDENT, user_id=USER_ID, scene="QA")
             self.assertEqual(next(gen)["event"], "meta")
+            self.assertEqual(next(gen)["event"], "step")
+            self.assertEqual(next(gen)["event"], "citations")
             self.assertEqual(next(gen)["event"], "delta")
             gen.close()  # 模拟客户端断连
         self.assertEqual(self._usage_rows(), 1, "断连也必须留下计费记录")

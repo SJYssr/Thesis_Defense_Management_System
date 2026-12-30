@@ -391,7 +391,7 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
         # 管理员流式 Super-Agent 调用 get_vector_index_health
         admin_llm = ScriptedLLM(
             decisions=[_tool_decision("get_vector_index_health"), _answer_decision()],
-            answers=("PostgreSQL 分块 1 条，RediSearch 已就绪，当前待补建任务 1 条。",),
+            answers=("关系数据库为PostgreSQL，数据库分块总数为1，待补建向量任务数为1[1]。",),
         )
         with mock.patch.object(ai_router_module, "_check_ai_rate"), \
                 mock.patch("app.db.session.SessionLocal", side_effect=lambda: self.Session()), \
@@ -416,7 +416,7 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
         active_user["u"] = CurrentUser(id=2, username="t1", real_name="张导师", role="TEACHER", profile_id=101)
         teacher_llm = ScriptedLLM(
             decisions=[_tool_decision("get_teacher_pending_reviews"), _answer_decision()],
-            answers=("您当前有 1 份开题报告待审核，1 个正式答辩席位待评分。",),
+            answers=("待审选题为0，待审开题为1，待审中期为0，待审终期为0，待审毕业材料为0，待提交答辩评分为1，待处理总数为2[1]。",),
         )
         with mock.patch.object(ai_router_module, "_check_ai_rate"), \
                 mock.patch("app.db.session.SessionLocal", side_effect=lambda: self.Session()), \
@@ -433,7 +433,7 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
         active_user["u"] = CurrentUser(id=4, username="s1", real_name="王小明", role="STUDENT", profile_id=201)
         student_llm = ScriptedLLM(
             decisions=[_tool_decision("get_my_practice_summary"), _answer_decision()],
-            answers=("你最近一次模拟答辩得 84 分，建议重点补充消融实验对比基线。",),
+            answers=("状态为已结束，题目数为5，已答数为5，综合得分为84.0[2]。",),
         )
         with mock.patch.object(ai_router_module, "_check_ai_rate"), \
                 mock.patch("app.db.session.SessionLocal", side_effect=lambda: self.Session()), \
@@ -446,6 +446,12 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
         self.assertEqual(s_events[0]["data"]["role"], "STUDENT")
         self.assertEqual(s_events[0]["data"]["specialist"], "defense_coach")
         self.assertEqual(s_events[-1]["data"]["status"], "SUCCESS")
+        for result, expected in ((events, "PostgreSQL"), (t_events, "待审开题为1"), (s_events, "综合得分为84.0")):
+            evidence = next(e["data"] for e in result if e["event"] == "citations")
+            self.assertEqual(evidence["faithfulness"], "verified")
+            self.assertEqual(evidence["sources"][0]["kind"], "record")
+            self.assertIn(expected, evidence["sources"][0]["quotes"][0])
+            self.assertIn("as_of", evidence["sources"][0])
 
         # 轨迹记录应同时包含 ADMIN、TEACHER、STUDENT 三角色和专家字段
         recent = agent_trace.recent(10)
@@ -530,7 +536,10 @@ class SuperAgentToolboxAndStreamTest(unittest.TestCase):
         final_text = "".join(e["data"] for e in events if e["event"] == "delta")
         for forbidden in ("get_cohort_overview", "COMPLETED", "HIGH", "WARNING"):
             self.assertNotIn(forbidden, final_text)
-        self.assertIn("**已完成**", final_text)
+        self.assertNotIn("**已完成** 1 人", final_text, "实际完成人数为零，不能输出草稿编造的数量")
+        citations = next(e["data"] for e in events if e["event"] == "citations")
+        self.assertGreater(citations["rejected"], 0)
+        self.assertEqual(citations["faithfulness"], "excerpt")
         self.assertIn("严重滞后", final_text)
         self.assertIn("进度滞后", final_text)
 

@@ -19,25 +19,20 @@ import time
 from collections.abc import Generator
 from typing import Any
 
-from app.ai.agent.localization import (
-    localize_observation,
-    render_observation_cn,
-    sanitize_answer_text,
-    tool_label_cn,
-)
+from app.ai.agent.localization import sanitize_answer_text, tool_label_cn
 from app.ai.agent.tools import RETRIEVAL_TOOLS, AgentContext, AgentToolbox, tools_prompt
 from app.ai.llm.factory import LLMFactory, extract_json
-from app.ai.prompts import AGENT_TOOLS_PLACEHOLDER, DOC_TYPE_CN, resolve_system_prompt, untrusted_note
+from app.ai.prompts import AGENT_TOOLS_PLACEHOLDER, resolve_system_prompt, untrusted_note
+from app.ai.rag.evidence import append_sources, asks_for_standard, business_sources, render_source, school_sources
+from app.ai.rag.grounding import ANSWER_CONTRACT
+from app.ai.rag.question import analyze_query
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 # 拼进 prompt 的上下文预算: 超出先丢最老的非检索观察, 再压缩来源正文
 MAX_CONTEXT_CHARS = 12000
-SOURCE_CONTENT_KEEP = 600      # 单条来源进 prompt 的正文字符数
-OBSERVATION_KEEP_CHARS = 900   # 单条工具观察进 prompt 的字符数
-EVENT_OBSERVATION_CHARS = 700  # 单条观察进 SSE step 事件的字符数
-DELTA_CHUNK_SIZE = 64          # 需先核验再下发时, 答案按此粒度切块
+OBSERVATION_KEEP_CHARS = 900
 VALID_ACTIONS = ("tool", "answer", "stop")
 
 
@@ -54,13 +49,12 @@ class AgentRunner:
     """一次 agent 问答的执行器. 逐事件 yield, 事件格式与 SSE 契约同名. """
 
     def __init__(self, db, ctx: AgentContext, *, toolbox: AgentToolbox | None = None,
-                 llm=None, stream_deltas: bool = True, specialist_note: str = "",
+                 llm=None, specialist_note: str = "",
                  answer_note: str = "") -> None:
         self.db = db
         self.ctx = ctx
         self.toolbox = toolbox if toolbox is not None else AgentToolbox()
         self._llm = llm
-        self.stream_deltas = stream_deltas
         self.specialist_note = (specialist_note or "").strip()
         self.answer_note = (answer_note or "").strip()
         # 供上层(rag_service/trace)读取的执行结果
@@ -128,8 +122,14 @@ class AgentRunner:
         max_steps = max(1, int(getattr(settings, "agent_max_steps", 4) or 1))
         timeout = float(getattr(settings, "agent_timeout_seconds", 120.0) or 0.0)
 
-        tool_labels = "、".join(tool_label_cn(n) for n in self.toolbox.names())
-        yield self._step("plan", f"收到问题，已就绪只读查询能力：{tool_labels}")
+        analysis = analyze_query(self._query)
+        intents = "、".join(analysis.public()["intents"])
+        yield self._step("plan", f"正在查找与{intents or '问题'}相关的校内依据")
+        if asks_for_standard(self._query):
+            append_sources(self.sources, school_sources(self.db, self._query))
+            yield self._step("answer", "正在核对已启用的学校规范")
+            self.answer_text = ""
+            return
 
         while True:
             if self._index >= max_steps:
@@ -149,15 +149,14 @@ class AgentRunner:
             if action == "tool":
                 name = decision["tool"]
                 args = decision["args"]
-                thought = str(decision.get("thought") or "")
                 self._index += 1
                 self.step_count = self._index
                 self.tool_calls.append(name)
-                yield self._step("tool", thought, tool=name, args=args)
+                yield self._step("tool", f"正在查询{tool_label_cn(name).removesuffix('查询')}", tool=name)
                 observation = self._execute_tool(name, args)
                 self._observations.append({"tool": name, "args": args, "observation": observation})
                 yield self._step("observe", "", tool=name,
-                                 observation=_clip(_dumps(_display_observation(observation)), EVENT_OBSERVATION_CHARS))
+                                 observation=_observation_status(observation))
                 continue
 
             if action == "answer":
@@ -178,26 +177,26 @@ class AgentRunner:
                         self.tool_calls.append(name)
                         yield self._step(
                             "tool",
-                            f"充分性自检判定材料不足({_clip(verdict['missing'], 80)}), 追加检索",
-                            tool=name, args=args, self_check=True)
+                            "已有材料不足，正在补充检索",
+                            tool=name, self_check=True)
                         observation = self._execute_tool(name, args)
                         self._observations.append({"tool": name, "args": args,
                                                    "observation": observation})
                         yield self._step("observe", "", tool=name,
-                                         observation=_clip(_dumps(_display_observation(observation)), EVENT_OBSERVATION_CHARS))
+                                         observation=_observation_status(observation))
                         continue
-                yield self._step("answer", str(decision.get("thought") or ""))
+                yield self._step("answer", "正在整理校内依据")
                 break
 
             # action == "stop": 模型自己判定收束
             self._answer_hint = str(decision.get("answer_hint") or decision.get("thought") or "")
-            yield self._step("answer", str(decision.get("thought") or ""), stop=True)
+            yield self._step("answer", "正在整理校内依据", stop=True)
             break
 
         if self.forced:
             yield self._step("forced", self.forced, forced=self.forced)
 
-        yield from self._answer_stream()
+        self.answer_text = self._build_draft()
 
     # ---------- 决策协议 ----------
 
@@ -217,7 +216,7 @@ class AgentRunner:
                     f"action 只能取 tool/answer/stop; tool 只能取以下之一: "
                     f"{', '.join(self.toolbox.names())}"
                 )
-        raise AgentProtocolError(f"LLM 连续两次未按协议输出({_clip(last_error, 160)}), 强制收束")
+        raise AgentProtocolError("模型连续两次未按协议输出，已停止追加查询")
 
     def _validate(self, data: Any) -> dict:
         if not isinstance(data, dict):
@@ -254,6 +253,9 @@ class AgentRunner:
         max_steps = int(getattr(settings, "agent_max_steps", 4) or 1)
         max_rounds = int(getattr(settings, "agent_max_retrieval_rounds", 3) or 0)
         parts = [untrusted_note(), f"【学生问题】{self._query}"]
+        intents = analyze_query(self._query).public()["intents"]
+        if intents:
+            parts.append("【问题分类，仅辅助选择工具】" + "、".join(intents))
         parts.append(
             f"【预算】已用步数 {self._index}/{max_steps}, "
             f"已用检索轮次 {self._retrieval_rounds}/{max_rounds}, "
@@ -271,34 +273,19 @@ class AgentRunner:
                 return {"error": f"检索轮次已达上限 {limit}, 请基于现有材料直接作答"}
             self._retrieval_rounds += 1
         result = self.toolbox.execute(name, self.db, self.ctx, args)
-        if name in RETRIEVAL_TOOLS and isinstance(result, list):
-            self._merge_sources(result)
+        if isinstance(result, dict) and "error" in result:
+            return {"error": _observation_status(result)}
+        if name in RETRIEVAL_TOOLS:
+            if isinstance(result, list):
+                append_sources(self.sources, result, budget=MAX_CONTEXT_CHARS)
+        else:
+            append_sources(self.sources, business_sources(name, result), budget=MAX_CONTEXT_CHARS)
         return result
-
-    def _merge_sources(self, chunks: list[dict]) -> None:
-        # 同一 chunk 被多轮检索命中时只登记一次: 否则 [n] 编号会指向重复内容,
-        # 引用核验的 1..N 上界也会被虚高
-        seen = {item.get("chunk_id") for item in self.sources}
-        for chunk in chunks:
-            if chunk.get("chunk_id") in seen:
-                continue
-            seen.add(chunk.get("chunk_id"))
-            self.sources.append({
-                "index": len(self.sources) + 1,
-                "chunk_id": chunk.get("chunk_id"),
-                "document_id": chunk.get("document_id"), "document_name": chunk.get("document_name"),
-                "chunk_index": chunk.get("chunk_index"), "channels": chunk.get("channels", []),
-                "vector_kind": chunk.get("vector_kind"),
-                "document_type": chunk.get("document_type"),
-                "section": chunk.get("section"),
-                "score": chunk.get("score"),
-                "content": chunk.get("content"),
-            })
 
     # ---------- 充分性自检 ----------
 
     def _should_self_check(self) -> bool:
-        if self._sufficiency_done or not self.sources:
+        if self._sufficiency_done or not any(s["kind"] == "document" for s in self.sources):
             return False
         limit = int(getattr(settings, "agent_max_retrieval_rounds", 3) or 0)
         return self._retrieval_rounds < limit
@@ -322,26 +309,15 @@ class AgentRunner:
 
     # ---------- 上下文 ----------
 
-    def _render_source(self, source: dict) -> str:
-        label = DOC_TYPE_CN.get(source.get("document_type"), source.get("document_type"))
-        section = source.get("section") or "正文"
-        content = (source.get("content") or "")[:SOURCE_CONTENT_KEEP]
-        return f"[{source['index']}] {label}·{section}\n{content}"
-
     def _context_text(self, *, for_answer: bool = False) -> str:
-        source_blocks = [self._render_source(s) for s in self.sources]
+        source_blocks = [render_source(s) for s in self.sources]
         if for_answer:
-            obs_blocks = [
-                _clip(render_observation_cn(item["tool"], item["observation"]), OBSERVATION_KEEP_CHARS)
-                for item in self._observations
-                if item["tool"] not in RETRIEVAL_TOOLS
-            ]
-        else:
-            obs_blocks = [
-                f"[工具 {item['tool']} 的返回]\n{_clip(_dumps(item['observation']), OBSERVATION_KEEP_CHARS)}"
-                for item in self._observations
-                if item["tool"] not in RETRIEVAL_TOOLS
-            ]
+            return "\n\n".join(source_blocks) or "(尚未收集到材料)"
+        obs_blocks = [
+            f"[工具 {item['tool']} 的返回]\n{_clip(_dumps(item['observation']), OBSERVATION_KEEP_CHARS)}"
+            for item in self._observations
+            if item["tool"] not in RETRIEVAL_TOOLS and (not source_blocks or (isinstance(item["observation"], dict) and "error" in item["observation"]))
+        ]
         total = sum(len(b) for b in source_blocks) + sum(len(b) for b in obs_blocks)
         dropped = 0
         # 预算: 来源是事实依据必须保留; 非检索观察按"最新优先", 最老的先丢
@@ -369,42 +345,29 @@ class AgentRunner:
         ]
         if hint:
             parts.append(f"【作答要点提示(仅作参考, 不是事实依据)】{_clip(hint, 400)}")
-        parts.append(
-            "请依据上面的材料与实时查询结果用规范、自然的中文回答；材料无法支持时明确说明无法确认。\n"
-            "【格式与语言硬性要求】可使用 Markdown **加粗**、列表或表格突出重点，但严禁在回复中输出任何英文函数名、"
-            "下划线内部工具标识或英文大写的内部阶段/状态/风险等级代码，必须全部以自然规范的中文表述（如**已完成**、"
-            "**中期阶段**、**开题阶段**、**严重滞后**、**进度滞后**、**正常**）。\n"
-            f"引用知识库材料时使用方括号编号, 编号必须落在 1..{max(1, len(self.sources))} 之间。"
-        )
+        parts.append(ANSWER_CONTRACT)
         return "\n\n".join(parts)
 
     def answer_user_prompt(self) -> str:
         """最终生成的 user prompt(引用核验重生成时复用同一份材料上下文)."""
         return self._answer_user()
 
-    def _answer_stream(self) -> Generator[dict, None, None]:
+    def _build_draft(self) -> str:
+        if not self.sources:
+            return ""
         system = resolve_system_prompt(self.db, "RAG_ANSWER")
         note = self.answer_note or self.specialist_note
         if note:
             system = f"{system}\n\n【当前角色与专家定位】\n{note}"
-        user = self._answer_user()
-        pieces: list[str] = []
-        for piece in self.llm.stream(system, user, self._history):
-            if not piece:
-                continue
-            pieces.append(piece)
-            if self.stream_deltas:
-                yield {"event": "delta", "data": sanitize_answer_text(piece)}
-        self.answer_text = sanitize_answer_text("".join(pieces))
-        # 内部事件(不直接下发): 上层据此做引用核验与 trace
-        yield {"event": "answer_text", "data": {"text": self.answer_text, "hint": self._answer_hint}}
+        return sanitize_answer_text("".join(self.llm.stream(system, self._answer_user(), self._history)))
 
 
-def _display_observation(observation: Any) -> Any:
-    """SSE 观察事件展示: 错误对象保留 error 键兼容排查与单测, 业务数据统一汉化."""
+def _observation_status(observation: Any) -> str:
     if isinstance(observation, dict) and "error" in observation:
-        return observation
-    return localize_observation(observation)
+        if str(observation["error"]).startswith("检索轮次已达上限"):
+            return "检索轮次已达上限"
+        return "查询未完成，未使用该结果"
+    return "已读取校内记录" if observation else "未找到相关记录"
 
 
 def _dumps(value: Any) -> str:

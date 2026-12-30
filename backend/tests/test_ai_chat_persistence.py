@@ -87,7 +87,7 @@ class AiChatPersistenceTest(unittest.TestCase):
             {"event": "step", "data": {"index": 1, "kind": "act", "tool": "get_guidance_records", "thought": "查询指导记录", "elapsed_ms": 18}},
             {"event": "delta", "data": "第一段回答。"},
             {"event": "delta", "data": {"content": "第二段回答。"}},
-            {"event": "citations", "data": {"sources": [{"document_name": "毕业设计规范.pdf"}], "checked": True, "regenerated": False, "invalid": []}},
+            {"event": "citations", "data": {"sources": [{"index": 3, "document_name": "毕业设计规范.pdf", "quotes": ["规范原文"]}], "faithfulness": "verified", "checked": True, "regenerated": False, "invalid": []}},
             {"event": "done", "data": {"degraded": False}},
         ]
 
@@ -115,6 +115,9 @@ class AiChatPersistenceTest(unittest.TestCase):
         self.assertEqual(len(msgs[1]["steps"]), 1)
         self.assertEqual(msgs[1]["steps"][0]["tool"], "get_guidance_records")
         self.assertTrue(msgs[1]["citations"]["checked"])
+        self.assertEqual(msgs[1]["citations"]["faithfulness"], "verified")
+        self.assertEqual(msgs[1]["sources"], msgs[1]["citations"]["sources"])
+        self.assertEqual(msgs[1]["sources"][0]["quotes"], ["规范原文"])
         self.assertFalse(msgs[1]["degraded"])
 
         # 继续在同一会话追问一轮

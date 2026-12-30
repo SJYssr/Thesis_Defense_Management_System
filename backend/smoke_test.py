@@ -258,12 +258,27 @@ r = client.post(f"{BASE}/ai/progress/student/{s1_profile}/analyse", headers=auth
 check("教师2分析他人学生被拒", r.json()["code"] == 40300, r.text)
 
 with client.stream("POST", f"{BASE}/ai/chat/stream", headers=auth(s1),
-                   json={"query": "我的系统用了哪些技术栈?", "history": None}) as resp:
-    events = []
+                   json={"query": "系统为什么使用Redis作为向量存储?", "persist": True, "agent": True}) as resp:
+    events, payloads = [], {}
     for line in resp.iter_lines():
         if line.startswith("event:"):
             events.append(line.split(":", 1)[1].strip())
+        if line.startswith("data:"):
+            payloads.setdefault(events[-1], []).append(json.loads(line.split(":", 1)[1].strip()))
 check("SSE流式问答(meta/delta/done)", events.count("delta") > 0 and "done" in events and "meta" in events, str(events[:5]))
+evidence = payloads["citations"][0]
+answer = "".join(payloads["delta"])
+check("先逐句核验再发送正文，编号对应真实原文",
+      events.index("citations") < events.index("delta") and evidence["faithfulness"] in ("verified", "excerpt", "partial")
+      and evidence["sources"] and all(f"[{s['index']}]" in answer and s["quotes"] and s["document_id"]
+                                      and "content" not in s for s in evidence["sources"]), str(evidence)[:360])
+conversation = payloads["conversation"][0]["id"]
+messages = client.get(f"{BASE}/ai/conversations/{conversation}/messages", headers=auth(s1)).json()["data"]["messages"]
+check("持久会话保留原始编号、证据和核验结论",
+      messages[-1]["content"] == answer and messages[-1]["citations"] == evidence
+      and messages[-1]["sources"] == evidence["sources"])
+check("其他学生不能读取该会话的证据",
+      client.get(f"{BASE}/ai/conversations/{conversation}/messages", headers=auth(s6)).json()["code"] == 40400)
 
 print("== 9. Dashboard ==")
 r = client.get(f"{BASE}/dashboard/home", headers=auth(admin))
