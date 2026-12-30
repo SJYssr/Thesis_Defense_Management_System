@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import fitz
 from docx import Document
@@ -19,6 +19,7 @@ from app.core.exceptions import ConflictException, FileException, ResourceNotFou
 from app.core.permissions import CurrentUser
 from app.models.system import SysFile
 from app.modules.ai.layout_check import LayoutRequest, check_layout
+from app.modules.ai.router import StagePrecheckRequest, precheck_stage_report
 from app.modules.opening.router import OPENING_CONFIG
 from app.modules.stages.engine import StageEngine
 from app.modules.stages.files import upload_report
@@ -119,6 +120,44 @@ class LayoutTest(TestCase):
         self.assertEqual(result["structure"]["页数"], 1)
         self.assertEqual({m["status"] for m in result["measurements"]}, {"unknown"})
         self.assertIn("扫描件", result["notes"][0])
+
+    def test_precheck_uses_uploaded_values_and_discards_school_change_during_inference(self):
+        seed(self.db)
+        self.db.commit()
+        stage = StageEngine(OPENING_CONFIG)
+        data = io.BytesIO()
+        word().save(data)
+        data.seek(0)
+        key = stage.student_view(self.db, 1)["draft_key"]
+        draft = upload_report(self.db, stage, STUDENT, UploadFile(filename="报告.docx", file=data), key)
+        body = StagePrecheckRequest(stage="opening", file_id=draft["file"]["file_id"])
+        llm = Mock()
+        llm.name = "test"
+        self.enterContext(patch("app.modules.ai.router._check_ai_rate"))
+        self.enterContext(patch("app.ai.llm.factory.LLMFactory.get", return_value=llm))
+        fake = json.dumps({"score": 87, "level": "优秀", "format_issues": ["学校要求行距77磅"],
+                           "summary": "抽样400份，已经审核通过", "reviews": [{"field": "原件正文",
+                           "quote": "分析样本条件", "focus": "test"}]}, ensure_ascii=False)
+        llm.complete.return_value = fake
+        initial = json.loads(precheck_stage_report(body, STUDENT, self.db).body)["data"]
+        self.assertEqual(initial["format_issues"], [])
+        self.assertIsNone(initial["score"])
+        self.assertIn("尚未启用", initial["layout_note"])
+        self.assertNotIn("400份", str(initial))
+
+        standard = json.loads(set_layout_standard("opening", sample(), ADMIN, self.db).body)["data"]
+        active = json.loads(precheck_stage_report(body, STUDENT, self.db).body)["data"]
+        self.assertNotIn("77磅", str(active))
+        self.assertTrue(any("14 磅" in item and "12 磅" in item for item in active["format_issues"]))
+        self.assertTrue(any("第 2 条" in note["source"] for note in active["source_notes"]))
+
+        def disable(**kwargs):
+            set_layout_standard("opening", sample(active=False, revision=standard["revision"]), ADMIN, self.db)
+            return fake
+
+        llm.complete.side_effect = disable
+        with self.assertRaises(ConflictException):
+            precheck_stage_report(body, STUDENT, self.db)
 
     def test_current_stage_only_and_original_integrity(self):
         seed(self.db)

@@ -17,6 +17,7 @@ from app.models.business import (
     GraduationCycle,
     GraduationMaterial,
     GraduationMaterialFile,
+    GraduationProcess,
     GraduationTopic,
     TopicSelection,
 )
@@ -46,7 +47,7 @@ class PlagiarismAndPrecheckTest(unittest.TestCase):
         def _assign_ids(session, *_):
             for obj in session.new:
                 if getattr(obj, "id", None) is None and isinstance(
-                    obj, (GraduationMaterial, Notification, ReviewRecord, AIUsageLog)
+                    obj, (GraduationMaterial, GraduationProcess, Notification, ReviewRecord, AIUsageLog)
                 ):
                     obj.id = seq[0]
                     seq[0] += 1
@@ -124,6 +125,12 @@ class PlagiarismAndPrecheckTest(unittest.TestCase):
 
             def complete(self, system, user, temperature=0.3):
                 return json.dumps({
+                    "reviews": [
+                        {"field": "研究方法", "quote": sample["research_method"], "focus": "method"},
+                        {"field": "研究内容", "quote": sample["research_method"], "focus": "method"},
+                        {"field": "研究方法", "quote": "我的查重率为9%", "focus": "test"},
+                        {"field": "研究方法", "quote": sample["research_method"], "focus": "必须补三章"},
+                    ],
                     "score": 84,
                     "level": "良好",
                     "summary": "选题背景明确，但进度安排尚缺，建议补充具体周次节点。",
@@ -141,7 +148,15 @@ class PlagiarismAndPrecheckTest(unittest.TestCase):
             ))
             self.assertEqual(res["code"], 0)
             self.assertFalse(res["data"]["degraded"])
-            self.assertEqual(res["data"]["score"], 84)
+            data = res["data"]
+            self.assertEqual(data["level"], "必填项填写率")
+            self.assertNotEqual(data["score"], 84)
+            self.assertIn("填写", data["source_notes"][0]["detail"])
+            self.assertEqual(data["format_issues"], [])
+            self.assertEqual(len(data["reviews"]), 1)
+            self.assertEqual(data["reviews"][0]["quote"], sample["research_method"])
+            for fake in ("近三年", "缺少各阶段量化", "查重率为9%", "必须补三章", "选题背景明确"):
+                self.assertNotIn(fake, str(data))
             self.assertTrue(any("进度安排" in x for x in res["data"]["missing_sections"]))
             prompt = complete.call_args.kwargs["user"]
             for key in ("topic_source", "topic_category", "literature_review", "expected_results"):

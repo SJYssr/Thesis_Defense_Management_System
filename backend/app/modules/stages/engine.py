@@ -183,6 +183,11 @@ class StageEngine:
     def get_report(self, db: Session, student_id: int):
         return self._cycle_report(db, student_id)[1]
 
+    def review_input(self, db: Session, student_id: int):
+        """预审期间允许继续编辑。复用保存时的校验值防止旧版结论回填。"""
+        cycle, report = self._cycle_report(db, student_id)
+        return report, self._draft_key(student_id, cycle, report)
+
     def _draft_key(self, student_id: int, cycle, report) -> str:
         """版本号只在提交时增长。草稿内容、归属和状态也参与校验，覆盖首次保存和撤回。"""
         data = [

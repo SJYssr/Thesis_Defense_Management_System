@@ -2,6 +2,7 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
 import { aiApi } from '@/api/common'
+import SourceNotes from '@/components/SourceNotes.vue'
 import { currentSessionGeneration, isCurrentSession } from '@/api/session'
 import { aiEnabled, publicConfigLoaded } from '@/stores/app'
 import { useAiSuggestionsStore } from '@/stores/aiSuggestions'
@@ -78,6 +79,7 @@ const { state, result, meta, run, apply } = useAutoSuggestion({
     <slot v-if="meta" name="context" :meta="meta" />
     <div v-if="result" class="ai-preview">
       <slot :result="result" :apply="apply" />
+      <SourceNotes :notes="result.source_notes" />
     </div>
   </section>
 </template>

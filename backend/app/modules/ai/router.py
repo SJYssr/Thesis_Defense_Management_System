@@ -221,17 +221,6 @@ class StagePrecheckRequest(BaseModel):
     content: dict[str, str] | None = None
 
 
-class _PrecheckAdvice(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    summary: str = Field(min_length=1, max_length=500)
-    score: int = Field(ge=0, le=100)
-    level: str = Field(min_length=1, max_length=20)
-    missing_sections: list[str] = Field(default_factory=list)
-    format_issues: list[str] = Field(default_factory=list)
-    actionable_tips: list[str] = Field(default_factory=list)
-
-
 # 预审与正式提交共用可见字段、必填项和学生当前学年的取数逻辑。
 _PRECHECK_LABELS = {
     **FIELD_LABELS_CN,
@@ -268,7 +257,6 @@ def _local_precheck(stage: str, content: dict[str, str]) -> dict:
     cfg = REPORT_STAGES[stage]
     stage_cn = cfg.label
     missing: list[str] = []
-    format_issues: list[str] = []
     tips: list[str] = []
     filled_required = 0
     total_required = len(cfg.required_fields)
@@ -285,27 +273,28 @@ def _local_precheck(stage: str, content: dict[str, str]) -> dict:
                 tips.append(_FIELD_TIPS[key])
         elif req and len(val) < 20 and key != "title":
             suggestion = _FIELD_TIPS.get(key, "建议补充具体论据或细节。")
-            format_issues.append(f"「{label}」目前仅 {len(val)} 字。{suggestion}")
+            tips.append(f"「{label}」目前有 {len(val)} 个字符。{suggestion}")
         if req and val:
             filled_required += 1
 
-    base_score = round((filled_required / max(1, total_required)) * 70) + min(25, total_chars // 40)
-    score = max(15, min(95, base_score)) if total_chars > 0 else 0
-    level = "良好" if score >= 80 else "基本达标" if score >= 60 else "建议完善"
+    coverage = round(filled_required / total_required * 100) if total_required else None
     if not tips:
         tips.append("请核对专业术语和各栏之间的逻辑衔接。")
     summary = (
-        f"{stage_cn}共 {total_chars} 字，"
+        f"{stage_cn}共 {total_chars} 个字符，"
         + (f"还有 {len(missing)} 个必填项待补充。" if missing else "必填项已全部填写。")
     )
     return {
         "stage": stage,
         "stage_cn": stage_cn,
-        "score": score,
-        "level": level,
+        "score": coverage,
+        "level": "必填项填写率",
+        "reviews": [],
+        "source_notes": [{"label": "填写率与缺项", "source": f"{stage_cn} · 当前表单和提交必填项",
+                          "detail": f"必填项已填写 {filled_required} / {total_required}。字符数按各栏去除首尾空白后相加。"}],
         "summary": summary,
         "missing_sections": missing,
-        "format_issues": format_issues,
+        "format_issues": [],
         "actionable_tips": tips[:5],
         "degraded": True,
         "note": "仅作提交前辅助参考，不会阻断正式提交。",
@@ -321,13 +310,17 @@ def precheck_stage_report(
     """学生提交阶段报告前的 AI 规范预审(纯辅助建议, AI 未配置时自动降级为本地完整性预检)."""
     import time
 
+    from app.ai.document.standards import read_standard
     from app.ai.llm.factory import AIServiceUnavailable, LLMFactory, extract_json
     from app.ai.prompts import resolve_system_prompt
+    from app.ai.review_evidence import REVIEW_CONTRACT, layout_issues, review_points
+    from app.core.exceptions import ConflictException, FileException
     from app.models.ai import AIUsageLog
 
     _check_ai_rate(user, db, bucket="precheck")
     cfg = REPORT_STAGES[body.stage]
-    rep = StageEngine(cfg).get_report(db, user.profile_id)
+    engine = StageEngine(cfg)
+    rep, draft_key = engine.review_input(db, user.profile_id)
     if ((body.report_id is not None and (rep is None or rep.id != body.report_id))
             or (body.version is not None and (rep is None or rep.current_version != body.version))
             or (body.file_id is not None and (rep is None or rep.file_id != body.file_id))):
@@ -341,14 +334,32 @@ def precheck_stage_report(
     else:
         content = {k: body.content.get(k, "").strip() for k in cfg.fields}
 
+    standard = read_standard(db, body.stage) if is_file else None
     if is_file:
         length = len(content["file_text"])
         local_result = {
             "stage": body.stage, "stage_cn": cfg.label, "degraded": True, "score": None, "level": "请核对原件",
             "summary": f"已提取 {length} 个字符，请对照原件检查排版、图表和签字。",
-            "missing_sections": [], "format_issues": [], "actionable_tips": [],
-            "note": "本次未使用模型，仅核对可读取的文字，不影响送审。",
+            "missing_sections": [], "format_issues": [], "actionable_tips": [], "reviews": [],
+            "source_notes": [{"label": "正文提取", "source": f"{cfg.label} · 当前上传原件",
+                              "detail": "按当前文件提取的可读正文统计，未识别的文字和图表不作缺失判断。"}],
+            "layout_note": "学校尚未启用该材料的排版规范，不作合规判断。",
+            "note": "本次未使用模型，预审不影响送审。",
         }
+        if standard:
+            try:
+                measured = check_layout(db, LayoutRequest(source=body.stage, file_id=rep.file_id), user)
+                issues, notes = layout_issues(measured)
+                local_result["format_issues"] = issues
+                local_result["source_notes"].extend(notes)
+                local_result["layout_note"] = "这里只列出可以确认的差异。请打开排版分析核对全部条款和实测位置。"
+                local_result["source_notes"].append({"label": "排版检查", "source": standard.source,
+                                                     "detail": f"{standard.version} · {measured['file_name']}"})
+            except FileException:
+                # 排版解析失败不得把未验证的附件文字交给模型或阻断业务提交流程。
+                local_result.update(summary="暂时无法核对当前原件，请重新打开文件确认。",
+                                    layout_note="未作排版判断。", source_notes=[])
+                return ResponseUtil.success(local_result)
         if not length:
             local_result["summary"] = "未提取到正文，请直接预览原件。"
             return ResponseUtil.success(local_result)
@@ -379,7 +390,7 @@ def precheck_stage_report(
             if not is_file:
                 local_result["note"] = "当前为离线演示模式，仅检查栏目完整性和字数。"
             return ResponseUtil.success(local_result)
-        sys_prompt = resolve_system_prompt(db, "STAGE_PRECHECK")
+        sys_prompt = resolve_system_prompt(db, "STAGE_PRECHECK") + "\n" + REVIEW_CONTRACT
         if is_file:
             sys_prompt += "\n仅核对上传原件的文字摘录，不按旧表单栏目检查必填项。未提取到的图表及文字不能断言缺失。"
         if revision:
@@ -399,30 +410,27 @@ def precheck_stage_report(
             db.rollback()
             logger.warning("预审用量记录写入失败: %s", type(exc).__name__)
         parsed = extract_json(raw or "")
-        advice = _PrecheckAdvice.model_validate(parsed)
+        if not isinstance(parsed, dict):
+            raise ValueError("预审输出不是结构化结果")
+        verified = review_points(parsed, facts["草稿"])
         if revision:
             local_result["followups"] = revision.followups(parsed.get("followups"))
-        return ResponseUtil.success({
-            **local_result,
-            "score": advice.score,
-            "level": advice.level,
-            "summary": advice.summary,
-            "missing_sections": list(dict.fromkeys(local_result["missing_sections"] + advice.missing_sections))[:8],
-            "format_issues": (advice.format_issues or local_result["format_issues"])[:8],
-            "actionable_tips": (advice.actionable_tips or local_result["actionable_tips"])[:6],
-            "degraded": False,
-            "note": "AI 预审建议仅作提交前参考，不会阻断正常提交。",
-        })
+        if not verified and not local_result.get("followups"):
+            raise ValueError("预审未找到可核对的建议")
+        local_result.update(reviews=verified, degraded=False, note="建议依据当前材料的原句生成，不作评分，不影响送审。")
     except AIServiceUnavailable:
         if not is_file:
-            local_result["note"] = "当前未配置会话模型，已自动降级为本地完整性与字数规范预检（不阻断提交）。"
-        return ResponseUtil.success(local_result)
+            local_result["note"] = "当前未配置会话模型，仅核对必填项与字符数，不影响提交。"
     except Exception as exc:  # noqa: BLE001
         # 模型解析异常可能包含学生草稿或供应商响应原文。
         logger.warning("提交前 AI 规范预审降级: %s", type(exc).__name__)
-        if not is_file:
-            local_result["note"] = "AI 模型响应异常，已自动回退为本地完整性与字数规范预检（不阻断提交）。"
-        return ResponseUtil.success(local_result)
+        local_result["note"] = "未取得有原文依据的建议，仅显示可核对的检查结果，不影响提交。"
+
+    db.expire_all()
+    _, current_key = engine.review_input(db, user.profile_id)
+    if draft_key != current_key or (is_file and read_standard(db, body.stage) != standard):
+        raise ConflictException("预审期间报告或学校规范已变化，请重新打开后核对")
+    return ResponseUtil.success(local_result)
 
 
 @router.post("/documents/{document_id}/index")

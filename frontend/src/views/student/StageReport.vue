@@ -268,11 +268,17 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
         hint="基于当前文件的可读文字提供建议，不影响提交。" @stale="loadView()" v-slot="{ result }">
         <RevisionFollowups :items="result.followups" :fields="[{ key: 'file_text', label: '原件正文' }]"
           @locate="reportPanel?.scrollIntoView({ block: 'start' })" />
-        <p v-if="result.score != null">参考评分 {{ result.score }} / 100 · {{ result.level }}</p>
+        <p v-if="result.score != null">{{ result.level }} {{ result.score }}%</p>
         <p>{{ result.summary }}</p>
         <ul v-if="result.missing_sections?.length || result.format_issues?.length || result.actionable_tips?.length">
           <li v-for="(item, i) in [...result.missing_sections, ...result.format_issues, ...result.actionable_tips]" :key="i">{{ item }}</li>
         </ul>
+        <div v-for="(point, idx) in result.reviews" :key="idx" class="report-guide">
+          <b>{{ point.field }}</b>
+          <blockquote>{{ point.quote }}</blockquote>
+          <span>{{ point.tip }}</span>
+        </div>
+        <p v-if="result.layout_note">{{ result.layout_note }}</p>
         <small>{{ result.note }}</small>
       </AiSuggestion>
     </div>
@@ -285,6 +291,8 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
 .student-form { min-width: 0; display: flex; flex-direction: column; gap: 18px; }
 .stage-insights { display: flex; flex-direction: column; gap: 18px; min-width: 0; overflow-wrap: anywhere; }
 .stage-insights :deep(.ai-suggestion) { margin: 0; }
+.report-guide { padding: 10px 12px; margin-block: 10px; background: var(--gx-surface-subtle); border-radius: 8px; }
+.report-guide blockquote { margin: 6px 0; border-left: 2px solid var(--gx-primary); padding-left: 8px; color: var(--gx-text-sub); }
 .stage-head-row, .stage-actions, .report-title, .report-submit, .feedback-head {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
 }

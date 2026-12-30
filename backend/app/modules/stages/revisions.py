@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.ai.inference import outside_reference
+from app.ai.review_evidence import supported_advice
 from app.models.system import ReviewRecord
 
 if TYPE_CHECKING:
@@ -82,16 +84,17 @@ class Revision:
             field = _clean(entry.get("field"))
             request = _clean(entry.get("request"))
             if (field not in self.current or len(request) < 2 or len(request) > 180
-                    or request not in self.comment or (field, request) in seen):
+                    or request not in self.comment or outside_reference(request) or (field, request) in seen):
                 continue
             seen.add((field, request))
             evidence = _clean(entry.get("evidence"))
             state = self.state(field)
-            if (state != "changed" or not 4 <= len(evidence) <= 200 or evidence not in self.current[field]
+            if (state != "changed" or not 4 <= len(evidence) <= 200 or outside_reference(evidence)
+                    or evidence not in self.current[field]
                     or _normalize(evidence) in _normalize(self.before[field])):
                 evidence = ""
-            tip = _clean(entry.get("tip"))[:140]
-            if re.search(r"审核通过|已整改|已完成修改|合格|批准|毕业资格|https?://", tip):
+            tip = _clean(entry.get("tip"))
+            if len(tip) > 140 or not supported_advice(tip) or not re.match(r"(?:请|建议|核实|核对|补充|检查|说明)", tip):
                 tip = ""
             results.append({"field": field, "request": request, "evidence": evidence, "state": state, "tip": tip})
             if len(results) == 5:

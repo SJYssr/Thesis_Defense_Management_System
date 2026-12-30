@@ -1068,7 +1068,15 @@ for student_path, teacher_path, filename, raw in [
               report_layout["standard"]["revision"] == saved_standard["revision"]
               and any(m["field"] == "上边距" and m["clause"] == "页面条款" and m["status"] == "mismatch"
                       and m["observed"][0]["locations"] == ["第1节"] for m in report_layout["measurements"]))
+        precheck = {"stage": scope, "file_id": attachment_id, "report_id": saved["id"], "version": saved["current_version"]}
+        inspection = workflow_call("POST", "/ai/precheck", s7, json=precheck)
+        check("报告预审只按学校条款标出可定位的原件差异，不推测分数",
+              inspection["score"] is None and any("第1节" in msg for msg in inspection["format_issues"])
+              and any("页面条款" in row["source"] for row in inspection["source_notes"]))
         workflow_call("PUT", standards_url, admin, json={**saved_standard, "active": False})
+        inspection = workflow_call("POST", "/ai/precheck", s7, json=precheck)
+        check("停用规范后预审不再沿用旧差异",
+              not inspection["format_issues"] and "尚未启用" in inspection["layout_note"])
         check("停用后立即恢复只读实测", workflow_call("POST", "/ai/layout/check", s7, json=check_payload)["standard"] is None)
     preview_path = f"/files/{attachment_id}/preview"
     preview = workflow_call("GET", preview_path, s7)
