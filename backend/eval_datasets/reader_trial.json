@@ -1,0 +1,83 @@
+{
+  "name": "阅览室试用记录独立评测（20230003）",
+  "description": "绑定独立验收库内学生本人上传的 reader_trial.md。先完成算法和回归集，再编写此合成材料和问题。包含 15 道单章题与 3 道跨章题。所有数据仅用于测试。",
+  "student_no": "20230003",
+  "document_types": [
+    "PRACTICE_REPORT"
+  ],
+  "top_k": 5,
+  "questions": [
+    {
+      "question": "这次哪些楼层能提前订座？",
+      "expected_sections": ["1 试用范围"]
+    },
+    {
+      "question": "周末也放出第二天的新预约吗？",
+      "expected_sections": ["2 开放批次"]
+    },
+    {
+      "question": "预约成功后一直没去扫码，多久会被取消座位？",
+      "expected_sections": ["3 报到与释放"]
+    },
+    {
+      "question": "出去接个电话可以把座位留多久？",
+      "expected_sections": ["4 暂离"]
+    },
+    {
+      "question": "要几个人才可以申请研讨室？",
+      "expected_sections": ["5 研讨空间"]
+    },
+    {
+      "question": "把平板还回去时服务台要核对什么？",
+      "expected_sections": ["6 设备借还"]
+    },
+    {
+      "question": "需要可调高度的桌子去哪里申请？",
+      "expected_sections": ["7 无障碍设施"]
+    },
+    {
+      "question": "系统会留存扫码图片吗，进出场记录保存多长时间？",
+      "expected_sections": ["8 数据留存"]
+    },
+    {
+      "question": "不订阅短信会怎样通知候补成功？",
+      "expected_sections": ["9 消息提醒"]
+    },
+    {
+      "question": "断网时先在哪儿记下到馆时间？",
+      "expected_sections": ["10 网络中断"]
+    },
+    {
+      "question": "西边的阅览区有多少次预约是自己取消的？",
+      "expected_sections": ["11 西区实测"]
+    },
+    {
+      "question": "东区一次扫码平均要几秒？",
+      "expected_sections": ["12 东区实测"]
+    },
+    {
+      "question": "按照时间先后排队的是哪一组，平均等了多久？",
+      "expected_sections": ["13 排队试验"]
+    },
+    {
+      "question": "读者对座位地图主要抱怨什么？",
+      "expected_sections": ["14 访谈"]
+    },
+    {
+      "question": "下次试验会加入刷脸功能吗？",
+      "expected_sections": ["15 后续计划"]
+    },
+    {
+      "question": "东区与西区分别有多少次预约和主动取消？",
+      "expected_sections": ["12 东区实测", "11 西区实测"]
+    },
+    {
+      "question": "比较未到场和暂时离席这两种情形的保留期限。",
+      "expected_sections": ["3 报到与释放", "4 暂离"]
+    },
+    {
+      "question": "请分别找出借用平板前的检查项目和网络恢复后的补录要求。",
+      "expected_sections": ["6 设备借还", "10 网络中断"]
+    }
+  ]
+}

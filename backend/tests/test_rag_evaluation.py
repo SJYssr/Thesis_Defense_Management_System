@@ -16,6 +16,27 @@ from app.models.ai import AIDocument, AIDocumentChunk
 
 
 class MetricTest(unittest.TestCase):
+    def test_reader_trial_is_independent_and_every_label_matches_a_parsed_section(self):
+        from pathlib import Path
+
+        from app.ai.document.loader import parse_document
+        from app.ai.document.splitter import split_sections
+        from app.ai.rag.evaluation import load_dataset_file
+
+        folder = Path(__file__).resolve().parents[1] / "eval_datasets"
+        dataset = load_dataset_file(str(folder / "reader_trial.json"))
+        sections = parse_document(str(folder / "reader_trial.md"))
+        titles = [chunk["section_title"] for chunk in split_sections(sections)]
+        self.assertEqual(len(set(titles)), 15)
+        questions = dataset["questions"]
+        self.assertEqual(len({row["question"] for row in questions}), 18)
+        self.assertEqual({s for row in questions for s in row["expected_sections"]}, set(titles))
+        self.assertEqual(sum(len(row["expected_sections"]) == 2 for row in questions), 3)
+        other = set()
+        for name in ("demo_thesis", "knowledge_holdout"):
+            other.update(q["question"] for q in load_dataset_file(str(folder / f"{name}.json"))["questions"])
+        self.assertFalse(other.intersection(q["question"] for q in questions))
+
     def test_recall_at_k(self):
         relevant = {1, 2, 3}
         self.assertEqual(recall_at_k([1, 2, 9, 4], relevant, 4), 2 / 3)
