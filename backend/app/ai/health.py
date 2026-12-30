@@ -104,7 +104,7 @@ def _cloud_llm_probe(base_url, api_key, model):
     """对云端 OpenAI 兼容接口做一次真实最小补全(1 token), 用于 ok / degraded 判定."""
     from openai import OpenAI
 
-    from app.ai.inference import validate_chat_model
+    from app.ai.inference import INFERENCE_ONLY, check_inference_response, validate_chat_model
     from app.ai.net import openai_http_client, provider_errors
 
     validate_chat_model(model)
@@ -113,8 +113,11 @@ def _cloud_llm_probe(base_url, api_key, model):
         client = OpenAI(base_url=base_url, api_key=api_key, http_client=http_client,
                         timeout=CLOUD_PROBE_TIMEOUT_SECONDS, max_retries=0)
         with provider_errors("对话模型"):
-            client.chat.completions.create(model=model, messages=[{"role": "user", "content": "ping"}],
-                                           max_tokens=1, temperature=0)
+            reply = client.chat.completions.create(
+                model=model, messages=[{"role": "system", "content": INFERENCE_ONLY}, {"role": "user", "content": "ping"}],
+                max_tokens=1, temperature=0,
+            )
+            check_inference_response(reply)
     finally:
         if http_client is not None:
             http_client.close()
@@ -124,6 +127,7 @@ def _cloud_llm_probe(base_url, api_key, model):
 def _cloud_embedding_probe(base_url, api_key, model):
     from openai import OpenAI
 
+    from app.ai.inference import check_inference_response
     from app.ai.net import openai_http_client, provider_errors
 
     http_client = openai_http_client(base_url)
@@ -132,6 +136,7 @@ def _cloud_embedding_probe(base_url, api_key, model):
                         timeout=CLOUD_PROBE_TIMEOUT_SECONDS, max_retries=0)
         with provider_errors("向量模型"):
             resp = client.embeddings.create(model=model, input=["ping"])
+            check_inference_response(resp, chat=False)
     finally:
         if http_client is not None:
             http_client.close()

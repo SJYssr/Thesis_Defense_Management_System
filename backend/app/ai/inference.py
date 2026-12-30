@@ -58,15 +58,38 @@ def _fields(obj):
     return {**attrs, **extra} if isinstance(extra, dict) else attrs
 
 
-def check_inference_response(*objects):
-    """只接收纯文本协议。流式片段即使只有注解、没有正文也必须检查。"""
-    for obj in objects:
+_FORBIDDEN = frozenset({
+    "annotations", "citations", "references", "search_results", "web_search", "web_search_results", "search_info",
+    "grounding_metadata", "groundingMetadata", "tool_calls", "function_call", "url_citation", "web_search_calls",
+    "web_search_info", "web_search_options", "enable_search", "online_search", "search_queries", "web_search_queries",
+    "grounding_chunks", "groundingChunks", "webSearchQueries", "searchResults", "url_citations", "sources",
+})
+
+
+def check_inference_response(*objects, chat: bool = True):
+    """检查整个响应，包括追加的空片段、备选答案以及供应商的嵌套检索标记。"""
+    pending = list(objects)
+    seen = set()
+    while pending:
+        obj = pending.pop()
+        if obj is None or id(obj) in seen or isinstance(obj, (str, bytes, int, float, bool)):
+            continue
+        seen.add(id(obj))
+        if isinstance(obj, (tuple, list)):
+            pending.extend(obj)
+            continue
         fields = _fields(obj)
-        if any(fields.get(k) for k in (
-            "annotations", "citations", "search_results", "web_search", "web_search_results", "search_info",
-            "grounding_metadata", "groundingMetadata", "tool_calls", "function_call", "url_citation", "web_search_calls",
-        )) or fields.get("finish_reason") in ("tool_calls", "function_call"):
+        if (any(fields.get(k) for k in _FORBIDDEN)
+                or fields.get("finish_reason") in ("tool_calls", "function_call", "web_search")
+                or fields.get("type") in ("url_citation", "web_search_call", "web_search_result", "tool_use")):
             raise BusinessException("推理服务返回了外部引用或工具调用，本次输出已拦截", 50303)
+        if chat and isinstance(fields.get("model"), str) and _ONLINE.search(fields["model"]):
+            raise BusinessException("供应商返回了带检索功能的模型结果，本次输出已拦截", 50303)
         content = fields.get("content")
         if content is not None and not isinstance(content, str):
             raise BusinessException("推理服务返回了非文本内容，本次输出已拦截", 50303)
+        for key, value in fields.items():
+            # 只检查结构化协议数据，不解析正文中的 JSON 或向量中的数字。
+            if not key.startswith("_") and key not in {"content", "embedding"} and (
+                    isinstance(value, (dict, tuple, list)) or key in {"message", "delta"}):
+                pending.append(value)

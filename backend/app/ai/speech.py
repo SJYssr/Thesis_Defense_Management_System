@@ -7,6 +7,7 @@ from typing import Literal
 import httpx
 from sqlalchemy.orm import Session
 
+from app.ai.inference import check_inference_response, validate_endpoint
 from app.ai.net import is_loopback_url
 from app.ai.runtime_config import AISlot, resolve_ai_config
 from app.core.exceptions import BusinessException
@@ -40,9 +41,11 @@ class SpeechService:
         self.slot = slot
 
     async def _request(self, path: str, max_bytes: int, **payload) -> bytes:
+        validate_endpoint(self.slot.openai_base)
         headers = {"Authorization": "Bearer " + self.slot.api_key} if self.slot.api_key else {}
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(65, connect=5), trust_env=not is_loopback_url(self.slot.openai_base)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(65, connect=5), follow_redirects=False,
+                                         trust_env=not is_loopback_url(self.slot.openai_base)) as client:
                 async with client.stream("POST", self.slot.openai_base + path, headers=headers, **payload) as resp:
                     resp.raise_for_status()
                     body = bytearray()
@@ -69,7 +72,9 @@ class SpeechService:
         raw = await self._request("/audio/transcriptions", 65536, data={"model": self.slot.model, "language": "zh"},
                             files={"file": ("answer.wav", recording, "audio/wav")})
         try:
-            text = json.loads(raw)["text"]
+            response = json.loads(raw)
+            check_inference_response(response, chat=False)
+            text = response["text"]
             if not isinstance(text, str) or len(text) > 8000:
                 raise ValueError
         except (ValueError, KeyError, TypeError):

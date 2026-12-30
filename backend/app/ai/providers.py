@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.crypto import decrypt_api_key, encrypt_api_key, key_hint
 from app.ai.inference import validate_chat_model, validate_endpoint
-from app.ai.net import direct_opener, is_loopback_url
+from app.ai.net import open_url
 from app.core.exceptions import BusinessException, ConflictException, ResourceNotFoundException
 from app.models.ai import AIProvider
 from app.models.system import SystemConfig
@@ -143,11 +143,7 @@ def _http_json(url: str, api_key: str = "", timeout: float = PROBE_TIMEOUT_SECON
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
     request = urllib.request.Request(url, headers=headers, method="GET")
-    if is_loopback_url(url):
-        response = direct_opener().open(request, timeout=timeout)
-    else:
-        response = urllib.request.urlopen(request, timeout=timeout)  # noqa: S310 — 地址来自配置
-    with response:
+    with open_url(request, timeout) as response:
         raw = response.read().decode("utf-8", "replace")
     return json.loads(raw) if raw.strip() else {}
 

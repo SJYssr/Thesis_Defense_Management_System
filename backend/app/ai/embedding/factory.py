@@ -19,6 +19,7 @@ from collections import Counter
 
 import numpy as np
 
+from app.ai.inference import check_inference_response
 from app.ai.llm.factory import AIServiceUnavailable
 from app.ai.net import openai_http_client, provider_errors
 from app.ai.providers import openai_base_url
@@ -66,6 +67,7 @@ class OpenAICompatibleEmbedding(BaseEmbeddingService):
             batch = [t[:8000] or " " for t in texts[i:i + 16]]
             with provider_errors("向量模型"):
                 resp = self.client.embeddings.create(model=self.model, input=batch)
+                check_inference_response(resp, chat=False)
             result.extend([d.embedding for d in resp.data])
         self._sync_dim(result)
         return result

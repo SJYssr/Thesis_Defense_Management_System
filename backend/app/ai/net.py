@@ -25,6 +25,13 @@ def is_loopback_url(url: str) -> bool:
     return host in LOOPBACK_HOSTS or host.startswith("127.")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """供应商探测只读取已绑定地址，跳转视作不可用。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 _direct_opener: urllib.request.OpenerDirector | None = None
 
 
@@ -32,15 +39,18 @@ def direct_opener() -> urllib.request.OpenerDirector:
     """不带任何代理的 urllib opener(回环地址专用, 进程内复用)."""
     global _direct_opener
     if _direct_opener is None:
-        _direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        _direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     return _direct_opener
 
 
-def open_url(url: str, timeout: float):
-    """回环地址走直连, 其余按系统默认(可带代理)."""
-    if is_loopback_url(url):
-        return direct_opener().open(url, timeout=timeout)
-    return urllib.request.urlopen(url, timeout=timeout)  # noqa: S310 — 地址由配置决定
+def open_url(url: str | urllib.request.Request, timeout: float):
+    """只向管理员配置的模型服务请求模型列表，回环直连，其余可使用系统代理。"""
+    from app.ai.inference import validate_endpoint
+
+    target = url.full_url if isinstance(url, urllib.request.Request) else url
+    validate_endpoint(target)
+    opener = direct_opener() if is_loopback_url(target) else urllib.request.build_opener(_NoRedirect())
+    return opener.open(url, timeout=timeout)
 
 
 def openai_http_client(base_url: str):

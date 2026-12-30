@@ -226,7 +226,7 @@ class OpenAICompatibleLLM(BaseLLMService):
             resp = self.client.chat.completions.create(
                 model=self.model, messages=self._messages(system, user), temperature=temperature,
             )
-            check_inference_response(resp, resp.choices[0], resp.choices[0].message)
+            check_inference_response(resp)
             return resp.choices[0].message.content or ""
 
     def live_complete(self, system: str, user: str) -> str:
@@ -235,7 +235,7 @@ class OpenAICompatibleLLM(BaseLLMService):
             response = self.client.with_options(timeout=3.0, max_retries=0).chat.completions.create(
                 model=self.model, messages=self._messages(system, user), temperature=0.2, max_tokens=180,
             )
-            check_inference_response(response, response.choices[0], response.choices[0].message)
+            check_inference_response(response)
             return response.choices[0].message.content or ""
 
     def stream(self, system: str, user: str, history: list[dict] | None = None, temperature: float = 0.5):
@@ -248,7 +248,6 @@ class OpenAICompatibleLLM(BaseLLMService):
                 for chunk in resp:
                     check_inference_response(chunk)
                     if chunk.choices:
-                        check_inference_response(chunk.choices[0], chunk.choices[0].delta)
                         if chunk.choices[0].delta.content:
                             yield chunk.choices[0].delta.content
             finally:
