@@ -93,9 +93,12 @@ def _fuse(routes, chunks, names, analysis, vector_kind):
 class HybridRetriever:
     """学生私有库 + 全局知识库双路检索(roadmap 三十一章)."""
 
-    def __init__(self, db: Session, *, document_ids: list[int] | None = None):
+    def __init__(self, db: Session, *, document_ids: list[int] | None = None, current_only: bool = False):
         self.db = db
-        self.document_ids = document_ids
+        if current_only and document_ids is not None:
+            raise ValueError("练习材料范围与当前课题问答不能混用")
+        self.current_only = current_only
+        self.document_ids = [] if current_only else document_ids
         self.details = {}
 
     # ---------- 查询重写 ----------
@@ -130,7 +133,8 @@ class HybridRetriever:
         """
         if not query or not query.strip():
             return []
-        index = BM25Index(self.db, student_id, document_types, document_ids=self.document_ids)
+        index = BM25Index(self.db, student_id, document_types, document_ids=self.document_ids,
+                          include_global=self.current_only)
         hits = index.search(query, top_k)
         if not hits:
             _log_fallback_once("keyword-empty", "BM25 关键词召回为空(索引为空或词面不匹配), 本查询退化为向量单路")
@@ -151,13 +155,17 @@ class HybridRetriever:
         self.details = {"vector": "disabled", "keyword": "disabled", "analysis": {"intents": [], "keywords": []}}
         if strategy not in ("hybrid", "vector", "keyword"):
             raise ValueError(f"未知检索策略: {strategy}")
-        if self.document_ids is not None and (not self.document_ids or student_id is None):
+        if not self.current_only and self.document_ids is not None and (not self.document_ids or student_id is None):
             return []
         if document_types is not None and not safe_document_types(document_types):
             return []
         query = query.strip()
         if not query or top_k < 1:
             return []
+        if self.current_only:
+            from app.ai.rag.practice_sources import question_document_ids
+
+            self.document_ids = question_document_ids(self.db, student_id) if student_id is not None else []
         analysis = analyze_query(query)
         self.details["analysis"] = analysis.public()
         standalone = self.rewrite_query(query, history) if rewrite else query
@@ -170,7 +178,8 @@ class HybridRetriever:
                 embedding = embedder.embed_one(search_query)
                 if not len(embedding) or not all(math.isfinite(v) for v in embedding):
                     raise ValueError("无效向量")
-                vector = vector_store.search(embedding, student_id, document_types, top_k=recall, document_ids=self.document_ids)
+                vector = vector_store.search(embedding, student_id, document_types, top_k=recall,
+                                             document_ids=self.document_ids, include_global=self.current_only)
                 routes["vector"] = _valid_hits(vector, recall)
                 self.details["vector"] = "hash" if getattr(embedder, "name", "") == "local-hash" else "semantic"
             except Exception:
@@ -198,10 +207,12 @@ class HybridRetriever:
 
         # D44: 回表必须带同样的 student 过滤 —— 向量库索引残留(重新索引/删除失败/Redis 越权写入)
         # 不能成为跨学生泄露通道; 命中他人 chunk 时这里直接取不到行。
-        conds = [student_scope_filter(student_id)]
-        if self.document_ids is not None:
-            conds.extend([AIDocumentChunk.document_id.in_(self.document_ids), AIDocumentChunk.student_id == student_id,
-                          AIDocumentChunk.scope == "STUDENT"])
+        allowed = self.document_ids
+        if self.current_only and student_id is not None and allowed:
+            # 外部向量推理期间可能已更换论文、撤回报告或切换学年。只缩小本次候选范围。
+            current_ids = set(question_document_ids(self.db, student_id))
+            allowed = [doc_id for doc_id in allowed if doc_id in current_ids]
+        conds = [student_scope_filter(student_id, document_ids=allowed, include_global=self.current_only)]
         if document_types is not None:
             conds.append(AIDocumentChunk.document_type.in_(safe_document_types(document_types)))
         rows = self.db.execute(
@@ -213,6 +224,15 @@ class HybridRetriever:
                        SysFile.id == AIDocument.file_id, SysFile.deleted_at.is_(None)).exists())
         ).all()
         chunk_map = {row.id: row for row, _ in rows if (row.content or "").strip()}
+        if self.current_only:
+            from app.ai.rag.practice_sources import indexable_file
+
+            public = {c.document_id for c in chunk_map.values() if c.scope == "GLOBAL"}
+            if public:
+                files = self.db.execute(select(AIDocument, SysFile).join(SysFile, SysFile.id == AIDocument.file_id)
+                                        .options(defer(AIDocument.content_text)).where(AIDocument.id.in_(public)))
+                excluded = {d.id for d, file in files if not indexable_file(self.db, d, file)}
+                chunk_map = {i: c for i, c in chunk_map.items() if c.document_id not in excluded}
         names = {row.id: name for row, name in rows}
         if strategy == "hybrid":
             ranked, votes = _fuse(routes, chunk_map, names, analysis, self.details["vector"])

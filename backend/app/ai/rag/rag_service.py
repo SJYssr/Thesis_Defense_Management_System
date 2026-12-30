@@ -271,7 +271,7 @@ class RAGService:
 
     def retrieve(self, query: str, student_id: int | None, document_types: list[str] | None = None,
                  top_k: int = 6, history: list[dict] | None = None) -> list[RetrievedChunk]:
-        retriever = HybridRetriever(self.db)
+        retriever = HybridRetriever(self.db, current_only=True)
         return retriever.retrieve(query, student_id, document_types, top_k=top_k,
                                   rewrite=bool(history), history=history)
 

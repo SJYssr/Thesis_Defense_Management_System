@@ -112,12 +112,13 @@ class BM25Index:
     """
 
     def __init__(self, db: Session, student_id: int | None = None,
-                 document_types: list[str] | None = None, *, document_ids: list[int] | None = None):
+                 document_types: list[str] | None = None, *, document_ids: list[int] | None = None, include_global=False):
         self.db = db
         self.student_id = student_id
         self.document_types = None if document_types is None else tuple(sorted(set(safe_document_types(document_types))))
         # 可观测性: 建索引(全量取数)的次数, 单测据此断言缓存是否真的命中
         self.build_count = 0
+        self.include_global = include_global
         self.document_ids = None if document_ids is None else tuple(sorted(set(document_ids)))
 
     # ---------- 维度与过滤 ----------
@@ -125,13 +126,10 @@ class BM25Index:
     @property
     def key(self) -> tuple:
         sid = int(self.student_id) if self.student_id is not None else None
-        return (self.db.get_bind(), sid, self.document_types, self.document_ids)
+        return (self.db.get_bind(), sid, self.document_types, self.document_ids, self.include_global)
 
     def _conds(self) -> list:
-        conds = [student_scope_filter(self.student_id)]
-        if self.document_ids is not None:
-            conds.extend([AIDocumentChunk.student_id == self.student_id, AIDocumentChunk.scope == "STUDENT",
-                          AIDocumentChunk.document_id.in_(self.document_ids)])
+        conds = [student_scope_filter(self.student_id, document_ids=self.document_ids, include_global=self.include_global)]
         if self.document_types is not None:
             conds.append(AIDocumentChunk.document_type.in_(self.document_types))
         return conds

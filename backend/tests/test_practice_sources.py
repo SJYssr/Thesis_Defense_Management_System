@@ -193,6 +193,10 @@ class PracticeSourcesTest(unittest.TestCase):
         self.db.delete(self.db.scalar(select(GraduationMaterialFile)))
         self.db.commit()
         self.assertEqual(self.rag.practice_chunks(1, [chunk_id]), [])
+        with patch("app.ai.rag.retriever.vector_store.search", return_value=[(chunk_id, 1)]) as vector, \
+                patch("app.ai.rag.retriever.EmbeddingFactory.get", return_value=LocalHashEmbedding(16)):
+            self.assertEqual(self.rag.retrieve("reserve_last_slot", 1), [])
+            self.assertEqual(vector.call_args.kwargs["document_ids"], [])
 
     def test_practice_only_upload_checks_file_owner_cycle_and_formal_use(self):
         doc = self.upload()
@@ -287,6 +291,47 @@ class PracticeSourcesTest(unittest.TestCase):
         self.assertEqual(doc.index_status, "SUCCESS")
         self.assertIsNone(doc.error_message)
 
+    def test_current_question_includes_public_and_partial_but_never_replaced_sources(self):
+        from app.ai.rag.retriever import HybridRetriever
+
+        doc = self.upload()
+        self.rag.index_document(doc.id)
+        chunk_id = self.db.scalar(select(AIDocumentChunk.id))
+        doc.index_status = "PARTIAL"
+        for i, sid, kind, topic, file in [(11, 1, "SOURCE_CODE", 1, None), (12, None, "REFERENCE", None, None),
+                                           (13, None, "REFERENCE", None, doc.file_id), (14, None, "THESIS", None, None)]:
+            scope = "GLOBAL" if sid is None else "STUDENT"
+            self.db.add(AIDocument(id=i, cycle_id=None, student_id=sid, topic_id=topic, document_type=kind, file_id=file,
+                                   document_name="额外文档", index_status="SUCCESS", scope=scope, chunk_count=1))
+            self.db.flush()
+            self.db.add(AIDocumentChunk(id=100+i, document_id=i, student_id=sid, topic_id=topic, document_type=kind,
+                                        scope=scope, chunk_index=0, content="reserve_last_slot 课题分配"))
+        self.db.commit()
+        retriever = HybridRetriever(self.db, current_only=True)
+        hits = retriever.retrieve("reserve_last_slot", 1, strategy="keyword", rerank=False)
+        self.assertEqual({h.chunk_id for h in hits}, {chunk_id, 112})
+        with patch("app.ai.rag.retriever.vector_store.search",
+                   return_value=[(i, 1) for i in [111, 112, 113, 114, chunk_id]]) as vector, \
+                patch("app.ai.rag.retriever.EmbeddingFactory.get", return_value=LocalHashEmbedding(16)):
+            self.assertEqual({h.chunk_id for h in retriever.retrieve("分配", 1, strategy="vector", rerank=False)},
+                             {chunk_id, 112})
+            self.assertEqual(vector.call_args.kwargs["document_ids"], [doc.id])
+            self.assertTrue(vector.call_args.kwargs["include_global"])
+            # 模拟等待向量服务时当前附件已经解除关联。残留的向量投影不得交给精排或回答模型。
+            def detach(*args, **kwargs):
+                link = self.db.scalar(select(GraduationMaterialFile).where(GraduationMaterialFile.file_id == doc.file_id))
+                self.db.delete(link)
+                self.db.commit()
+                return [(chunk_id, 1.0), (112, 0.8)]
+
+            vector.side_effect = detach
+            with patch.object(retriever, "_apply_rerank", return_value=None) as rank:
+                hits = retriever.retrieve("reserve_last_slot", 1)
+            self.assertEqual([h.chunk_id for h in hits], [112])
+            self.assertEqual(list(rank.call_args.args[2]), [112])
+        self.assertEqual([h.chunk_id for h in retriever.retrieve("reserve_last_slot", 1, strategy="keyword",
+                                                                 rerank=False)], [112])
+
     def test_cross_cycle_same_topic_and_global_candidates_excluded(self):
         doc = self.upload()
         self.rag.index_document(doc.id)
@@ -310,3 +355,7 @@ class PracticeSourcesTest(unittest.TestCase):
         self.db.add(GraduationCycle(id=2, academic_year="2027-2028", student_id=1, topic_id=1, status="ACTIVE"))
         self.db.commit()
         self.assertEqual(self.rag.practice_chunks(1, [chunk_id]), [])
+        with patch("app.ai.rag.retriever.vector_store.search", return_value=[(chunk_id, 1)]) as vector, \
+                patch("app.ai.rag.retriever.EmbeddingFactory.get", return_value=LocalHashEmbedding(16)):
+            self.assertEqual(self.rag.retrieve("reserve_last_slot", 1), [])
+            self.assertEqual(vector.call_args.kwargs["document_ids"], [])

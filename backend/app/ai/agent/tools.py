@@ -132,7 +132,7 @@ def _search_knowledge(db: Session, ctx: AgentContext, query: Any = None,
     """本人私有库 + 全局库混合检索."""
     text = _require_query(query, "search_knowledge")
     types = _clean_document_types(document_types)
-    chunks = HybridRetriever(db).retrieve(text, ctx.student_id, types,
+    chunks = HybridRetriever(db, current_only=True).retrieve(text, ctx.student_id, types,
                                           top_k=_clean_top_k(top_k))
     return _result_refs(chunks)
 
@@ -142,7 +142,7 @@ def _search_regulations(db: Session, ctx: AgentContext, query: Any = None,
     """只检索全局知识库(答辩规范 / 参考资料)."""
     text = _require_query(query, "search_regulations")
     # 校级规范必须明确来源于全局库，任何角色的个人文档都不能冒充校规。
-    chunks = HybridRetriever(db).retrieve(text, None,
+    chunks = HybridRetriever(db, current_only=True).retrieve(text, None,
                                           list(GLOBAL_DOCUMENT_TYPES),
                                           top_k=_clean_top_k(top_k, default=5))
     return _result_refs(chunks)

@@ -234,9 +234,11 @@ class RagIsolationTest(unittest.TestCase):
 
         self._add_chunk(1, OWN, "论文提交要求 个人内容")
         self._add_chunk(2, GLOBAL, "论文提交要求 校内规范")
+        self._add_chunk(3, GLOBAL, "论文提交要求 待重新索引的旧片段")
+        self.db.get(AIDocument, 2).index_status = "SUCCESS"
         self.db.get(AIDocument, 1).document_type = self.db.get(AIDocumentChunk, 1).document_type = "DEFENSE_RULE"
         self.db.commit()
-        with mock.patch.object(vector_store, "search", return_value=[(1, 1.0), (2, .8)]):
+        with mock.patch.object(vector_store, "search", return_value=[(1, 1.0), (2, .8), (3, .9)]):
             hits = _search_regulations(self.db, AgentContext(student_id=OWN), query="论文提交要求")
         self.assertEqual([r["chunk_id"] for r in hits], [2])
 

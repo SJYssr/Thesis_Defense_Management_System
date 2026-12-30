@@ -545,7 +545,7 @@ class RAGQueryRequest(BaseModel):
 @router.post("/rag/query")
 def rag_query(body: RAGQueryRequest, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     _check_ai_rate(user, db)
-    rag = HybridRetriever(db)
+    rag = HybridRetriever(db, current_only=True)
     doc_types = [t.value for t in body.document_types] if body.document_types is not None else None
     chunks = rag.retrieve(body.query, user.profile_id, doc_types, top_k=body.top_k)
     return ResponseUtil.success({

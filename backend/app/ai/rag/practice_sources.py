@@ -160,6 +160,15 @@ def cycle_documents(db: Session, cycle: GraduationCycle) -> list[AIDocument]:
     return _current_sources(db, cycle, _indexed())
 
 
+def question_document_ids(db: Session, student_id: int) -> list[int]:
+    """本期问答沿用材料归属和版本判定。向量待补建的材料仍可进行关键词检索。"""
+    cycle = practice_cycle(db, student_id)
+    if not cycle:
+        return []
+    condition = AIDocument.index_status.in_(("SUCCESS", "PARTIAL"))
+    return [doc.id for doc in _current_sources(db, cycle, condition, refresh=True)]
+
+
 def practice_states(db: Session, student_id: int, document_ids: list[int]) -> dict[int, str]:
     """仅追踪本页、本期且符合练习来源要求的材料。待索引的材料永远不能作为出题依据。"""
     cycle = practice_cycle(db, student_id)
@@ -191,7 +200,8 @@ def _current_sources(db: Session, cycle: GraduationCycle, condition, *, refresh:
         elif doc.document_type in REPORTS:
             model, fields = REPORTS[doc.document_type]
             report = db.scalar(select(model).where(model.student_id == student_id, model.cycle_id == cycle.id,
-                                                    model.topic_id == cycle.topic_id, model.status == "APPROVED"))
+                                                    model.topic_id == cycle.topic_id, model.status == "APPROVED")
+                               .execution_options(populate_existing=refresh))
             if report is not None and not report.file_id and doc.content_text == report_text(report, fields):
                 valid.append(doc)
     return valid
