@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 from app.ai.inference import INFERENCE_ONLY, outside_reference
 from app.ai.llm.factory import extract_json
 from app.ai.rag.evidence import asks_for_measurement, asks_for_standard, layout_selection, personal_questions
-from app.ai.rag.question import analyze_query
+from app.ai.rag.question import analyze_query, mentioned_groups, schema_evidence
 
 ANSWER_CONTRACT = """只回答当前问题。每行一个完整事实，句末紧跟对应编号，例如 原文中的完整结论[1]。
 每个数字、日期、条件、人物、状态、评价结论都要有直接依据，保留原文单位、对象、否定和条件。
@@ -164,39 +164,82 @@ def _review(llm, query, pending):
         return {}
 
 
-def _excerpts(query, sources, units):
-    """仅摘录与问题相关的完整证据。不把被拒绝的断言移植到另一个编号。"""
-    analysis = analyze_query(query)
+def _quote_groups(source, quote):
+    groups = mentioned_groups(quote)
+    if groups:
+        return groups
+    # 只有唯一的分组标题可以限定无主语原句，不能从“甲组和乙组”推断某个数据属于甲组。
+    for key in ("section", "document_name"):
+        groups = mentioned_groups(source.get(key) or "")
+        if groups:
+            return groups if len(groups) == 1 else set()
+    return set()
+
+
+def _answers_focus(analysis, source, quote):
+    if source.get("kind", "document") != "document":
+        return True
+    if analysis.groups and analysis.groups.isdisjoint(_quote_groups(source, quote)):
+        return False
+    # “数据库设计”一节也包含背景说明，表和字段信息须出现在引用本身。
+    return not analysis.schema or schema_evidence(quote)
+
+
+def _excerpts(analysis, sources, units):
+    """优先展示直接回答问题的原句，跨文档补充时须带来新的问题要点。"""
     keys = set(analysis.keywords) - _VAGUE
     phrases = set(analysis.phrases) - _VAGUE
     choices = []
     for source in sources:
         idx, kind = source["index"], source.get("kind", "document")
-        label = source.get("document_name", "") + " " + source.get("section", "")
+        label = (source.get("document_name", "") + " " + source.get("section", "")).lower()
         for quote in units[idx]:
             body = quote.lower()
-            match = sum(len(k) for k in keys if k in body)
-            exact = sum(len(p) for p in phrases if p in body)
-            context = sum(len(k) for k in keys if k in label.lower())
+            terms = {k for k in keys if k in body}
+            matched = {p for p in phrases if p in body}
+            score = sum(map(len, terms)) + 2 * sum(map(len, matched))
+            context = sum(len(k) for k in keys if k in label)
             if kind == "standard":
-                match += 5
+                score += 5
             elif kind == "record":
-                match += context
-            if not match and not exact:
+                score += context
+            elif analysis.schema and schema_evidence(body):
+                score += 5
+            groups = analysis.groups.intersection(_quote_groups(source, quote)) if analysis.groups else set()
+            if score or groups:
+                choices.append((score + min(context, 4) + len(groups), idx, quote, kind, terms | matched, groups))
+
+    if analysis.comparison_terms and not analysis.groups:
+        focused = [row for row in choices if row[3] != "document" or analysis.comparison_terms.intersection(row[4])]
+        if focused:
+            choices = focused
+    choices.sort(key=lambda row: -row[0])
+    best = choices[0][0] if choices else 0
+    seen, covered, used = set(), set(), set()
+    remaining = set(analysis.groups)
+    # 多组对照先各取最相关的原句，避免排名靠前的一组用完所有展示位置。
+    for prioritize_groups in ([True, False] if len(remaining) > 1 else [False]):
+        for score, idx, quote, kind, terms, groups in choices:
+            if prioritize_groups and not remaining.intersection(groups):
                 continue
-            choices.append((match + 2 * exact + min(context, 4), idx, quote))
-    seen = set()
-    floor = max((score for score, _, _ in choices), default=0) * 0.55
-    for score, idx, quote in sorted(choices, key=lambda item: -item[0]):
-        if score < floor:
-            break
-        key = _normalize(quote)
-        if key in seen:
-            continue
-        seen.add(key)
-        yield idx, quote
-        if len(seen) >= 3:
-            return
+            key = (_normalize(quote), frozenset(groups))
+            if key in seen:
+                continue
+            if not prioritize_groups and kind == "document":
+                if analysis.comparison_terms:
+                    if used and not analysis.comparison_terms.intersection(terms.difference(covered)):
+                        continue
+                elif score < best * 0.55 or (
+                    used and idx not in used and (score < best * 0.8 or not terms.difference(covered))
+                ):
+                    continue
+            remaining.difference_update(groups)
+            used.add(idx)
+            covered.update(terms)
+            seen.add(key)
+            yield idx, quote
+            if len(seen) >= 3:
+                return
 
 
 def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regenerated=False) -> CheckedAnswer:
@@ -208,7 +251,8 @@ def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regen
              or (school and s.get("kind") == "standard")
              or (measure and s.get("kind") == "measurement" and s.get("document_type") == "LAYOUT_MEASUREMENT")
              or (personal and s.get("kind") == "record" and s.get("document_type") == "STUDENT_RESULT")}
-    units = {i: list(_units(s)) for i, s in by_id.items()}
+    analysis = analyze_query(query)
+    units = {i: [u for u in _units(s) if _answers_focus(analysis, s, u)] for i, s in by_id.items()}
     if school or personal:
         # 规范和流程状态由服务端按提问筛选并渲染，不让对话模型改写。
         draft = "\n".join(f"{u.rstrip('。')}[{i}]。" for i, group in units.items() for u in group)
@@ -238,7 +282,7 @@ def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regen
     state = "partial" if rejected or invalid else "verified"
     if not supported:
         state = "excerpt"
-        for pos, (idx, quote) in enumerate(_excerpts(query, list(by_id.values()), units)):
+        for pos, (idx, quote) in enumerate(_excerpts(analysis, list(by_id.values()), units)):
             supported[pos] = (idx, quote, quote, "excerpt")
 
     evidence, lines, checks = {}, [], []
@@ -275,6 +319,11 @@ def check_answer(query: str, draft: str, sources: list[dict], *, llm=None, regen
         lines.insert(0, "以下是与问题相关、可直接核对的原文。")
     elif state == "partial":
         lines.append("其余内容缺少直接依据，已省略。")
+    if len(analysis.groups) > 1 and evidence and not (school or personal):
+        found = {g for s in evidence.values() for q in s["quotes"] for g in _quote_groups(s, q)}
+        if not analysis.groups.issubset(found):
+            state = "partial"
+            lines.append("现有引文只覆盖部分分组，暂时无法完整比较。")
     measurements = [s for s in evidence.values() if s.get("kind") == "measurement"]
     if measure and not measurements:
         if len(layout_selection(query)[0]) != 1:

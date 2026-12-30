@@ -49,6 +49,56 @@ class EvidenceTest(TestCase):
         self.assertEqual("".join(e["data"] for e in events[1:]), result.text)
         self.assertIn("[2]", events[1]["data"])
 
+    def test_unknown_group_and_other_groups_literal_claim_are_not_answers(self):
+        rows = docs("第三组的检索命中率为87.5%。", "第4组的检索命中率为50%。")
+        query = "第３组的检索命中率是多少"
+        answer = check_answer(query, "第4组的检索命中率为50%[2]。", rows)
+        self.assertEqual(answer.citations["rejected"], 1)
+        self.assertNotIn("50%", answer.text)
+        self.assertIn("87.5%", answer.text)
+        self.assertEqual(check_answer("第五组的检索命中率是多少", "", rows).text, EMPTY_ANSWER)
+        rows = docs("检索命中率为42%。")
+        rows[0]["section"] = "甲组和乙组"
+        self.assertEqual(check_answer("甲组的检索命中率是多少", "", rows).text, EMPTY_ANSWER)
+        rows[0]["section"] = "甲组"
+        self.assertIn("42%", check_answer("甲组的检索命中率是多少", "", rows).text)
+
+    def test_compare_covers_both_groups_and_flags_missing_group(self):
+        rows = docs("甲组检索命中率为78%。甲组检索命中率达到目标。甲组检索命中率稳定。",
+                    "乙组命中率为52%。", "丙组检索命中率为93%。")
+        query = "请对比甲组和乙组的检索命中率"
+        answer = check_answer(query, "", rows)
+        self.assertIn("78%", answer.text)
+        self.assertIn("52%", answer.text)
+        self.assertNotIn("93%", answer.text)
+        self.assertEqual([s["index"] for s in answer.citations["sources"]], [1, 2])
+        for draft in ("", "甲组检索命中率为78%[1]。"):
+            answer = check_answer(query, draft, rows[:1])
+            self.assertEqual(answer.citations["faithfulness"], "partial")
+            self.assertIn("暂时无法完整比较", answer.text)
+
+    def test_distinct_requested_metrics_can_come_from_different_sources(self):
+        rows = docs("吞吐量为每秒180次。", "时延为83毫秒。", "吞吐量为每秒180次。")
+        answer = check_answer("吞吐量和时延分别是多少？", "", rows)
+        self.assertEqual(answer.text.count("180次"), 1)
+        self.assertIn("83毫秒", answer.text)
+        self.assertEqual(answer.citations["supported"], 2)
+
+    def test_method_word_does_not_add_unrelated_comparison_source(self):
+        rows = docs("分词和召回采用两套方案，前者使用字典，后者使用向量。", "缓存使用内存技术实现。")
+        answer = check_answer("分词和召回分别采用什么技术实现？", "", rows)
+        self.assertIn("使用字典", answer.text)
+        self.assertNotIn("缓存", answer.text)
+
+    def test_table_questions_require_direct_storage_evidence(self):
+        rows = docs("教师在审批流程结束时可保存审批意见。", "审批意见保存在review_note表的remark字段。")
+        rows[0]["section"] = "数据库表结构"
+        query = "请问审批意见保存在哪张表中？"
+        answer = check_answer(query, "教师在审批流程结束时可保存审批意见[1]。", rows)
+        self.assertIn("review_note", answer.text)
+        self.assertNotIn("审批流程结束", answer.text)
+        self.assertEqual(check_answer(query, "", rows[:1]).text, EMPTY_ANSWER)
+
     def test_no_mixing_of_student_rows_and_no_secrets_or_empty_errors(self):
         rows = []
         append_sources(rows, business_sources("get_my_progress", [

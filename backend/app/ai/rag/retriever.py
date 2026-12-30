@@ -10,7 +10,7 @@ from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import resolve_system_prompt
 from app.ai.rag.bm25 import BM25Index
-from app.ai.rag.question import analyze_query
+from app.ai.rag.question import analyze_query, mentioned_groups, schema_evidence
 from app.ai.rerank.factory import get_reranker
 from app.ai.vector.store import safe_document_types, student_scope_filter, vector_store
 from app.models.ai import AIDocument, AIDocumentChunk
@@ -85,6 +85,10 @@ def _fuse(routes, chunks, names, analysis, vector_kind):
         content = chunks[cid].content.lower()
         exact = sum(phrase in content or phrase in heading for phrase in analysis.phrases)
         scores[cid] *= 1.0 + min(matches, 3) * 0.06 + min(exact, 2) * 0.2
+        if analysis.schema and schema_evidence(content + " " + heading):
+            scores[cid] *= 1.5
+        if analysis.groups and analysis.groups.intersection(mentioned_groups(heading + " " + content)):
+            scores[cid] *= 1.4
         if exact:
             votes[cid].append("phrase")
     return sorted(scores.items(), key=lambda row: (-row[1], row[0])), votes

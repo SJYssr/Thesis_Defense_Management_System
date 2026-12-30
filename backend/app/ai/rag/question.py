@@ -31,6 +31,38 @@ _STOP = frozenset("的 了 如何 怎么 为什么 什么 哪些 哪个 这个 �
                   "这篇 关于 进行 需要 回答 里面 提到 什么样".split())
 _CONFIDENCE = 0.43
 _MARGIN = 0.12
+# 对象限定是检索线索，不能从中推断业务数据、表名或权限。
+_SCHEMA_QUESTION = re.compile(
+    r"数据库表|数据表(?!明|现|格|示|达)|库表|表结构|表名|建表语句|主键|外键|字段名|哪些表(?:中|里|[?？]|$)|"
+    r"(?:存到|存入|存放|保存|存储|存在|写入|落在|关联).{0,10}(?:哪张表|哪个表|哪些表|表中|表里|字段)"
+)
+_SCHEMA_VALUE = re.compile(
+    r"字段|表名|表结构|主键|外键|数据表(?!明|现|格|示|达)|表包括|表存储|表保存|"
+    r"(?:存入|存放|保存在|写入|存储在).{1,30}表|\bcreate\s+table\b|(?<![a-z0-9_])[a-z][a-z0-9]*_[a-z0-9_]+", re.I,
+)
+_GROUP = re.compile(
+    r"(?:第([零一二三四五六七八九十百两\d]+)|([甲乙丙丁戊己庚辛壬癸]|(?<![a-z0-9])[a-z]|\d+)|"
+    r"(实验|对照|试验|控制))组(?!件|装|成|合|织|建)", re.I,
+)
+_DIGITS = "零一二三四五六七八九"
+
+
+def mentioned_groups(text: str) -> set[str]:
+    """统一常见分组写法，如第三组、第３组、3组。保留不同实验组的边界。"""
+    groups = set()
+    for ordinal, letter, name in _GROUP.findall(unicodedata.normalize("NFKC", text.lower())):
+        value = (ordinal or letter or name).replace("两", "二")
+        if len(value) == 1 and value in _DIGITS:
+            value = str(_DIGITS.index(value))
+        elif re.fullmatch("[一二三四五六七八九]?十[一二三四五六七八九]?", value):
+            tens, ones = value.split("十")
+            value = str(10 * _DIGITS.index(tens or "一") + _DIGITS.index(ones or "零"))
+        groups.add(value)
+    return groups
+
+
+def schema_evidence(text: str) -> bool:
+    return bool(_SCHEMA_VALUE.search(text))
 
 
 @dataclass(frozen=True)
@@ -39,6 +71,9 @@ class QueryAnalysis:
     keywords: tuple[str, ...]
     terms: tuple[str, ...]
     phrases: tuple[str, ...]
+    schema: bool
+    groups: frozenset[str]
+    comparison_terms: frozenset[str]
 
     def public(self):
         return {"intents": [INTENTS[x][0] for x in self.intents], "keywords": list(self.keywords)}
@@ -98,8 +133,16 @@ def analyze_query(query: str) -> QueryAnalysis:
             if label != "other" and confident(score, margin) and label not in chosen:
                 chosen.append(label)
     keywords = tuple(t for t in query_terms(raw) if (len(t) > 1 or t.isdigit()) and t not in _STOP)[:12]
-    expansion = tuple(dict.fromkeys(t for label in chosen for t in INTENTS[label][1].split() if t not in keywords))[:10]
+    schema = bool(_SCHEMA_QUESTION.search(raw))
+    focus = "数据库 数据表 表结构 字段 表名".split() if schema else []
+    focus.extend(t for label in chosen for t in INTENTS[label][1].split())
+    expansion = tuple(dict.fromkeys(t for t in focus if t not in keywords))[:10]
     # 对拆词后容易丢掉限定字的短语（如“创新点”“平均时长”）保留原始连续表述。
     groups = re.split(r"什么|哪些|为什么|怎么|如何|多少|是否|根据|关于|有哪些|请问|[的了是在有和与或]|[^\w.+-]", raw.lower())
     phrases = tuple(dict.fromkeys(x for x in groups if 3 <= len(x) <= 32 and x not in _STOP))[:8]
-    return QueryAnalysis(tuple(chosen), keywords, expansion, phrases)
+    # “甲和乙分别采用什么技术”只把甲、乙作为并列要点，不能靠“技术”再补一段泛泛的介绍。
+    comparison = re.split(r"分别|各为|各是", raw.lower(), maxsplit=1)
+    targets = frozenset()
+    if len(comparison) > 1 or re.search(r"对比|比较", raw):
+        targets = frozenset(t for t in keywords if t in comparison[0] and t not in ("对比", "比较"))
+    return QueryAnalysis(tuple(chosen), keywords, expansion, phrases, schema, frozenset(mentioned_groups(raw)), targets)
