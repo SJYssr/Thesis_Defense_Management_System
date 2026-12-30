@@ -1,6 +1,6 @@
 import type { AxiosRequestConfig } from 'axios'
 import request from './request'
-import { clampPageSize, type AiDocument, type AiDocumentType, type ApiEnvelope, type PageResult, type PracticeAdvance, type PracticeMaterialKind, type PracticeReport, type PracticeSessionDetail, type PracticeSpeechCapabilities, type PracticeStart, type SuperAgentCapabilities, type UploadPolicy, type UploadResult } from '@/types/api'
+import { clampPageSize, type AiDocument, type AiDocumentType, type ApiEnvelope, type PageResult, type RetrievalResult, type PracticeAdvance, type PracticeMaterialKind, type PracticeReport, type PracticeSessionDetail, type PracticeSpeechCapabilities, type PracticeStart, type SuperAgentCapabilities, type UploadPolicy, type UploadResult } from '@/types/api'
 
 // The live room handles failures through its own accessible audio/video controls.
 function oralRequest(signal?: AbortSignal, retryOralRateLimit = true): AxiosRequestConfig & { _silent: boolean; _retryOralRateLimit: boolean } {
@@ -31,8 +31,8 @@ export const aiApi = {
    * document_types 在后端是枚举强校验(list[AIDocumentType])，传非法值直接 42200，
    * 所以这里只允许枚举值；undefined 表示不过滤。
    */
-  ragQuery: (data: { query: string; top_k?: number; document_types?: AiDocumentType[] }) =>
-    request.post('/ai/rag/query', data),
+  ragQuery: (data: { query: string; top_k?: number; document_types?: AiDocumentType[] }, signal?: AbortSignal) =>
+    request.post<unknown, ApiEnvelope<RetrievalResult>>('/ai/rag/query', data, { signal }),
   uploadPracticeMaterial: (kind: PracticeMaterialKind, file: File) => {
     const body = new FormData()
     body.append('file', file)

@@ -185,6 +185,9 @@ print("== 6. RAG 检索(场景7: 学生隔离) ==")
 r = client.post(f"{BASE}/ai/rag/query", headers=auth(s1), json={"query": "系统为什么使用Redis作为向量存储?", "top_k": 5})
 data = r.json()["data"]
 check("RAG检索返回相关chunk", r.json()["code"] == 0 and len(data["chunks"]) > 0, r.text[:300])
+check("返回真实检索渠道、材料名与位置，测试向量不冒称语义模型",
+      data["vector"] == "hash" and data["keyword"] == "enabled" and "redis" in data["analysis"]["keywords"]
+      and all(c["document_name"] and c["chunk_index"] >= 0 and c["channels"] for c in data["chunks"]))
 print("    命中:", [(c["section"], round(c["score"], 4)) for c in data["chunks"][:3]])
 
 # 学生6 无知识库 → 不应返回学生1的 chunk

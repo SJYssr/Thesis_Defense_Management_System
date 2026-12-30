@@ -115,8 +115,10 @@ def _result_refs(chunks: list) -> list[dict]:
     for index, chunk in enumerate(chunks, 1):
         items.append({
             "ref": index,
-            "chunk_id": chunk.chunk_id,
-            "document_type": chunk.document_type,
+            "chunk_id": chunk.chunk_id, "document_id": chunk.document_id,
+            "chunk_index": chunk.extra.get("chunk_index"), "document_name": chunk.extra.get("document_name"),
+            "document_type": chunk.document_type, "channels": chunk.extra.get("channels", []),
+            "vector_kind": chunk.extra.get("vector_kind"),
             "section": chunk.section_title,
             "score": chunk.score,
             "content": (chunk.content or "")[:_CONTENT_LIMIT],
@@ -140,9 +142,8 @@ def _search_regulations(db: Session, ctx: AgentContext, query: Any = None,
                         top_k: Any = None) -> list[dict]:
     """只检索全局知识库(答辩规范 / 参考资料)."""
     text = _require_query(query, "search_regulations")
-    # 教师/管理员上下文中 student_id=None, 仅召回 GLOBAL 规范片段, 绝不读取任何学生私有库
-    scope_student = ctx.student_id if str(ctx.role).upper() == "STUDENT" else None
-    chunks = HybridRetriever(db).retrieve(text, scope_student,
+    # 校级规范必须明确来源于全局库，任何角色的个人文档都不能冒充校规。
+    chunks = HybridRetriever(db).retrieve(text, None,
                                           list(GLOBAL_DOCUMENT_TYPES),
                                           top_k=_clean_top_k(top_k, default=5))
     return _result_refs(chunks)

@@ -27,7 +27,7 @@ from app.models.business import GraduationCycle, OpeningReport
 
 OWN, GLOBAL, OTHER = 21, None, 99
 
-# splitter 会丢弃 len(text.strip()) < MIN_CHUNK_SIZE(50) 的 chunk, 因此造数据必须够长
+# 保留多句正文，覆盖真实索引和向量投影。
 FILLER = ("本报告围绕毕业设计答辩管理系统的边界可信性展开论述, 覆盖提示注入防护、检索隔离、"
           "向量降级可用与计费完整四个维度, 并给出可复现的验收证据。")
 
@@ -190,6 +190,55 @@ class RagIsolationTest(unittest.TestCase):
                 pos = args.index("RETURN")
                 self.assertEqual(args[pos + 1:pos + 3], ("1", "__score"))
                 self.assertIn("@scope:{STUDENT}", args[2])
+
+    def test_embedding_failure_preserves_keyword_and_provenance(self):
+        self._add_chunk(1, OWN, "技术路线使用文本向量和混合检索。")
+        self._add_chunk(2, OTHER, "技术路线使用文本向量和混合检索。")
+        retriever = HybridRetriever(self.db)
+        with mock.patch.object(EmbeddingFactory, "get", side_effect=RuntimeError("provider unavailable")):
+            rows = retriever.retrieve("文本向量和混合检索", OWN, rerank=False)
+            self.assertEqual([r.chunk_id for r in rows], [1])
+            self.assertEqual(rows[0].extra["document_name"], "材料1")
+            self.assertEqual(rows[0].extra["chunk_index"], 1)
+            self.assertIn("keyword", rows[0].extra["channels"])
+            self.assertNotIn("vector", rows[0].extra["channels"])
+            self.assertEqual(retriever.details["vector"], "unavailable")
+            with self.assertRaises(RuntimeError):
+                retriever.retrieve("技术路线", OWN, strategy="vector")
+
+    def test_intent_recall_stays_inside_explicit_material_selection(self):
+        self._add_chunk(1, OWN, "测试结果和性能指标为每秒五千次。")
+        self._add_chunk(2, OWN, "测试结果和性能指标为每秒四千次。")
+        self._add_chunk(3, OTHER, "测试结果和性能指标为每秒三千次。")
+        retriever = HybridRetriever(self.db, document_ids=[1])
+        with mock.patch.object(vector_store, "search", return_value=[]):
+            rows = retriever.retrieve("检索命中率是多少", OWN, rerank=False)
+            self.assertEqual([r.chunk_id for r in rows], [1])
+            self.assertIn("intent", rows[0].extra["channels"])
+            self.assertEqual(retriever.details["analysis"]["intents"], ["实验数据"])
+            self.assertEqual(retriever.retrieve("检索命中率是多少", OWN, strategy="keyword", rerank=False), [])
+
+    def test_keyword_failure_keeps_only_valid_vector_hits(self):
+        self._add_chunk(1, OWN, "中期程序")
+        self._add_chunk(2, OTHER, "私有内容")
+        retriever = HybridRetriever(self.db)
+        with mock.patch.object(HybridRetriever, "keyword_search", side_effect=RuntimeError("keyword down")), \
+                mock.patch.object(vector_store, "search", return_value=[(2, 1), (1, float("nan")), (1, .78), (1, .78)]):
+            hits = retriever.retrieve("中期程序", OWN, rerank=False)
+        self.assertEqual([r.chunk_id for r in hits], [1])
+        self.assertEqual(retriever.details["keyword"], "unavailable")
+        self.assertEqual(retriever.details["vector"], "hash")
+
+    def test_regulations_are_global_even_for_student(self):
+        from app.ai.agent.tools import AgentContext, _search_regulations
+
+        self._add_chunk(1, OWN, "论文提交要求 个人内容")
+        self._add_chunk(2, GLOBAL, "论文提交要求 校内规范")
+        self.db.get(AIDocument, 1).document_type = self.db.get(AIDocumentChunk, 1).document_type = "DEFENSE_RULE"
+        self.db.commit()
+        with mock.patch.object(vector_store, "search", return_value=[(1, 1.0), (2, .8)]):
+            hits = _search_regulations(self.db, AgentContext(student_id=OWN), query="论文提交要求")
+        self.assertEqual([r["chunk_id"] for r in hits], [2])
 
     # ---------- D44 ----------
 

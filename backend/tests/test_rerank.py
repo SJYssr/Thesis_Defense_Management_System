@@ -213,6 +213,18 @@ class RetrieveRerankPipelineTest(unittest.TestCase):
         self.assertGreaterEqual(results[0].rerank_score, results[-1].rerank_score)
         self.assertEqual(fake.calls[0][0], "答辩流程", "精排输入是(改写后的)查询原文")
 
+    def test_reranking_preserves_channel_score_and_rejects_bad_indices(self):
+        reranker = mock.Mock(available=True)
+        with mock.patch.object(vector_store, "search", return_value=self.vector_hits), \
+                mock.patch.object(retriever_module, "get_reranker", return_value=reranker):
+            reranker.rerank.return_value = [(1, 9.0), (2, 7.5), (0, 2.5)]
+            hits = self.retriever.retrieve("答辩", OWN, strategy="vector")
+            self.assertEqual((hits[0].chunk_id, hits[0].score, hits[0].rerank_score), (102, .90, 9.0))
+            reranker.rerank.return_value = [(1, float("inf")), (1, 4.0), (1, 3.2), (5, 3.0)]
+            fallback = self.retriever.retrieve("答辩", OWN, strategy="vector")
+            self.assertEqual([r.chunk_id for r in fallback], [101, 102, 103])
+            self.assertTrue(all(r.stage == "fallback" and r.rerank_score is None for r in fallback))
+
     def test_rerank_keep_limits_returned_rows(self):
         fake = _KeywordReranker()
         with mock.patch.object(vector_store, "search", return_value=self.vector_hits), \

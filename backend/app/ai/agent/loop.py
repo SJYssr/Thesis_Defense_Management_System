@@ -286,6 +286,9 @@ class AgentRunner:
             self.sources.append({
                 "index": len(self.sources) + 1,
                 "chunk_id": chunk.get("chunk_id"),
+                "document_id": chunk.get("document_id"), "document_name": chunk.get("document_name"),
+                "chunk_index": chunk.get("chunk_index"), "channels": chunk.get("channels", []),
+                "vector_kind": chunk.get("vector_kind"),
                 "document_type": chunk.get("document_type"),
                 "section": chunk.get("section"),
                 "score": chunk.get("score"),

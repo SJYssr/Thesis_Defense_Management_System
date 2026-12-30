@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import KnowledgeSearch from '@/components/KnowledgeSearch.vue'
 import LayoutCheck from '@/components/LayoutCheck.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -211,7 +212,10 @@ onBeforeUnmount(() => { disposed = true; chunkRequest++ })
       <section class="table-card">
         <div class="panel-head">
           <h2>材料与索引</h2>
-          <el-button link type="primary" :icon="Refresh" :disabled="busy" @click="loadDocuments">刷新状态</el-button>
+          <div class="file-actions">
+            <KnowledgeSearch />
+            <el-button link type="primary" :icon="Refresh" :disabled="busy" @click="loadDocuments">刷新状态</el-button>
+          </div>
         </div>
         <StatusFilters label="材料状态" :value="filter" :options="materialTabs" @change="filter = $event" />
         <div v-if="documentsFailed" class="load-status" role="status">

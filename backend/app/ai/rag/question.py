@@ -38,6 +38,7 @@ class QueryAnalysis:
     intents: tuple[str, ...]
     keywords: tuple[str, ...]
     terms: tuple[str, ...]
+    phrases: tuple[str, ...]
 
     def public(self):
         return {"intents": [INTENTS[x][0] for x in self.intents], "keywords": list(self.keywords)}
@@ -98,4 +99,7 @@ def analyze_query(query: str) -> QueryAnalysis:
                 chosen.append(label)
     keywords = tuple(dict.fromkeys(t for t in tokenize(raw) if (len(t) > 1 or t.isdigit()) and t not in _STOP))[:12]
     expansion = tuple(dict.fromkeys(t for label in chosen for t in INTENTS[label][1].split() if t not in keywords))[:10]
-    return QueryAnalysis(tuple(chosen), keywords, expansion)
+    # 对拆词后容易丢掉限定字的短语（如“创新点”“平均时长”）保留原始连续表述。
+    groups = re.split(r"什么|哪些|为什么|怎么|如何|多少|是否|根据|关于|有哪些|请问|[的了是在有和与或]|[^\w.+-]", raw.lower())
+    phrases = tuple(dict.fromkeys(x for x in groups if 3 <= len(x) <= 32 and x not in _STOP))[:8]
+    return QueryAnalysis(tuple(chosen), keywords, expansion, phrases)

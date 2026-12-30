@@ -32,6 +32,23 @@ export type AiDocumentType =
   | 'DEFENSE_RULE'
   | 'REFERENCE'
 
+export interface RetrievalResult {
+  query: string
+  analysis: { intents: string[]; keywords: string[] }
+  vector: 'semantic' | 'hash' | 'disabled' | 'unavailable'
+  keyword: 'enabled' | 'disabled' | 'unavailable'
+  chunks: Array<{
+    chunk_id: number
+    document_name: string
+    document_id: number
+    chunk_index: number
+    content: string
+    section: string | null
+    channels: string[]
+    stage: 'reranked' | 'fallback'
+  }>
+}
+
 export interface AiDocument {
   id: number
   document_name: string

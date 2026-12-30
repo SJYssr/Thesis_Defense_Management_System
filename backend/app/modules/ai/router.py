@@ -17,8 +17,8 @@ from app.ai.defense.service import DefenseService
 from app.ai.progress.service import ProgressAnalysisService
 from app.ai.rag.index_diagnostics import public_index_error
 from app.ai.rag.practice_sources import practice_states, practice_upload_filter
-from app.ai.rag.question import analyze_query
 from app.ai.rag.rag_service import RAGService
+from app.ai.rag.retriever import HybridRetriever
 from app.ai.runtime_config import resolve_ai_config
 from app.ai.speech import SpeechFactory
 from app.core.config import settings
@@ -146,7 +146,7 @@ def list_document_chunks(
     from app.shared.query import paginate
 
     doc = db.get(AIDocument, doc_id)
-    if doc is None:
+    if doc is None or (doc.scope, doc.student_id is None) not in {("GLOBAL", True), ("STUDENT", False)}:
         raise ResourceNotFoundException("文档不存在或无权访问")
     if user.role == "STUDENT":
         if doc.scope == "STUDENT" and doc.student_id != user.profile_id:
@@ -160,7 +160,8 @@ def list_document_chunks(
     rows, total = paginate(
         db,
         select(AIDocumentChunk).order_by(AIDocumentChunk.chunk_index.asc(), AIDocumentChunk.id.asc()),
-        filters=[AIDocumentChunk.document_id == doc.id],
+        filters=[AIDocumentChunk.document_id == doc.id, AIDocumentChunk.student_id == doc.student_id,
+                 AIDocumentChunk.scope == doc.scope, AIDocumentChunk.document_type == doc.document_type],
         page=page,
         size=size,
         keyword=keyword,
@@ -207,7 +208,7 @@ def rag_config(_: CurrentUser = Depends(require_student)):
         "personal_scope": ["论文", "源代码（ZIP）", "毕业设计", "说明文档", "开题报告", "中期报告", "终期报告"],
         "global_scope": ["答辩规范", "专业知识文档"],
         "default_top_k": 6,
-        "retrieval": "向量 KNN + 关键词检索, RRF 融合排序",
+        "retrieval": "关键词、语义向量与意图扩展分别召回，再融合排序。向量不可用时保留关键词检索。",
         "query_rewrite": "多轮对话自动重写为独立问题",
     })
 
@@ -536,13 +537,14 @@ class RAGQueryRequest(BaseModel):
 @router.post("/rag/query")
 def rag_query(body: RAGQueryRequest, user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
     _check_ai_rate(user, db)
-    rag = RAGService(db)
+    rag = HybridRetriever(db)
     doc_types = [t.value for t in body.document_types] if body.document_types is not None else None
     chunks = rag.retrieve(body.query, user.profile_id, doc_types, top_k=body.top_k)
     return ResponseUtil.success({
-        "query": body.query, "analysis": analyze_query(body.query).public(),
+        "query": body.query, **rag.details,
         "chunks": [{"chunk_id": c.chunk_id, "document_id": c.document_id, "document_type": c.document_type,
-                    "section": c.section_title, "content": c.content, "score": c.score, "source": c.source}
+                    "section": c.section_title, "content": c.content, "score": c.score, "source": c.source,
+                    "stage": c.stage, "rerank_score": c.rerank_score, **c.extra}
                    for c in chunks],
     })
 

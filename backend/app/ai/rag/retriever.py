@@ -1,15 +1,6 @@
-"""Hybrid RAG 检索: 向量 KNN + BM25 关键词 → RRF 融合 → cross-encoder 精排(roadmap 三十六章).
-
-多轮对话时先做 Query Rewrite 生成 standalone question(roadmap 三十八章).
-
-三层结构:
-1. 召回: 向量(EmbeddingFactory + vector_store) 与 BM25(jieba + 倒排) 各取
-   settings.rerank_recall 条;
-2. 融合: RRF(只用名次, 不需要两路分数可比) 得到候选池;
-3. 精排: cross-encoder 对候选池逐条打分, 取 settings.rerank_keep 条进上下文;
-   精排不可用时保持 RRF 顺序并标记 stage="fallback", 绝不打断问答。
-"""
+"""校内检索。原问题 BM25、向量和意图扩展词分别召回，回表核权后融合并按配置精排。"""
 import logging
+import math
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
@@ -19,9 +10,11 @@ from app.ai.embedding.factory import EmbeddingFactory
 from app.ai.llm.factory import LLMFactory, extract_json
 from app.ai.prompts import resolve_system_prompt
 from app.ai.rag.bm25 import BM25Index
+from app.ai.rag.question import analyze_query
 from app.ai.rerank.factory import get_reranker
 from app.ai.vector.store import safe_document_types, student_scope_filter, vector_store
-from app.models.ai import AIDocumentChunk
+from app.models.ai import AIDocument, AIDocumentChunk
+from app.models.system import SysFile
 
 logger = logging.getLogger("app.ai.rag")
 
@@ -50,12 +43,51 @@ class RetrievedChunk:
     stage: str = "fused"               # fused(默认占位) / reranked / fallback
 
 
-# 旧的 _ngrams() 已删除, 理由: 原 keyword_search 用 "select id, content ... limit(3000)"
-# 把行拉到 Python 里算中文二元组重叠, 存在三个硬伤 ——
-#   1) limit(3000) 把召回窗口焊死在 id 前 3000 个 chunk, 大库直接漏检;
-#   2) 重叠计数不是 BM25: 无 TF 饱和、无长度归一、无 IDF, 常见二元组与专业词同权;
-#   3) 二元字符组会产生跨词噪声("的实"/"实现"), 无法表达 "答辩" 这种整词匹配。
-# 现由 app.ai.rag.bm25(jieba 分词 + rank_bm25 倒排) 承担同一条职责, 接口不变。
+def _valid_hits(hits, limit):
+    """归一化各路返回。重复 ID 不得重复投票，异常分数不能参与排序。"""
+    seen = set()
+    rows = []
+    for cid, value in hits:
+        if cid in seen or not isinstance(cid, int) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            continue
+        seen.add(cid)
+        rows.append((cid, float(value)))
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _fuse(routes, chunks, names, analysis, vector_kind):
+    """分路计算加权倒数排名。词项强度仅在同一路归一，不把 BM25 与余弦相似度直接相加。"""
+    scores = {}
+    votes = {}
+    for route, hits in routes.items():
+        valid = [(cid, score) for cid, score in hits if cid in chunks and score > 0]
+        if not valid:
+            continue
+        peak = max(score for _, score in valid)
+        # 同一批向量高度接近时，微小的相似度差异不足以推翻有区分度的原词命中。
+        spread = peak - min(score for _, score in valid)
+        separation = min(1.0, 0.25 + 3 * spread) if len(valid) > 1 else 1.0
+        for rank, (cid, raw) in enumerate(valid, 1):
+            if route == "vector":
+                # 模型没有明显相似信号时，不能让尾部向量挤掉原词精确匹配。
+                weight = (0.65 if vector_kind == "hash" else 1.0) * separation * (0.4 + 0.6 * min(raw, 1.0))
+            else:
+                weight = (1.25 if route == "keyword" else 0.3) * (0.35 + 0.65 * raw / peak)
+            scores[cid] = scores.get(cid, 0) + weight / (12 + rank)
+            votes.setdefault(cid, []).append(route)
+    for cid in scores:
+        if votes[cid] == ["vector"]:
+            continue  # 关键词服务关闭或未命中时保持单路向量顺序。
+        heading = ((chunks[cid].section_title or "") + " " + names[cid]).lower()
+        matches = sum(term in heading for term in analysis.keywords)
+        content = chunks[cid].content.lower()
+        exact = sum(phrase in content or phrase in heading for phrase in analysis.phrases)
+        scores[cid] *= 1.0 + min(matches, 3) * 0.06 + min(exact, 2) * 0.2
+        if exact:
+            votes[cid].append("phrase")
+    return sorted(scores.items(), key=lambda row: (-row[1], row[0])), votes
 
 
 class HybridRetriever:
@@ -64,6 +96,7 @@ class HybridRetriever:
     def __init__(self, db: Session, *, document_ids: list[int] | None = None):
         self.db = db
         self.document_ids = document_ids
+        self.details = {}
 
     # ---------- 查询重写 ----------
 
@@ -81,7 +114,8 @@ class HybridRetriever:
             system = resolve_system_prompt(self.db, "QUERY_REWRITE")
             user = f"【历史对话】{recent}\n【最新问题】{query}\n请输出改写后的独立问题。"
             data = extract_json(LLMFactory.get().complete(system, user))
-            return data.get("standalone_query") or query
+            rewritten = data.get("standalone_query")
+            return rewritten.strip()[:500] if isinstance(rewritten, str) and rewritten.strip() else query
         except Exception:
             return query
 
@@ -114,43 +148,52 @@ class HybridRetriever:
         """
         from app.core.config import settings
 
+        self.details = {"vector": "disabled", "keyword": "disabled", "analysis": {"intents": [], "keywords": []}}
         if strategy not in ("hybrid", "vector", "keyword"):
             raise ValueError(f"未知检索策略: {strategy}")
         if self.document_ids is not None and (not self.document_ids or student_id is None):
             return []
         if document_types is not None and not safe_document_types(document_types):
             return []
-        search_query = self.rewrite_query(query, history) if rewrite else query
-
+        query = query.strip()
+        if not query or top_k < 1:
+            return []
+        analysis = analyze_query(query)
+        self.details["analysis"] = analysis.public()
+        standalone = self.rewrite_query(query, history) if rewrite else query
+        search_query = query if standalone == query else f"{query}\n{standalone}"
         recall = max(int(getattr(settings, "rerank_recall", 20) or 0), int(top_k))
-        vector_results: list[tuple[int, float]] = []
-        keyword_results: list[tuple[int, float]] = []
+        routes = {}
         if strategy in ("hybrid", "vector"):
-            embedding = EmbeddingFactory.get().embed_one(search_query)
-            vector_results = vector_store.search(embedding, student_id, document_types, top_k=recall, document_ids=self.document_ids)
-        if strategy in ("hybrid", "keyword"):
-            keyword_results = self.keyword_search(search_query, student_id, document_types, top_k=recall)
-
-        if strategy == "vector":
-            ranked = [(cid, score) for cid, score in vector_results[:recall]]
-            sources = {cid: "vector" for cid, _ in ranked}
-        elif strategy == "keyword":
-            ranked = [(cid, score) for cid, score in keyword_results[:recall]]
-            sources = {cid: "keyword" for cid, _ in ranked}
-        else:
-            # Reciprocal Rank Fusion
-            rrf_scores: dict[int, float] = {}
-            sources = {}
-            k = 60
-            for rank, (cid, _) in enumerate(vector_results):
-                rrf_scores[cid] = rrf_scores.get(cid, 0) + 1.0 / (k + rank + 1)
-                sources[cid] = "vector"
-            for rank, (cid, _) in enumerate(keyword_results):
-                rrf_scores[cid] = rrf_scores.get(cid, 0) + 1.0 / (k + rank + 1)
-                sources[cid] = "vector+keyword" if cid in sources else "keyword"
-            ranked = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)[:recall]
-
-        if not ranked:
+            try:
+                embedder = EmbeddingFactory.get()
+                embedding = embedder.embed_one(search_query)
+                if not len(embedding) or not all(math.isfinite(v) for v in embedding):
+                    raise ValueError("无效向量")
+                vector = vector_store.search(embedding, student_id, document_types, top_k=recall, document_ids=self.document_ids)
+                routes["vector"] = _valid_hits(vector, recall)
+                self.details["vector"] = "hash" if getattr(embedder, "name", "") == "local-hash" else "semantic"
+            except Exception:
+                if strategy == "vector":
+                    raise
+                self.details["vector"] = "unavailable"
+                _log_fallback_once("vector-error", "向量召回不可用，本次保留校内关键词检索")
+        if strategy in ("hybrid", "keyword") and settings.bm25_enabled:
+            try:
+                keyword = self.keyword_search(search_query, student_id, document_types, top_k=recall)
+                routes["keyword"] = _valid_hits(keyword, recall)
+                self.details["keyword"] = "enabled"
+                if strategy == "hybrid" and analysis.terms:
+                    extra = self.keyword_search(" ".join(analysis.terms), student_id, document_types, top_k=recall)
+                    routes["intent"] = _valid_hits(extra, recall)
+            except Exception:
+                if strategy == "keyword" or not routes:
+                    raise
+                if "keyword" not in routes:
+                    self.details["keyword"] = "unavailable"
+                _log_fallback_once("keyword-error", "关键词或扩展词召回失败，保留其他校内检索结果")
+        candidate_ids = {cid for hits in routes.values() for cid, _ in hits}
+        if not candidate_ids:
             return []
 
         # D44: 回表必须带同样的 student 过滤 —— 向量库索引残留(重新索引/删除失败/Redis 越权写入)
@@ -161,17 +204,22 @@ class HybridRetriever:
                           AIDocumentChunk.scope == "STUDENT"])
         if document_types is not None:
             conds.append(AIDocumentChunk.document_type.in_(safe_document_types(document_types)))
-        chunk_map = {
-            c.id: c for c in self.db.execute(
-                select(AIDocumentChunk).options(defer(AIDocumentChunk.embedding)).where(
-                    AIDocumentChunk.id.in_([cid for cid, _ in ranked]),
-                    *conds,
-                )
-            ).scalars().all()
-        }
-        # 裁剪 ranked 到实际取到的行, 避免"有排名无内容"的空占位与后续计分偏差;
-        # 精排必须在裁剪之后做 —— 拿出不回的 chunk 文本去送模型毫无意义。
-        pool = [(cid, fused) for cid, fused in ranked if cid in chunk_map]
+        rows = self.db.execute(
+            select(AIDocumentChunk, AIDocument.document_name)
+            .join(AIDocument, AIDocument.id == AIDocumentChunk.document_id)
+            .options(defer(AIDocumentChunk.embedding))
+            .where(AIDocumentChunk.id.in_(candidate_ids), *conds, AIDocument.index_status != "FAILED",
+                   AIDocument.file_id.is_(None) | select(SysFile.id).where(
+                       SysFile.id == AIDocument.file_id, SysFile.deleted_at.is_(None)).exists())
+        ).all()
+        chunk_map = {row.id: row for row, _ in rows if (row.content or "").strip()}
+        names = {row.id: name for row, name in rows}
+        if strategy == "hybrid":
+            ranked, votes = _fuse(routes, chunk_map, names, analysis, self.details["vector"])
+        else:
+            ranked = [(cid, score) for cid, score in routes.get(strategy, []) if cid in chunk_map]
+            votes = {cid: [strategy] for cid, _ in ranked}
+        pool = ranked[:recall]
         if not pool:
             return []
 
@@ -187,7 +235,10 @@ class HybridRetriever:
                     limit,
                 )
         else:
-            rows, stage, rerank_scores = reranked, "reranked", dict(reranked)
+            # 精排仅改变顺序，保留原始融合分，便于独立核对两个阶段。
+            fused_scores = dict(pool)
+            rows = [(cid, fused_scores[cid]) for cid, _ in reranked]
+            stage, rerank_scores = "reranked", dict(reranked)
 
         results = []
         for cid, fused in rows:
@@ -197,7 +248,9 @@ class HybridRetriever:
             results.append(RetrievedChunk(
                 chunk_id=cid, document_id=c.document_id, document_type=c.document_type,
                 section_title=c.section_title, content=c.content[:1200],
-                score=round(fused, 6), source=sources.get(cid, "vector"),
+                score=round(fused, 6), source="+".join(votes[cid]),
+                extra={"document_name": names[cid], "chunk_index": c.chunk_index, "channels": votes[cid],
+                       "vector_kind": self.details["vector"]},
                 rerank_score=(None if cid not in rerank_scores else round(rerank_scores[cid], 6)),
                 stage=stage,
             ))
@@ -207,29 +260,24 @@ class HybridRetriever:
 
     def _apply_rerank(self, query: str, pool: list[tuple[int, float]], chunk_map: dict,
                       top_k: int) -> list[tuple[int, float]] | None:
-        """对候选池做 cross-encoder 精排, 返回按精排分降序的 [(chunk_id, rrf 分)].
+        """对候选池做 cross-encoder 精排, 返回按精排分降序的 [(chunk_id, 精排分)].
 
         返回 None 表示"没有精排可用", 调用方按 fallback 走 —— 精排失败绝不上抛。
         """
         from app.core.config import settings
 
-        reranker = get_reranker()
-        if not getattr(reranker, "available", False):
-            return None
         keep = int(getattr(settings, "rerank_keep", 6) or 0)
-        limit = top_k if keep <= 0 else min(keep, top_k)
-        limit = max(limit, 1)
-        texts = [(chunk_map[cid].content or "")[:4000] for cid, _ in pool]
+        limit = min(keep, top_k) if keep > 0 else top_k
         try:
+            reranker = get_reranker()
+            if not getattr(reranker, "available", False):
+                return None
+            texts = [(chunk_map[cid].content or "")[:4000] for cid, _ in pool]
             scored = reranker.rerank(query, texts, top_k=limit)
-        except Exception as exc:  # noqa: BLE001 — 精排层任何异常都只降级, 不打断问答
-            _log_fallback_once("rerank-error", "rerank 调用异常, 本次检索按 RRF 顺序降级: %s", exc)
+            valid = _valid_hits(((idx, score) for idx, score in scored if isinstance(idx, int) and 0 <= idx < len(pool)), limit)
+            if len(valid) < min(limit, len(pool)):
+                return None
+            return [(pool[idx][0], score) for idx, score in valid] or None
+        except Exception:
+            _log_fallback_once("rerank-error", "精排调用异常，本次按原召回顺序返回")
             return None
-        if not scored:
-            _log_fallback_once("rerank-empty", "rerank 返回空结果, 本次检索按 RRF 顺序降级")
-            return None
-        out = []
-        for idx, score in scored:
-            if 0 <= idx < len(pool):
-                out.append((pool[idx][0], float(score)))
-        return out or None
