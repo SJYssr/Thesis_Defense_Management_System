@@ -17,6 +17,7 @@ from app.ai.defense.service import DefenseService
 from app.ai.progress.service import ProgressAnalysisService
 from app.ai.rag.index_diagnostics import public_index_error
 from app.ai.rag.practice_sources import practice_states, practice_upload_filter
+from app.ai.rag.question import analyze_query
 from app.ai.rag.rag_service import RAGService
 from app.ai.runtime_config import resolve_ai_config
 from app.ai.speech import SpeechFactory
@@ -539,7 +540,7 @@ def rag_query(body: RAGQueryRequest, user: CurrentUser = Depends(require_student
     doc_types = [t.value for t in body.document_types] if body.document_types is not None else None
     chunks = rag.retrieve(body.query, user.profile_id, doc_types, top_k=body.top_k)
     return ResponseUtil.success({
-        "query": body.query,
+        "query": body.query, "analysis": analyze_query(body.query).public(),
         "chunks": [{"chunk_id": c.chunk_id, "document_id": c.document_id, "document_type": c.document_type,
                     "section": c.section_title, "content": c.content, "score": c.score, "source": c.source}
                    for c in chunks],
