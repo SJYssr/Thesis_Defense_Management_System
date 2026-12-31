@@ -132,12 +132,12 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
         return ResponseUtil.success(engine.student_versions(db, user.profile_id))
 
     @router.get("/diff")
-    def diff(from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=1),
-             user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
-        report = engine.get_report(db, user.profile_id)
-        if report is None:
-            return ResponseUtil.success({"fields": [], "changed_fields_count": 0})
-        return ResponseUtil.success(engine.diff_versions(db, report.id, from_v, to_v))
+    def diff(from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=0),
+             user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),
+             aligned: bool = False,
+             expected_draft: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
+        return ResponseUtil.success(engine.student_diff(db, user.profile_id, from_v, to_v,
+                                                        expected_draft=expected_draft, aligned=aligned))
 
     @router.get("/export-docx")
     def export_docx(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
@@ -175,10 +175,10 @@ def make_teacher_router(cfg: StageConfig, path: str) -> APIRouter:
         return ResponseUtil.success(engine.report_versions(db, view.report.id))
 
     @router.get("/{report_id}/diff")
-    def diff_report(report_id: int, from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=1),
+    def diff_report(report_id: int, from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=1), aligned: bool = False,
                     user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
         view = engine.get_for_review(db, report_id, user.profile_id)
-        return ResponseUtil.success(engine.diff_versions(db, view.report.id, from_v, to_v))
+        return ResponseUtil.success(engine.diff_versions(db, view.report.id, from_v, to_v, aligned=aligned))
 
     @router.get("/{report_id}/export-docx")
     def export_report_docx(report_id: int, user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
@@ -231,10 +231,10 @@ def make_admin_router(cfg: StageConfig, path: str) -> APIRouter:
         return ResponseUtil.success(engine.report_versions(db, view.report.id))
 
     @router.get("/{report_id}/diff")
-    def diff_report(report_id: int, from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=1),
+    def diff_report(report_id: int, from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=1), aligned: bool = False,
                     _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
         view = engine.get_for_review(db, report_id, None)
-        return ResponseUtil.success(engine.diff_versions(db, view.report.id, from_v, to_v))
+        return ResponseUtil.success(engine.diff_versions(db, view.report.id, from_v, to_v, aligned=aligned))
 
     @router.get("/{report_id}/export-docx")
     def export_report_docx(report_id: int, _: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):

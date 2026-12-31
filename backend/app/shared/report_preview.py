@@ -8,6 +8,7 @@ from zipfile import BadZipFile, ZipFile
 from app.core.exceptions import FileException
 
 TEXT_LIMIT = 512 * 1024
+OFFICE_BLOCK_LIMIT = 3000
 _MAX_OFFICE_BYTES = 128 * 1024 * 1024
 
 
@@ -86,16 +87,17 @@ def _office_blocks(data: bytes, ext: str):
         raise FileException("当前文件格式不受支持")
 
 
-def extract_office_content(data: bytes, ext: str) -> dict:
+def extract_office_content(data: bytes, ext: str, *, limit: int = TEXT_LIMIT,
+                           block_limit: int = OFFICE_BLOCK_LIMIT) -> dict:
     lines, blocks = [], []
-    remaining = TEXT_LIMIT
+    remaining = limit
     truncated = False
     try:
         for item in _office_blocks(data, ext):
             if item.get("truncated"):
                 truncated = True
                 continue
-            if len(blocks) >= 3000:
+            if len(blocks) >= block_limit:
                 truncated = True
                 break
             text = item["text"] if "text" in item else " | ".join(item["cells"])
@@ -116,7 +118,7 @@ def extract_office_content(data: bytes, ext: str) -> dict:
     return {"content": "\n\n".join(lines), "blocks": blocks, "truncated": truncated}
 
 
-def report_text(data: bytes, ext: str) -> str:
+def report_text(data: bytes, ext: str, *, limit: int = TEXT_LIMIT) -> str:
     """正文只作辅助。扫描版 PDF 可以送审，不能用文件名拼造正文。"""
     if ext == "doc":
         validate_legacy_word(BytesIO(data))
@@ -129,7 +131,7 @@ def report_text(data: bytes, ext: str) -> str:
                 if not doc.is_pdf or doc.needs_pass or not doc.page_count:
                     raise ValueError
                 lines = []
-                remaining = TEXT_LIMIT
+                remaining = limit
                 for page in doc:
                     part = page.get_text("text")[:remaining]
                     lines.append(part)
@@ -144,7 +146,7 @@ def report_text(data: bytes, ext: str) -> str:
             text = data.decode("utf-8-sig")
             if not text.strip() or "\x00" in text:
                 raise ValueError
-            return text[:TEXT_LIMIT]
+            return text[:limit]
         except ValueError as exc:
             raise FileException("请上传非空的 UTF-8 文本文件") from exc
-    return extract_office_content(data, ext)["content"].replace("\x00", "").strip()
+    return extract_office_content(data, ext, limit=limit)["content"].replace("\x00", "").strip()

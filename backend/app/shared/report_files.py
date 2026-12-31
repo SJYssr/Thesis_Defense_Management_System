@@ -1,7 +1,7 @@
 """带业务归属的报告原件。上传调用方在同一事务中建立关联并提交。"""
 from contextlib import contextmanager
 from datetime import datetime
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from pathlib import Path
 
 from fastapi import UploadFile
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import FileException
 from app.models.system import SysFile
-from app.shared.report_preview import report_text
+from app.shared.report_preview import OFFICE_BLOCK_LIMIT, TEXT_LIMIT, extract_office_content, report_text
 from app.shared.storage import pathlib_suffix, read_upload, storage
 from app.shared.upload_policy import REPORT_EXTENSIONS, ensure_daily_quota, max_upload_size_mb
 
@@ -20,6 +20,28 @@ def describe(file: SysFile | None) -> dict | None:
     return {"file_id": file.id, "original_name": file.original_name, "extension": file.extension,
             "size": file.size, "sha256": file.sha256,
             "uploaded_at": file.created_at.isoformat() if file.created_at else None}
+
+
+def comparison_text(file: SysFile, snapshot: str | None = None) -> tuple[str, bool]:
+    """已授权原件的对比正文及截断标志。普通报告复用快照，超出预览范围则核验原件后补读。"""
+    ext = file.extension or ""
+    if (snapshot is not None and len(snapshot) < TEXT_LIMIT - 1 and ext != "xlsx"
+            and snapshot.count("\n\n") < OFFICE_BLOCK_LIMIT - 1):
+        return snapshot, False
+    # 对比不改变上传、预览或 AI 正文限制。超大文档仍可并排查看原件。
+    limit = 4 * 1024 * 1024
+    try:
+        data = storage.abs_path(file.storage_path).read_bytes()
+        if file.sha256 and sha256(data).hexdigest() != file.sha256:
+            raise FileException("原件校验失败")
+        if ext in ("docx", "pptx", "xlsx"):
+            result = extract_office_content(data, ext, limit=limit, block_limit=50_000)
+            return result["content"].replace("\x00", "").strip(), result["truncated"]
+        text = report_text(data, ext, limit=limit + 1)
+        return text[:limit], len(text) > limit
+    except (OSError, FileException):
+        # 不将不可读原件推断为整篇删除。
+        return snapshot or "", bool(snapshot)
 
 
 def verify_original(db: Session, file_id: int, business_type: str, business_id: int,

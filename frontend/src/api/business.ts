@@ -149,16 +149,16 @@ export const stageApi = {
     request.post(`${STAGE_API[stage].studentBase}/submit`, undefined, { params: { expected_draft: expected } }),
   withdraw: (stage: string, expected: string) =>
     request.post(`${STAGE_API[stage].studentBase}/withdraw`, undefined, { params: { expected_draft: expected } }),
-  versions: (stage: string) => request.get(`${STAGE_API[stage].studentBase}/versions`),
-  studentDiff: (stage: string, from_v: number, to_v: number) =>
-    request.get(`${STAGE_API[stage].studentBase}/diff`, { params: { from_v, to_v } }),
+  versions: (stage: string, signal?: AbortSignal) => request.get(`${STAGE_API[stage].studentBase}/versions`, { signal }),
+  studentDiff: (stage: string, from_v: number, to_v: number, expected_draft?: string, signal?: AbortSignal) =>
+    request.get(`${STAGE_API[stage].studentBase}/diff`, { params: { from_v, to_v, aligned: true, expected_draft }, signal }),
   studentExportDocx: (stage: string) =>
     request.get(`${STAGE_API[stage].studentBase}/export-docx`, { responseType: 'blob' }),
   teacherList: (stage: string, params: Record<string, unknown>, signal?: AbortSignal) => request.get(STAGE_API[stage].teacherBase, { params, signal }),
   teacherDetail: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].teacherBase}/${id}`, { signal }),
-  teacherVersions: (stage: string, id: number) => request.get(`${STAGE_API[stage].teacherBase}/${id}/versions`),
-  teacherDiff: (stage: string, id: number, from_v: number, to_v: number) =>
-    request.get(`${STAGE_API[stage].teacherBase}/${id}/diff`, { params: { from_v, to_v } }),
+  teacherVersions: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].teacherBase}/${id}/versions`, { signal }),
+  teacherDiff: (stage: string, id: number, from_v: number, to_v: number, signal?: AbortSignal) =>
+    request.get(`${STAGE_API[stage].teacherBase}/${id}/diff`, { params: { from_v, to_v, aligned: true }, signal }),
   teacherExportDocx: (stage: string, id: number) =>
     request.get(`${STAGE_API[stage].teacherBase}/${id}/export-docx`, { responseType: 'blob' }),
   // 注意: score 参数已废弃 —— P1-A 起后端 materials/stages 审核不再写 FinalDefense.score，
@@ -172,9 +172,9 @@ export const stageApi = {
     request.post(`${STAGE_API[stage].teacherBase}/${id}/reject`, { comment, decision, expected_version: version }),
   adminList: (stage: string, params: Record<string, unknown>, signal?: AbortSignal) => request.get(STAGE_API[stage].adminBase, { params, signal }),
   adminDetail: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].adminBase}/${id}`, { signal }),
-  adminVersions: (stage: string, id: number) => request.get(`${STAGE_API[stage].adminBase}/${id}/versions`),
-  adminDiff: (stage: string, id: number, from_v: number, to_v: number) =>
-    request.get(`${STAGE_API[stage].adminBase}/${id}/diff`, { params: { from_v, to_v } }),
+  adminVersions: (stage: string, id: number, signal?: AbortSignal) => request.get(`${STAGE_API[stage].adminBase}/${id}/versions`, { signal }),
+  adminDiff: (stage: string, id: number, from_v: number, to_v: number, signal?: AbortSignal) =>
+    request.get(`${STAGE_API[stage].adminBase}/${id}/diff`, { params: { from_v, to_v, aligned: true }, signal }),
   adminExportDocx: (stage: string, id: number) =>
     request.get(`${STAGE_API[stage].adminBase}/${id}/export-docx`, { responseType: 'blob' }),
   adminApprove: (stage: string, id: number, comment?: string, version?: number) =>

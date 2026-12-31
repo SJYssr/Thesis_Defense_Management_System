@@ -49,6 +49,11 @@ const nextAction = ref<WorkflowAction>()
 const versions = ref<any[]>([])
 const versionState = ref<'loading' | 'ready' | 'error'>('loading')
 const diffVisible = ref(false)
+const newDraft = computed(() => {
+  const report = view.value
+  if (report?.status !== 'DRAFT' || !report.file || !report.current_version) return
+  if (report.file.file_id !== versions.value[0]?.file?.file_id) return report.file
+})
 const failed = ref(false)
 const exporting = ref(false)
 const operation = ref<'upload' | 'submit' | 'withdraw' | null>(null)
@@ -182,7 +187,9 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
       <p v-else>上传完整文件，核对预览后再提交导师审核。</p>
     </div>
     <div class="stage-actions">
-      <el-button v-if="view?.current_version >= 2 && !failed" @click="diffVisible = true">对比历史版本</el-button>
+      <el-button v-if="!failed && (newDraft || view?.current_version >= 2)" :disabled="!!operation" @click="diffVisible = true">
+        {{ newDraft ? '与上版对比' : '对比历史版本' }}
+      </el-button>
       <ReportTemplateButton v-if="stage === 'opening'" kind="opening" />
     </div>
   </header>
@@ -261,7 +268,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
       </template>
     </section>
     <div class="stage-insights">
-      <MaterialStatus :view="view" :label="label" :teacher="teacher" @compare="diffVisible = true" :failed="failed" :versions="versions" :version-state="versionState"
+      <MaterialStatus :view="view" :label="label" :teacher="teacher" @compare="diffVisible = true" :failed="failed" :versions="versions" :version-state="versionState" :has-draft="!!newDraft"
         :history="view?.review_history" @retry-versions="loadVersions" />
       <AiSuggestion v-if="canUpload && view.file && view.has_file_text && !operation" scene="stage_precheck"
         title="报告预审" :payload="{ stage, report_id: view.id, version: view.current_version, file_id: view.file.file_id }"
@@ -282,7 +289,8 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
         <small>{{ result.note }}</small>
       </AiSuggestion>
     </div>
-    <VersionDiffViewer v-model="diffVisible" :stage="stage" role="student" />
+    <VersionDiffViewer v-model="diffVisible" :stage="stage" role="student" :report-id="view?.id"
+      :draft-file="newDraft" :draft-key="view?.draft_key" />
   </div>
 </template>
 

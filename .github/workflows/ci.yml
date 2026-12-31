@@ -104,6 +104,7 @@ jobs:
       - name: 验证回答依据、提醒与练习录音
         run: |
           node scripts/verify-answer-evidence.mjs
+          node scripts/verify-document-diff.mjs
           node scripts/verify-auto-suggestion.mjs
           node scripts/verify-workflow-navigation.mjs
           node scripts/verify-teacher-progress-reminder.mjs

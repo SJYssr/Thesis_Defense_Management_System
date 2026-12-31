@@ -17,7 +17,6 @@
 """
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import logging
@@ -41,8 +40,9 @@ from app.modules.stages.files import verify_file
 from app.modules.stages.revisions import revision_for
 from app.shared import state_machine as sm
 from app.shared.progress import ProgressService
-from app.shared.report_files import describe
+from app.shared.report_files import comparison_text, describe
 from app.shared.review_list import review_page
+from app.shared.version_diff import compare_fields
 from app.shared.workflow import GraduationWorkflowService
 
 log = logging.getLogger("app.stages")
@@ -374,8 +374,25 @@ class StageEngine:
             for v in rows
         ]
 
-    def diff_versions(self, db: Session, report_id: int, from_v: int, to_v: int) -> dict:
-        """对同一份阶段报告的两个历史版本做字段级逐行 Diff."""
+    def student_diff(self, db: Session, student_id: int, from_v: int, to_v: int, *,
+                     expected_draft: str | None, aligned: bool) -> dict:
+        cycle, report = self._cycle_report(db, student_id)
+        if report is None and not aligned and not expected_draft and to_v:
+            return {"fields": [], "changed_fields_count": 0}
+        if report is None or (expected_draft and self._draft_key(student_id, cycle, report) != expected_draft):
+            raise ConflictException("材料已更新，请刷新后重新选择版本")
+        if to_v == 0:
+            # 0 只在学生读接口代表未提交的新原件，不生成版本，也不让审核接口读取草稿。
+            if not expected_draft or report.status not in EDITABLE_STATUSES or not report.file_id:
+                raise BusinessException("请选择当前学生的未提交原件")
+            return self.diff_versions(db, report.id, from_v, 0, aligned=True, draft=report)
+        return self.diff_versions(db, report.id, from_v, to_v, aligned=aligned)
+
+    def diff_versions(self, db: Session, report_id: int, from_v: int, to_v: int, *,
+                      aligned: bool = False, draft=None) -> dict:
+        """两版都按同一报告主键读取，草稿仅由学生本人带当前校验值请求。"""
+        if from_v == to_v:
+            raise BusinessException("请选择两个不同的版本")
         rows = db.execute(
             select(self.cfg.version_model)
             .where(
@@ -384,65 +401,35 @@ class StageEngine:
             )
         ).scalars().all()
         by_no = {v.version_no: v for v in rows}
+        if draft is not None and draft.id == report_id and to_v == 0:
+            by_no[0] = self.submission_version(draft)
+            by_no[0].submitted_at = None
+            rows.append(by_no[0])
         if from_v not in by_no or to_v not in by_no:
             raise ResourceNotFoundException(f"版本 v{from_v} 或 v{to_v} 不存在")
         old_data = json.loads(by_no[from_v].content_json or "{}")
         new_data = json.loads(by_no[to_v].content_json or "{}")
 
+        truncated = False
         if any(v.file_id for v in rows):
-            files = self._files(db, rows)
+            files = {f.id: f for f in db.scalars(select(SysFile).where(
+                SysFile.id.in_([v.file_id for v in rows if v.file_id]), SysFile.deleted_at.is_(None)))}
             for snapshot, data in ((by_no[from_v], old_data), (by_no[to_v], new_data)):
-                if snapshot.file_id:
-                    data["file_name"] = (files.get(snapshot.file_id) or {}).get("original_name", "原件不可用")
-        ordered_fields = [] if all(v.file_id for v in rows) else list(self.cfg.fields)
-        for k in list(old_data.keys()) + list(new_data.keys()):
-            if k not in ordered_fields:
-                ordered_fields.append(k)
-
-        diffs: list[dict] = []
-        changed_count = 0
-        for fname in ordered_fields:
-            old_text = str(old_data.get(fname) or "")
-            new_text = str(new_data.get(fname) or "")
-            changed = old_text != new_text
-            if changed:
-                changed_count += 1
-            lines: list[dict] = []
-            # 长篇报告按行比较，避免 ndiff 在大段相似原文中递归执行逐字符对照。
-            if fname == "file_text":
-                old_lines, new_lines = old_text.splitlines(), new_text.splitlines()
-                matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
-                for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-                    if tag in ("delete", "replace"):
-                        lines.extend({"op": "remove", "text": s} for s in old_lines[i1:i2])
-                    if tag in ("insert", "replace", "equal"):
-                        op = "equal" if tag == "equal" else "add"
-                        lines.extend({"op": op, "text": s} for s in new_lines[j1:j2])
-                diffs.append({"field": fname, "label": FIELD_LABELS_CN[fname], "changed": changed, "lines": lines})
-                continue
-            for raw in difflib.ndiff(old_text.splitlines(), new_text.splitlines()):
-                if raw.startswith("? "):
+                if not snapshot.file_id:
                     continue
-                if raw.startswith("+ "):
-                    lines.append({"op": "add", "text": raw[2:]})
-                elif raw.startswith("- "):
-                    lines.append({"op": "remove", "text": raw[2:]})
-                else:
-                    lines.append({"op": "equal", "text": raw[2:]})
-            diffs.append({
-                "field": fname,
-                "label": FIELD_LABELS_CN.get(fname, fname),
-                "changed": changed,
-                "lines": lines,
-            })
-
+                file = files.get(snapshot.file_id)
+                data["file_name"] = file.original_name if file else "原件不可用"
+                if aligned and file and file.business_type == "STAGE_" + self.cfg.stage.value and file.business_id == report_id:
+                    data["file_text"], limited = comparison_text(file, data.get("file_text"))
+                    truncated |= limited
+        fields = [] if all(v.file_id for v in rows) else self.cfg.fields
         return {
+            **compare_fields(old_data, new_data, labels=FIELD_LABELS_CN, fields=fields, aligned=aligned,
+                             truncated=truncated),
             "from_version": from_v,
             "to_version": to_v,
             "from_submitted_at": by_no[from_v].submitted_at.isoformat() if by_no[from_v].submitted_at else None,
             "to_submitted_at": by_no[to_v].submitted_at.isoformat() if by_no[to_v].submitted_at else None,
-            "changed_fields_count": changed_count,
-            "fields": diffs,
         }
 
     def _selection(self, db: Session, student_id: int):

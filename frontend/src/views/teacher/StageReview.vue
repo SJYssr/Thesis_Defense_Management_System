@@ -18,7 +18,7 @@
               <strong>提交原件</strong>
               <div>
                 <el-button v-if="(current.current_version || 0) >= 1" link type="primary" @click="diffVisible = true">
-                  版本对比（{{ current.current_version }}）
+                  {{ current.current_version > 1 ? '版本对比' : '提交记录' }}（{{ current.current_version }}）
                 </el-button>
                 <el-button v-if="!current.file && !current.file_draft" link :loading="exportingDocx" @click="exportCurrentDocx">
                   导出 Word

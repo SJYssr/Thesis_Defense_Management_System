@@ -135,6 +135,58 @@ class StageFilesTest(unittest.TestCase):
         self.stage.review(self.db, v2["id"], 21, "TEACHER", teacher_profile_id=1, decision="approve", expected_version=2)
         self.assertEqual([row.id for row in approved_report_files(self.db, cycle)], [new_file.id])
 
+    def test_word_changes_before_and_after_resubmission(self):
+        def word(*paragraphs):
+            document = Document()
+            for paragraph in paragraphs:
+                document.add_paragraph(paragraph)
+            data = io.BytesIO()
+            document.save(data)
+            return self.upload(data.getvalue(), "开题报告.docx")
+
+        v1 = self.submit(word("一、背景", "取消旧流程", "实验采用两组检索方案。", "三、进度"))
+        self.stage.student_withdraw(self.db, 1, STUDENT.id, expected_draft=v1["draft_key"])
+        draft = word("一、背景", "实验采用四组检索方案。", "另做语音测试", "三、进度")
+        for stale in (None, v1["draft_key"]):
+            with self.assertRaises(BusinessException):
+                self.stage.student_diff(self.db, 1, 1, 0, expected_draft=stale, aligned=True)
+        pending = self.stage.student_diff(self.db, 1, 1, 0, expected_draft=draft["draft_key"], aligned=True)
+        self.assertEqual(pending["changed_fields_count"], 1)
+        lines = pending["fields"][0]["lines"]
+        self.assertEqual([line["op"] for line in lines], ["equal", "remove", "modify", "add", "equal"])
+        self.assertEqual(lines[2]["edits"], [(4, 5, 4, 5)])
+        self.assertEqual(lines[2]["before"], "实验采用两组检索方案。")
+        self.assertEqual(lines[2]["text"], "实验采用四组检索方案。")
+        self.assertEqual(len(self.stage.report_versions(self.db, draft["id"])), 1)
+        with self.assertRaises(ResourceNotFoundException):
+            self.stage.diff_versions(self.db, draft["id"], 1, 0, aligned=True)
+        with self.assertRaises(ResourceNotFoundException):
+            self.stage.get_for_review(self.db, draft["id"], MEMBER.profile_id)
+        v2 = self.submit(draft)
+        with self.assertRaises(ConflictException):
+            self.stage.student_diff(self.db, 1, 1, 0, expected_draft=draft["draft_key"], aligned=True)
+        with self.assertRaises(BusinessException):
+            self.stage.diff_versions(self.db, v2["id"], 2, 2, aligned=True)
+        reviewed = self.stage.get_for_review(self.db, v2["id"], TEACHER.profile_id)
+        diff = self.stage.diff_versions(self.db, reviewed.report.id, 1, 2, aligned=True)
+        self.assertEqual(diff["fields"], pending["fields"])
+
+    def test_comparison_reads_beyond_preview_without_changing_rag_snapshot(self):
+        from app.shared.report_preview import TEXT_LIMIT
+
+        start = "同一份正文" * (TEXT_LIMIT // 5 + 1)
+        v1 = self.submit(self.upload((start + "第一版末尾").encode()))
+        self.stage.student_withdraw(self.db, 1, STUDENT.id, expected_draft=v1["draft_key"])
+        self.submit(self.upload((start + "第二版末尾").encode()))
+        self.assertEqual(len(self.stage.get_report(self.db, 1).file_text), TEXT_LIMIT)
+        result = self.stage.diff_versions(self.db, v1["id"], 1, 2, aligned=True)
+        self.assertFalse(result["truncated"])
+        self.assertIsNone(result["warning"])
+        line = result["fields"][0]["lines"][0]
+        self.assertEqual(line["before"], start + "第一版末尾")
+        self.assertEqual(line["text"], start + "第二版末尾")
+        self.assertEqual(len(self.stage.get_report(self.db, 1).file_text), TEXT_LIMIT)
+
     def test_examiner_needs_assignment_and_cannot_read_blind_original(self):
         pending = self.submit(self.upload())
         file = self.db.get(SysFile, pending["file"]["file_id"])

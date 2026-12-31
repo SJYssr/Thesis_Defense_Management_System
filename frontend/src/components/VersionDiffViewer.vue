@@ -1,189 +1,175 @@
 <script setup lang="ts">
-import FileDownload from './FileDownload.vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { Right } from '@element-plus/icons-vue'
 import { stageApi } from '@/api/business'
-import { formatDateTime } from '@/utils/datetime'
+import { currentSessionGeneration } from '@/api/session'
+import { formatDateMinute } from '@/utils/datetime'
+import type { ReportFile } from '@/types/api'
+import type { Version, VersionDiff } from '@/utils/documentDiff'
+import DocumentDiff from './DocumentDiff.vue'
+import FileDownload from './FileDownload.vue'
 
 const props = defineProps<{
   modelValue: boolean
   stage: string
   role: 'student' | 'teacher' | 'admin'
   reportId?: number | null
+  draftFile?: ReportFile
+  draftKey?: string
 }>()
-const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
-
+const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const loading = ref(false)
-const versions = ref<any[]>([])
-const fromV = ref<number | null>(null)
-const toV = ref<number | null>(null)
-const onlyChanged = ref(true)
-const diffData = ref<any>(null)
-
-let request = 0
 const error = ref(false)
-const selectedFiles = computed(() => versions.value.filter(v => v.file &&
-  (versions.value.length === 1 || v.version_no === fromV.value || v.version_no === toV.value)))
-const visibleFields = computed(() => {
-  const list = diffData.value?.fields || []
-  return onlyChanged.value ? list.filter((f: any) => f.changed) : list
-})
+const versions = shallowRef<Version[]>([])
+const selected = ref<number[]>([])
+const diff = shallowRef<VersionDiff>()
+const pair = computed(() => selected.value.map(id => versions.value.find(v => v.version_no === id)!))
+const label = (item: Version) => item.draft ? '当前草稿' : `第 ${item.version_no} 版`
+const owner = currentSessionGeneration()
+let active: AbortController | undefined
 
-async function loadVersions() {
-  const ticket = ++request
-  versions.value = []
+function begin() {
+  active?.abort()
+  const request = new AbortController()
+  active = request
   error.value = false
   loading.value = true
-  diffData.value = null
+  diff.value = undefined
+  return request.signal
+}
+
+function current(signal: AbortSignal) {
+  return !signal.aborted && owner === currentSessionGeneration()
+}
+
+async function loadVersions() {
+  const signal = begin()
+  selected.value = []
+  versions.value = []
   try {
-    let res: any
-    if (props.role === 'student') res = await stageApi.versions(props.stage)
-    else if (props.role === 'admin' && props.reportId) res = await stageApi.adminVersions(props.stage, props.reportId)
-    else if (props.reportId) res = await stageApi.teacherVersions(props.stage, props.reportId)
-    if (ticket !== request) return
-    versions.value = res?.data || []
-    if (versions.value.length >= 2) {
-      toV.value = versions.value[0].version_no
-      fromV.value = versions.value[1].version_no
-      await loadDiff()
+    const { role, stage, reportId, draftFile } = props
+    if (role !== 'student' && !reportId) return
+    const res = role === 'student' ? await stageApi.versions(stage, signal)
+      : role === 'admin' ? await stageApi.adminVersions(stage, reportId!, signal)
+      : await stageApi.teacherVersions(stage, reportId!, signal)
+    if (!current(signal)) return
+    const items: Version[] = [...res.data]
+    if (role === 'student' && draftFile && items[0]?.file?.file_id !== draftFile.file_id) {
+      items.unshift({ version_no: 0, file: draftFile, draft: true })
     }
+    versions.value = items
+    selected.value = items.slice(0, 2).reverse().map(v => v.version_no)
+    if (selected.value.length === 2) await loadDiff()
   } catch {
-    if (ticket === request) error.value = true
+    if (current(signal)) error.value = true
   } finally {
-    if (ticket === request) loading.value = false
+    if (current(signal)) loading.value = false
   }
 }
 
 async function loadDiff() {
-  if (!fromV.value || !toV.value) return
-  const ticket = ++request
-  error.value = false
-  diffData.value = null
-  loading.value = true
+  const [from, to] = selected.value
+  const { role, stage, reportId } = props
+  if (from == null || to == null || from === to || (role !== 'student' && !reportId)) return
+  const signal = begin()
   try {
-    let res: any
-    if (props.role === 'student') res = await stageApi.studentDiff(props.stage, fromV.value, toV.value)
-    else if (props.role === 'admin' && props.reportId) res = await stageApi.adminDiff(props.stage, props.reportId, fromV.value, toV.value)
-    else if (props.reportId) res = await stageApi.teacherDiff(props.stage, props.reportId, fromV.value, toV.value)
-    if (ticket === request) diffData.value = res?.data || null
+    const res = role === 'student' ? await stageApi.studentDiff(stage, from, to, props.draftKey, signal)
+      : role === 'admin' ? await stageApi.adminDiff(stage, reportId!, from, to, signal)
+      : await stageApi.teacherDiff(stage, reportId!, from, to, signal)
+    if (current(signal)) diff.value = res.data
   } catch {
-    if (ticket === request) error.value = true
+    if (current(signal)) error.value = true
   } finally {
-    if (ticket === request) loading.value = false
+    if (current(signal)) loading.value = false
   }
 }
 
-watch(
-  () => [props.modelValue, props.reportId, props.stage],
-  ([open]) => {
-    if (open) void loadVersions()
-    else { ++request; versions.value = []; diffData.value = null }
-  },
-)
-onBeforeUnmount(() => { ++request })
+function choose(side: number, version: number) {
+  // 右侧始终是较新版，新增和删除的方向不随选择顺序颠倒。
+  const pick = [selected.value[1 - side], version]
+  selected.value = versions.value.filter(v => pick.includes(v.version_no)).reverse().map(v => v.version_no)
+  void loadDiff()
+}
+
+watch(() => [props.modelValue, props.reportId, props.stage, props.role, props.draftKey], () => {
+  if (props.modelValue) void loadVersions()
+  else {
+    active?.abort()
+    selected.value = []
+    versions.value = []
+    diff.value = undefined
+  }
+}, { immediate: true })
+onBeforeUnmount(() => active?.abort())
 </script>
 
 <template>
-  <el-dialog
-    :model-value="modelValue"
-    title="提交记录与版本对比"
-    width="min(820px, 96vw)"
-    append-to-body
-    destroy-on-close
-    @update:model-value="emit('update:modelValue', $event)"
-  >
-    <div v-loading="loading" class="diff-shell">
-      <div v-if="error" role="status">记录读取失败。<el-button type="primary" link @click="loadVersions">重试</el-button></div>
-      <div v-for="v in selectedFiles" :key="v.id" class="version-original">
-        <strong>第 {{ v.version_no }} 版</strong>
-        <span>{{ v.file.original_name }} · {{ formatDateTime(v.submitted_at) }}</span>
-        <FileDownload :file-id="v.file.file_id" :filename="v.file.original_name" />
-      </div>
-      <div v-if="versions.length < 2 && !loading && !selectedFiles.length && !error" class="diff-empty">
-        <el-empty description="暂无可对比的版本" />
-      </div>
-      <template v-if="versions.length >= 2">
-        <div class="diff-bar">
-          <div class="diff-selects">
-            <span class="lbl">对比基准</span>
-            <el-select v-model="fromV" aria-label="对比基准" size="small" style="width: 120px" @change="loadDiff">
-              <el-option v-for="v in versions" :key="v.version_no" :label="`v${v.version_no}`" :value="v.version_no" />
-            </el-select>
-            <span class="arrow">→</span>
-            <span class="lbl">目标版本</span>
-            <el-select v-model="toV" aria-label="目标版本" size="small" style="width: 120px" @change="loadDiff">
-              <el-option v-for="v in versions" :key="v.version_no" :label="`v${v.version_no}`" :value="v.version_no" />
-            </el-select>
+  <el-dialog :model-value="modelValue" :title="versions.length === 1 ? '提交记录' : '全文版本对比'"
+    class="version-dialog" width="min(1320px, 96vw)" top="4vh" append-to-body destroy-on-close
+    @update:model-value="emit('update:modelValue', $event)">
+    <div class="diff-shell" :aria-busy="loading">
+      <div class="pair" :class="{ single: pair.length === 1 }">
+        <section v-for="(version, side) in pair" :key="side" class="version">
+          <div class="title">
+            <template v-if="pair.length === 2">
+              <span>{{ side === 0 ? '原版本' : '新版本' }}</span>
+              <el-select :model-value="version.version_no" :aria-label="side === 0 ? '对比基准' : '目标版本'"
+                @change="choose(side, $event)">
+                <el-option v-for="v in versions" :key="v.version_no" :label="label(v)" :value="v.version_no"
+                  :disabled="v.version_no === selected[1 - side]">
+                  {{ label(v) }}　{{ formatDateMinute(v.submitted_at || v.file?.uploaded_at) }}
+                </el-option>
+              </el-select>
+            </template>
+            <strong v-else>{{ label(version) }}</strong>
+            <time>{{ formatDateMinute(version.submitted_at || version.file?.uploaded_at) }}</time>
           </div>
-          <div class="diff-meta">
-            <el-checkbox v-model="onlyChanged">仅看有变更字段（{{ diffData?.changed_fields_count ?? 0 }}）</el-checkbox>
+          <div v-if="version.file" class="original">
+            <span :title="version.file.original_name">{{ version.file.original_name }}</span>
+            <FileDownload :key="version.file.file_id" :file-id="version.file.file_id" :filename="version.file.original_name" />
           </div>
-        </div>
-
-        <div v-if="diffData" class="diff-time-row">
-          <span>v{{ diffData.from_version }} 提交于 {{ formatDateTime(diffData.from_submitted_at) }}</span>
-          <span>v{{ diffData.to_version }} 提交于 {{ formatDateTime(diffData.to_submitted_at) }}</span>
-        </div>
-
-        <p v-if="selectedFiles.length" class="diff-note">只比较提取到的文字与文件名。图表和排版请打开原件核对。</p>
-        <el-empty v-if="diffData && !visibleFields.length"
-          :description="selectedFiles.length ? '可提取的文字与文件名一致' : '所选两个版本内容完全一致'" />
-
-        <div v-else class="diff-list">
-          <section v-for="f in visibleFields" :key="f.field" class="diff-card">
-            <header class="diff-card-head">
-              <strong>{{ f.label }}</strong>
-              <span class="diff-badge" :class="f.changed ? 'changed' : 'same'">{{ f.changed ? '有改动' : '无变化' }}</span>
-            </header>
-            <div class="diff-lines">
-              <div
-                v-for="(line, idx) in f.lines"
-                :key="idx"
-                class="diff-line"
-                :class="`op-${line.op}`"
-              >
-                <span class="diff-mark">{{ line.op === 'add' ? '+' : line.op === 'remove' ? '-' : ' ' }}</span>
-                <span class="diff-text">{{ line.text || ' ' }}</span>
-              </div>
-              <div v-if="!f.lines.length" class="diff-line op-equal">
-                <span class="diff-mark"> </span>
-                <span class="diff-text">（空）</span>
-              </div>
-            </div>
-          </section>
-        </div>
-      </template>
+          <div v-else class="original">在线填写的报告</div>
+        </section>
+        <el-icon v-if="pair.length === 2" class="arrow"><Right /></el-icon>
+      </div>
+      <div v-if="error" class="empty" role="status">
+        {{ versions.length ? '对比失败，请核对版本后重试。' : '提交记录读取失败。' }}
+        <el-button type="primary" link @click="versions.length ? loadDiff() : loadVersions()">重试</el-button>
+      </div>
+      <el-skeleton v-else-if="loading" :rows="3" class="empty" aria-label="正在读取版本" />
+      <p v-else-if="!versions.length" class="empty">暂无提交记录。</p>
+      <p v-else-if="versions.length === 1" class="empty">目前只有一版，提交下一版后可以对比。</p>
+      <DocumentDiff v-else-if="diff" :diff="diff" :labels="pair.map(label)" :versions="pair" />
     </div>
   </el-dialog>
 </template>
 
 <style scoped>
-.version-original { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; padding: 10px; background: var(--gx-surface-subtle); margin-bottom: 12px; border-radius: 6px; }
-.version-original > span:first-of-type { flex: 1; overflow-wrap: anywhere; }
-.diff-note { font-size: 13px; color: var(--gx-text-body); }
-.diff-shell { min-height: 220px; }
-.diff-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--gx-border); margin-bottom: 10px; }
-.diff-selects { display: flex; align-items: center; gap: 8px; }
-@media (max-width: 540px) {
-  .diff-selects { display: grid; grid-template-columns: auto minmax(0, 1fr); width: 100%; }
-  .diff-selects .arrow { display: none; }
-  .diff-selects :deep(.el-select) { width: 100% !important; }
-  .diff-time-row { flex-direction: column; gap: 6px; }
-  .version-original > span:first-of-type { flex-basis: 100%; }
+.diff-shell { display: flex; flex-direction: column; max-height: calc(92dvh - 112px); color: var(--gx-text-body); font-size: 14px; }
+.pair { flex-shrink: 0; display: grid; grid-template-columns: minmax(0, 1fr) 58px minmax(0, 1fr); align-items: center; }
+.pair.single { grid-template-columns: 1fr; }
+.version { display: grid; gap: 8px; min-width: 0; }
+.title, .original { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.title { flex-wrap: wrap; color: var(--gx-text-main); font-weight: 550; }
+.title .el-select { width: 124px; }
+.title time { font-size: 13px; color: var(--gx-text-sub); font-variant-numeric: tabular-nums; font-weight: 400; }
+.original { font-size: 13px; justify-content: space-between; }
+.original > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.original > span:last-child { flex: none; }
+.arrow { grid-column: 2; grid-row: 1; justify-self: center; color: var(--gx-text-sub); font-size: 19px; }
+.empty { padding: 24px 0 12px; margin: 0; text-align: center; }
+@media (max-width: 700px) {
+  .diff-shell { max-height: calc(90dvh - 88px); }
+  .pair { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .arrow { display: none; }
+  .version + .version { padding-top: 10px; border-top: 1px solid var(--gx-border); }
+  .title .el-select { width: 110px; }
+  .title time { font-size: 12px; }
+  .version { gap: 4px; }
+  .title { gap: 6px; }
 }
-.lbl { font-size: 12.5px; color: var(--gx-text-body); }
-.arrow { color: var(--gx-text-sub); font-weight: 600; }
-.diff-time-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--gx-text-sub); margin-bottom: 12px; }
-.diff-list { display: flex; flex-direction: column; gap: 12px; max-height: 60vh; overflow-y: auto; }
-.diff-card { flex: none; border: 1px solid var(--gx-border); border-radius: 8px; overflow: hidden; }
-.diff-card-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; background: var(--gx-surface-subtle); border-bottom: 1px solid var(--gx-border); font-size: 13px; color: var(--gx-text-main); }
-.diff-badge { font-size: 11px; padding: 1px 8px; border-radius: 5px; font-weight: 500; }
-.diff-badge.changed { color: var(--gx-warning); background: var(--gx-warning-bg); }
-.diff-badge.same { color: var(--gx-text-sub); background: var(--gx-surface-subtle); }
-.diff-lines { font-family: var(--gx-mono); font-size: 12.5px; line-height: 1.65; }
-.diff-line { display: flex; gap: 8px; padding: 2px 12px; white-space: pre-wrap; word-break: break-word; }
-.diff-mark { width: 14px; flex-shrink: 0; font-weight: 700; user-select: none; }
-.diff-text { flex: 1; min-width: 0; }
-.op-add { background: #ecfdf5; color: #065f46; }
-.op-remove { background: var(--gx-danger-bg); color: #991b1b; text-decoration: line-through; }
-.op-equal { background: #fff; color: var(--gx-text-body); }
+@media (max-height: 620px) {
+  .diff-shell { max-height: none; }
+  .diff-shell :deep(.panes) { max-height: 65dvh; }
+}
 </style>
