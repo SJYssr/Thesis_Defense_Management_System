@@ -11,9 +11,9 @@ from app.core.exceptions import BusinessException, ResourceNotFoundException
 from app.models.business import GraduationMaterial, GraduationMaterialFile, GraduationMaterialVersion
 from app.models.system import SysFile
 from app.models.user import StudentProfile
-from app.shared.report_files import comparison_text, describe
+from app.shared.report_files import describe
 from app.shared.upload_policy import REPORT_EXTENSIONS
-from app.shared.version_diff import compare_fields
+from app.shared.version_diff import compare_files
 
 MATERIAL_TYPE_CN = {
     "THESIS": "毕业论文", "DESIGN": "毕业设计", "SOURCE_CODE": "源代码",
@@ -79,10 +79,4 @@ def compare_documents(db: Session, material: GraduationMaterial, from_file_id: i
         raise ResourceNotFoundException("所选材料版本不可用，请刷新后重新选择")
     if from_file_id >= to_file_id:
         raise BusinessException("请选择同一类材料的两个版本，按上传先后对比")
-    before, first_limited = comparison_text(old.file)
-    after, second_limited = comparison_text(new.file)
-    return compare_fields(
-        {"file_text": before, "file_name": old.file.original_name},
-        {"file_text": after, "file_name": new.file.original_name},
-        truncated=first_limited or second_limited,
-    )
+    return compare_files(old.file, new.file)

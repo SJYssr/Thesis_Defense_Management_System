@@ -131,6 +131,11 @@ def make_student_router(cfg: StageConfig, path: str) -> APIRouter:
     def versions(user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
         return ResponseUtil.success(engine.student_versions(db, user.profile_id))
 
+    @router.get("/draft-diff")
+    def draft_diff(expected_draft: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+                   user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+        return ResponseUtil.success(engine.student_draft_diff(db, user.profile_id, expected_draft))
+
     @router.get("/diff")
     def diff(from_v: int = Query(..., ge=1), to_v: int = Query(..., ge=0),
              user: CurrentUser = Depends(require_student), db: Session = Depends(get_db),

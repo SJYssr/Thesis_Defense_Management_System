@@ -51,8 +51,12 @@ const versionState = ref<'loading' | 'ready' | 'error'>('loading')
 const diffVisible = ref(false)
 const newDraft = computed(() => {
   const report = view.value
-  if (report?.status !== 'DRAFT' || !report.file || !report.current_version) return
+  if (report?.status !== 'DRAFT' || !report.file || !(report.current_version || report.previous_draft)) return
   if (report.file.file_id !== versions.value[0]?.file?.file_id) return report.file
+})
+const compareLabel = computed(() => {
+  if (view.value?.previous_draft) return '对比两份草稿'
+  return newDraft.value ? '与上版对比' : '对比历史版本'
 })
 const failed = ref(false)
 const exporting = ref(false)
@@ -103,12 +107,14 @@ async function loadView(background = false) {
     const { data } = await stageApi.view(stage)
     if (!active() || request !== viewRequest) return
     if (background && view.value?.draft_key === data.draft_key &&
+        view.value?.previous_draft?.file_id === data.previous_draft?.file_id &&
         data.edit_block_reason === view.value?.edit_block_reason &&
         data.submission_block?.message === view.value?.submission_block?.message) return
     if (view.value?.cycle_id !== data.cycle_id) {
       versions.value = []
       diffVisible.value = false
     }
+    if (view.value?.previous_draft && !data.previous_draft) diffVisible.value = false
     view.value = data
     failed.value = false
     if (data.current_version) await loadVersions()
@@ -188,7 +194,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
     </div>
     <div class="stage-actions">
       <el-button v-if="!failed && (newDraft || view?.current_version >= 2)" :disabled="!!operation" @click="diffVisible = true">
-        {{ newDraft ? '与上版对比' : '对比历史版本' }}
+        {{ compareLabel }}
       </el-button>
       <ReportTemplateButton v-if="stage === 'opening'" kind="opening" />
     </div>
@@ -268,7 +274,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
       </template>
     </section>
     <div class="stage-insights">
-      <MaterialStatus :view="view" :label="label" :teacher="teacher" @compare="diffVisible = true" :failed="failed" :versions="versions" :version-state="versionState" :has-draft="!!newDraft"
+      <MaterialStatus :view="view" :label="label" :teacher="teacher" @compare="diffVisible = true" :failed="failed" :versions="versions" :version-state="versionState" :compare-label="newDraft || view?.current_version >= 2 ? compareLabel : undefined"
         :history="view?.review_history" @retry-versions="loadVersions" />
       <AiSuggestion v-if="canUpload && view.file && view.has_file_text && !operation" scene="stage_precheck"
         title="报告预审" :payload="{ stage, report_id: view.id, version: view.current_version, file_id: view.file.file_id }"
@@ -290,7 +296,7 @@ onBeforeUnmount(() => { mounted = false; ++viewRequest; ++versionRequest })
       </AiSuggestion>
     </div>
     <VersionDiffViewer v-model="diffVisible" :stage="stage" role="student" :report-id="view?.id"
-      :draft-file="newDraft" :draft-key="view?.draft_key" />
+      :draft-file="newDraft" :previous-draft="view?.previous_draft" :draft-key="view?.draft_key" />
   </div>
 </template>
 

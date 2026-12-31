@@ -107,7 +107,7 @@ class MaterialComparisonTest(unittest.TestCase):
         left, right, manual = [f["file_id"] for f in combined["files"]]
         actual = data(router.student_material_diff(left, right, STUDENT, self.db))
         self.assertEqual(actual["fields"][0]["lines"][0]["op"], "modify")
-        with patch("app.modules.material.versions.comparison_text") as read:
+        with patch("app.shared.version_diff.comparison_text") as read:
             for a, b in [(right, manual), (right, right), (right, left), (left, 12345)]:
                 with self.assertRaises(BusinessException):
                     router.student_material_diff(a, b, STUDENT, self.db)

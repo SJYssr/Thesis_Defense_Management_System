@@ -66,6 +66,7 @@ def referenced_exists():
     from app.models.business import GraduationCycle, GraduationMaterial
     from app.models.system import SysFile
 
+    # previous_draft_file_id 仅供学生临时对照，ON DELETE SET NULL，不能延长过期草稿寿命。
     columns = [model.file_id for model in referencing_models()]
     columns.extend([GraduationCycle.weekly_draft_file_id, GraduationMaterial.plagiarism_report_file_id])
     return or_(*(select(1).where(column == SysFile.id).exists() for column in columns))

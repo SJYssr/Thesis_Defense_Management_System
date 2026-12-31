@@ -5,6 +5,8 @@ from collections.abc import Iterator, Sequence
 from difflib import SequenceMatcher
 from itertools import zip_longest
 
+from app.models.system import SysFile
+from app.shared.report_files import comparison_text
 from app.shared.report_preview import TEXT_LIMIT
 
 # 避免大篇幅改写或重复字符让精对齐退化为不受限的二次计算。
@@ -153,3 +155,14 @@ def compare_fields(old: dict, new: dict, *, labels: dict[str, str] | None = None
         "fields": result, "changed_fields_count": sum(f["changed"] for f in result),
         "warning": "".join(warnings) or None, "truncated": bool(truncated),
     }
+
+
+def compare_files(old: SysFile, new: SysFile) -> dict:
+    """调用方已核对两份原件的归属，正文与文件名一同返回。"""
+    before, first_limited = comparison_text(old)
+    after, second_limited = comparison_text(new)
+    return compare_fields(
+        {"file_text": before, "file_name": old.original_name},
+        {"file_text": after, "file_name": new.original_name},
+        truncated=first_limited or second_limited,
+    )

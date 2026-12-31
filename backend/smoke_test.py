@@ -1045,9 +1045,21 @@ for student_path, teacher_path, filename, raw in [
 ]:
     empty_form = workflow_call("GET", f"/student/{student_path}", s7)
     form = {"expected_draft": empty_form["draft_key"]}
+    if student_path == "opening-report":
+        first_draft = workflow_call("POST", f"/student/{student_path}", s7, data=form,
+                                    files={"file": (filename, report_docx("初步整理任务"))})
+        form = {"expected_draft": first_draft["draft_key"]}
     files = {"file": (filename, raw)}
     saved = workflow_call("POST", f"/student/{student_path}", s7, data=form, files=files)
     attachment_id = saved["file"]["file_id"]
+    if student_path == "opening-report":
+        temp_pair = workflow_call("GET", f"/student/{student_path}/draft-diff", s7,
+                                  params={"expected_draft": saved["draft_key"]})
+        check("连续上传未送审的同名草稿可直接读两版全文且不生成送审记录",
+              saved["previous_draft"] == first_draft["file"] and not saved["current_version"]
+              and [line["op"] for line in temp_pair["fields"][0]["lines"]] == ["equal", "equal", "modify"])
+        check("导师不能通过替换前的编号读取未送审草稿", client.get(
+            f"{BASE}/files/{first_draft['file']['file_id']}/preview", headers=auth(t1)).status_code == 403)
     scope = {"opening-report": "opening", "midterm": "midterm", "final-defense": "final"}[student_path]
     check_payload = {"source": scope, "file_id": attachment_id}
     report_layout = workflow_call("POST", "/ai/layout/check", s7, json=check_payload)

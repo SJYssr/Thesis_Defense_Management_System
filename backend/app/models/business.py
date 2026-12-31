@@ -141,6 +141,8 @@ class OpeningReport(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
+    previous_draft_file_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("sys_file.id", ondelete="SET NULL"), comment="首次送审前可临时对照的上一份草稿")
     file_text: Mapped[str | None] = mapped_column(Text, comment="原件提取文本，供预审和版本对照")
     student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
     cycle_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), unique=True, index=True)
@@ -182,6 +184,8 @@ class MidtermReport(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
+    previous_draft_file_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("sys_file.id", ondelete="SET NULL"), comment="首次送审前可临时对照的上一份草稿")
     file_text: Mapped[str | None] = mapped_column(Text, comment="原件提取文本，供预审和版本对照")
     student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
     cycle_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), unique=True, index=True)
@@ -218,6 +222,8 @@ class FinalDefense(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     file_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("sys_file.id"), index=True, comment="阶段报告原件")
+    previous_draft_file_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("sys_file.id", ondelete="SET NULL"), comment="首次送审前可临时对照的上一份草稿")
     file_text: Mapped[str | None] = mapped_column(Text, comment="原件提取文本，供预审和版本对照")
     student_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("student_profile.id"), index=True)
     cycle_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("graduation_cycle.id"), unique=True, index=True)

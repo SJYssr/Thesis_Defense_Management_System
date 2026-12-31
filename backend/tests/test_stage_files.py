@@ -101,6 +101,53 @@ class StageFilesTest(unittest.TestCase):
             self.stage.student_save(self.db, 1, DRAFT_PAYLOAD)
         self.assertEqual(self.stage.student_view(self.db, 1)["file"], second["file"])
 
+    def test_two_unsent_drafts_compare_only_for_student_until_first_submission(self):
+        first = self.upload("开头\n旧段落\n设两组实验\n结尾".encode())
+        self.assertIsNone(first["previous_draft"])
+        second = self.upload("开头\n设四组实验\n新增段落\n结尾".encode())
+        self.db.expire_all()
+        reloaded = self.stage.student_view(self.db, 1)
+        self.assertEqual(reloaded["previous_draft"], first["file"])
+        self.assertEqual(reloaded["current_version"], 0)
+        self.assertEqual(self.stage.student_versions(self.db, 1), [])
+        result = self.stage.student_draft_diff(self.db, 1, second["draft_key"])
+        body = result["fields"][0]["lines"]
+        self.assertEqual([row["op"] for row in body], ["equal", "remove", "modify", "add", "equal"])
+        self.assertEqual((body[2]["before"], body[2]["text"]), ("设两组实验", "设四组实验"))
+        with self.assertRaises(ConflictException):
+            self.stage.student_draft_diff(self.db, 1, first["draft_key"])
+        with self.assertRaises(ConflictException):
+            self.stage.student_draft_diff(self.db, OTHER.profile_id, second["draft_key"])
+        for version in (first, second):
+            with self.assertRaises(PermissionDeniedException):
+                ensure_file_access(self.db, TEACHER, self.db.get(SysFile, version["file"]["file_id"]))
+        third = self.upload("保留最后一版".encode())
+        self.assertEqual(third["previous_draft"], second["file"])
+        sent = self.submit(third)
+        self.assertIsNone(sent["previous_draft"])
+        self.assertEqual(len(self.stage.student_versions(self.db, 1)), 1)
+        with self.assertRaises(ResourceNotFoundException):
+            self.stage.student_draft_diff(self.db, 1, sent["draft_key"])
+        ensure_file_access(self.db, TEACHER, self.db.get(SysFile, third["file"]["file_id"]))
+        with self.assertRaises(PermissionDeniedException):
+            ensure_file_access(self.db, TEACHER, self.db.get(SysFile, second["file"]["file_id"]))
+
+    def test_previous_draft_can_expire_without_blocking_submission(self):
+        from app.tasks import file_gc
+
+        first = self.upload()
+        second = self.upload(b"changed")
+        old_id = first["file"]["file_id"]
+        self.db.get(SysFile, old_id).created_at = datetime.now() - timedelta(days=10)
+        self.db.commit()
+        with patch.object(file_gc, "storage", self.storage):
+            self.assertEqual(file_gc.collect(self.db, retention_days=7, dry_run=False)["deleted"], 1)
+        self.assertIsNone(self.db.get(SysFile, old_id))
+        self.assertIsNone(self.stage.student_view(self.db, 1)["previous_draft"])
+        with self.assertRaises(ResourceNotFoundException):
+            self.stage.student_draft_diff(self.db, 1, second["draft_key"])
+        self.assertEqual(self.submit(second)["current_version"], 1)
+
     def test_commit_failure_removes_new_bytes_and_keeps_last_draft(self):
         original = self.upload()
         with patch.object(self.db, "commit", side_effect=RuntimeError("commit")):

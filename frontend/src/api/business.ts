@@ -150,6 +150,8 @@ export const stageApi = {
   withdraw: (stage: string, expected: string) =>
     request.post(`${STAGE_API[stage].studentBase}/withdraw`, undefined, { params: { expected_draft: expected } }),
   versions: (stage: string, signal?: AbortSignal) => request.get(`${STAGE_API[stage].studentBase}/versions`, { signal }),
+  draftDiff: (stage: string, expected_draft: string, signal: AbortSignal) =>
+    request.get(`${STAGE_API[stage].studentBase}/draft-diff`, { params: { expected_draft }, signal }),
   studentDiff: (stage: string, from_v: number, to_v: number, expected_draft?: string, signal?: AbortSignal) =>
     request.get(`${STAGE_API[stage].studentBase}/diff`, { params: { from_v, to_v, aligned: true, expected_draft }, signal }),
   studentExportDocx: (stage: string) =>

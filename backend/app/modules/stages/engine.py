@@ -42,7 +42,7 @@ from app.shared import state_machine as sm
 from app.shared.progress import ProgressService
 from app.shared.report_files import comparison_text, describe
 from app.shared.review_list import review_page
-from app.shared.version_diff import compare_fields
+from app.shared.version_diff import compare_fields, compare_files
 from app.shared.workflow import GraduationWorkflowService
 
 log = logging.getLogger("app.stages")
@@ -214,6 +214,30 @@ class StageEngine:
         db.commit()
         return result
 
+    def _previous_draft(self, db: Session, report) -> SysFile | None:
+        if (not report or report.status != "DRAFT" or report.current_version or
+                not report.previous_draft_file_id or not report.file_id):
+            return None
+        return db.scalar(
+            select(SysFile).join(StudentProfile, StudentProfile.user_id == SysFile.uploader_id)
+            .where(StudentProfile.id == report.student_id, SysFile.id == report.previous_draft_file_id,
+                   SysFile.id < report.file_id, SysFile.deleted_at.is_(None), SysFile.business_type.is_(None),
+                   SysFile.business_id.is_(None))
+        )
+
+    def student_draft_diff(self, db: Session, student_id: int, expected_draft: str) -> dict:
+        cycle, report = self._cycle_report(db, student_id)
+        if not report or self._draft_key(student_id, cycle, report) != expected_draft:
+            raise ConflictException("材料已更新，请刷新后重新选择版本")
+        before = self._previous_draft(db, report)
+        if not before:
+            raise ResourceNotFoundException("上一份未送审草稿已不可用，请刷新页面")
+        after = db.get(SysFile, report.file_id)
+        if (not after or after.deleted_at or after.uploader_id != before.uploader_id or
+                after.business_type != "STAGE_" + self.cfg.stage.value or after.business_id != report.id):
+            raise ResourceNotFoundException("当前草稿不可用，请刷新页面")
+        return compare_files(before, after)
+
     def student_view(self, db: Session, student_id: int) -> dict:
         cycle, report = self._cycle_report(db, student_id)
         status = report.status if report is not None else "NOT_SUBMITTED"
@@ -240,6 +264,7 @@ class StageEngine:
         data["title"] = getattr(report, "title", None)
         revision = revision_for(db, self.cfg, report) if editable else None
         return {
+            "previous_draft": describe(self._previous_draft(db, report)),
             "file": describe(db.get(SysFile, report.file_id)) if report.file_id else None,
             "has_file_text": bool(report.file_text),
             "revision": revision.public() if revision else None,
@@ -322,6 +347,7 @@ class StageEngine:
         # 状态 / 版本号 / submitted_at / 留痕统一由状态机处理(§3 原则 1)
         sm.transition(db, self.entity, report, "submit", Actor.student(student_id, user_id))
 
+        report.previous_draft_file_id = None
         # 版本快照: 不覆盖历史材料
         db.add(self.submission_version(report))
         db.flush()

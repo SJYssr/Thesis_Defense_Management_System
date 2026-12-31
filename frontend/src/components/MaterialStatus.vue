@@ -9,7 +9,7 @@ defineProps<{
   teacher?: string
   failed?: boolean
   versions?: any[]
-  hasDraft?: boolean
+  compareLabel?: string
   versionState?: 'loading' | 'ready' | 'error'
   history?: any[]
 }>()
@@ -48,7 +48,7 @@ defineEmits<{ retryVersions: []; compare: [] }>()
     <section v-if="!failed && view && (versions || history?.length)" class="page-card">
       <header>
         <h2>提交历史</h2>
-        <el-button v-if="versions && (hasDraft || view.current_version >= 2)" link type="primary" @click="$emit('compare')">{{ hasDraft ? '与上版对比' : '对比版本' }}</el-button>
+        <el-button v-if="versions && compareLabel" link type="primary" @click="$emit('compare')">{{ compareLabel }}</el-button>
       </header>
       <template v-if="versions">
         <el-skeleton v-if="versionState === 'loading'" :rows="1" aria-label="正在读取版本" aria-busy="true" />

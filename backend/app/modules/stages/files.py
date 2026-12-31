@@ -60,4 +60,7 @@ def upload_report(db: Session, engine: StageEngine, user, file: UploadFile, expe
         if previous_id and not db.scalar(select(cfg.version_model.id).where(
                 cfg.version_model.file_id == previous_id).limit(1)):
             release_draft(db, previous_id, record.business_type, report.id)
+            if not report.current_version:
+                # 首次送审前仅保留上一份草稿的临时指向，原件依旧按原有期限清理。
+                report.previous_draft_file_id = previous_id
         return engine._save_result(db, student_id)

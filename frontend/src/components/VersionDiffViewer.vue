@@ -15,6 +15,7 @@ const props = defineProps<{
   role: 'student' | 'teacher' | 'admin'
   reportId?: number | null
   draftFile?: ReportFile
+  previousDraft?: ReportFile | null
   draftKey?: string
   materialGroup?: DocumentGroup
 }>()
@@ -25,8 +26,11 @@ const versions = shallowRef<Version[]>([])
 const selected = ref<number[]>([])
 const diff = shallowRef<VersionDiff>()
 const pair = computed(() => selected.value.map(id => versions.value.find(v => v.version_no === id)!))
-const label = (item: Version) => item.version_no === 0
-  ? '当前草稿' : `第 ${item.version_no} 版${item.draft ? ' · 草稿' : ''}`
+function label(item: Version) {
+  if (item.version_no === -1) return '上次草稿'
+  if (item.version_no === 0) return '当前草稿'
+  return `第 ${item.version_no} 版${item.draft ? ' · 草稿' : ''}`
+}
 const owner = currentSessionGeneration()
 let active: AbortController | undefined
 
@@ -54,6 +58,8 @@ async function loadVersions() {
     let items: Version[]
     if (materialGroup) {
       items = [...materialGroup.versions]
+    } else if (role === 'student' && draftFile && props.previousDraft) {
+      items = [{ version_no: -1, file: props.previousDraft, draft: true }]
     } else {
       const res = role === 'student' ? await stageApi.versions(stage, signal)
         : role === 'admin' ? await stageApi.adminVersions(stage, reportId!, signal)
@@ -81,7 +87,9 @@ async function loadDiff() {
   const signal = begin()
   try {
     let result: VersionDiff
-    if (props.materialGroup) {
+    if (role === 'student' && from === -1 && props.draftKey) {
+      result = (await stageApi.draftDiff(stage, props.draftKey, signal)).data
+    } else if (props.materialGroup) {
       const [left, right] = pair.value
       if (!left?.file || !right?.file || role === 'admin') throw new Error('所选材料不可用')
       const a = left.file.file_id, b = right.file.file_id
@@ -112,7 +120,7 @@ function choose(side: number, version: number) {
 // 页面后台刷新时可能返回同一组新对象。只有实际版本变化才重读，避免打断阅读。
 const fileListKey = computed(() => props.materialGroup?.versions.map(v => [v.file.file_id, v.draft].join('-')).join(','))
 watch([() => props.modelValue, () => props.reportId, () => props.stage, () => props.role,
-  () => props.draftKey, fileListKey], () => {
+  () => props.draftKey, () => props.previousDraft?.file_id, fileListKey], () => {
   if (props.modelValue) void loadVersions()
   else {
     active?.abort()
@@ -132,7 +140,7 @@ onBeforeUnmount(() => active?.abort())
       <div class="pair" :class="{ single: pair.length === 1 }">
         <section v-for="(version, side) in pair" :key="side" class="version">
           <div class="title">
-            <template v-if="pair.length === 2">
+            <template v-if="versions.length > 2">
               <span>{{ side === 0 ? '原版本' : '新版本' }}</span>
               <el-select :model-value="version.version_no" :class="{ wide: materialGroup && version.draft }" :aria-label="side === 0 ? '对比基准' : '目标版本'"
                 @change="choose(side, $event)">
