@@ -37,6 +37,8 @@
             </div>
 
             <div class="sec-title"><i class="sec-icon cyan" />提交材料</div>
+            <MaterialCompare v-for="group in current.comparison_groups" :key="current.id + '-' + group.material_type"
+              :group="group" :material-id="current.id" role="teacher" :disabled="reviewing" />
             <div v-if="(current.files || []).length" class="file-list">
               <div v-for="f in current.files" :key="f.id" class="file-item">
                 <span class="file-badge" :class="fileBadgeClass(f)">{{ fileExt(f).slice(0, 4).toUpperCase() || 'FILE' }}</span>
@@ -74,6 +76,7 @@
 import ReviewQueue from '@/components/ReviewQueue.vue'
 import { useReviewTarget } from '@/utils/useReviewTarget'
 import FileDownload from '@/components/FileDownload.vue'
+import MaterialCompare from '@/components/MaterialCompare.vue'
 import { computed, onMounted, ref } from 'vue'
 import SubmissionChanged from '@/components/SubmissionChanged.vue'
 import { Download } from '@element-plus/icons-vue'

@@ -10,6 +10,11 @@ export interface Version {
   file?: ReportFile | null
   draft?: boolean
 }
+export interface DocumentGroup {
+  material_type: string
+  label: string
+  versions: (Version & { file: ReportFile })[]
+}
 interface Line {
   op: Operation
   text: string

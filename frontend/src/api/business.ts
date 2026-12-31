@@ -189,6 +189,10 @@ export const stageApi = {
 // ---------- 毕业材料 ----------
 export const materialApi = {
   mine: () => request.get('/student/material'),
+  studentDiff: (from_file_id: number, to_file_id: number, signal: AbortSignal) =>
+    request.get('/student/material/diff', { params: { from_file_id, to_file_id }, signal }),
+  teacherDiff: (id: number, from_file_id: number, to_file_id: number, signal: AbortSignal) =>
+    request.get(`/teacher/materials/${id}/diff`, { params: { from_file_id, to_file_id }, signal }),
   uploadFile: (file: File, material_type: string, business?: { business_type?: string; business_id?: number }, cycleId?: number) => {
     const form = new FormData()
     form.append('file', file)

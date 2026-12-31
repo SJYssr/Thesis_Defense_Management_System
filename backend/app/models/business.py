@@ -273,6 +273,17 @@ class GraduationMaterialFile(Base, TimestampMixin):
     material_type: Mapped[str] = mapped_column(String(32), comment="THESIS/DESIGN/SOURCE_CODE/MANUAL/VIDEO/OTHER")
 
 
+class GraduationMaterialVersion(Base):
+    """保留首次送审时的文档关联，撤回换件后仍可对照，未送审附件不留历史。"""
+
+    __tablename__ = "graduation_material_version"
+
+    material_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("graduation_material.id"), primary_key=True)
+    file_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("sys_file.id"), primary_key=True, index=True)
+    material_type: Mapped[str] = mapped_column(String(32))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class GraduationProcess(Base, TimestampMixin):
     """流程进度: 每个学年流程实例(cycle)一条, 记录阶段/进度/风险."""
 

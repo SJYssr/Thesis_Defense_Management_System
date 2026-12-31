@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import PermissionDeniedException
 from app.models.ai import AIDocument
-from app.models.business import GraduationMaterialFile
+from app.models.business import GraduationMaterial, GraduationMaterialFile, GraduationMaterialVersion
 from app.models.defense import ArchiveConsent, DefenseAssignment, DefenseExaminer
 from app.models.enums import ConsentVisibility
 from app.models.system import SysFile
@@ -95,8 +95,6 @@ def ensure_file_access(db: Session, user, file: SysFile) -> None:
         select(GraduationMaterialFile).where(GraduationMaterialFile.file_id == file.id)
     ).scalars().first()
     if mf is not None:
-        from app.models.business import GraduationMaterial
-
         material = db.get(GraduationMaterial, mf.material_id)
         if material is not None:
             owner_student_id = material.student_id
@@ -107,10 +105,22 @@ def ensure_file_access(db: Session, user, file: SysFile) -> None:
             if user.role == "TEACHER" and user.profile_id == material.teacher_id:
                 return  # 指导教师
 
-    from app.models.business import GraduationMaterial as _GM
+    # 从当前清单移除的送审原件仍可供所属导师核对。历史件不作为评委或成果库授权依据。
+    if user.role == "TEACHER" and user.profile_id is not None:
+        from app.models.user import StudentProfile
+
+        historical = db.scalar(
+            select(GraduationMaterialVersion.file_id)
+            .join(GraduationMaterial, GraduationMaterial.id == GraduationMaterialVersion.material_id)
+            .join(StudentProfile, StudentProfile.id == GraduationMaterial.student_id)
+            .where(GraduationMaterialVersion.file_id == file.id, GraduationMaterial.teacher_id == user.profile_id,
+                   StudentProfile.user_id == file.uploader_id)
+        )
+        if historical is not None:
+            return
 
     plag_mat = db.execute(
-        select(_GM).where(_GM.plagiarism_report_file_id == file.id)
+        select(GraduationMaterial).where(GraduationMaterial.plagiarism_report_file_id == file.id)
     ).scalars().first()
     if plag_mat is not None:
         owner_student_id = owner_student_id or plag_mat.student_id

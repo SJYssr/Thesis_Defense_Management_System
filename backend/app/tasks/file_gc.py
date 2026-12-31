@@ -45,6 +45,7 @@ def referencing_models():
         FinalDefense,
         FinalDefenseVersion,
         GraduationMaterialFile,
+        GraduationMaterialVersion,
         GuidanceRecord,
         MidtermReport,
         MidtermReportVersion,
@@ -55,7 +56,8 @@ def referencing_models():
     from app.models.defense import ArchiveFile
     from app.models.system import TopicAttachment
 
-    return (AIDocument, GraduationMaterialFile, ArchiveFile, TopicAttachment, TaskBook, GuidanceRecord,
+    return (AIDocument, GraduationMaterialFile, GraduationMaterialVersion, ArchiveFile,
+            TopicAttachment, TaskBook, GuidanceRecord,
             OpeningReport, OpeningReportVersion, MidtermReport, MidtermReportVersion, FinalDefense, FinalDefenseVersion)
 
 

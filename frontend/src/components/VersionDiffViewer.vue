@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Right } from '@element-plus/icons-vue'
-import { stageApi } from '@/api/business'
+import { materialApi, stageApi } from '@/api/business'
 import { currentSessionGeneration } from '@/api/session'
 import { formatDateMinute } from '@/utils/datetime'
 import type { ReportFile } from '@/types/api'
-import type { Version, VersionDiff } from '@/utils/documentDiff'
+import type { DocumentGroup, Version, VersionDiff } from '@/utils/documentDiff'
 import DocumentDiff from './DocumentDiff.vue'
 import FileDownload from './FileDownload.vue'
 
@@ -16,6 +16,7 @@ const props = defineProps<{
   reportId?: number | null
   draftFile?: ReportFile
   draftKey?: string
+  materialGroup?: DocumentGroup
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const loading = ref(false)
@@ -24,7 +25,8 @@ const versions = shallowRef<Version[]>([])
 const selected = ref<number[]>([])
 const diff = shallowRef<VersionDiff>()
 const pair = computed(() => selected.value.map(id => versions.value.find(v => v.version_no === id)!))
-const label = (item: Version) => item.draft ? '当前草稿' : `第 ${item.version_no} 版`
+const label = (item: Version) => item.version_no === 0
+  ? '当前草稿' : `第 ${item.version_no} 版${item.draft ? ' · 草稿' : ''}`
 const owner = currentSessionGeneration()
 let active: AbortController | undefined
 
@@ -47,13 +49,18 @@ async function loadVersions() {
   selected.value = []
   versions.value = []
   try {
-    const { role, stage, reportId, draftFile } = props
+    const { role, stage, reportId, draftFile, materialGroup } = props
     if (role !== 'student' && !reportId) return
-    const res = role === 'student' ? await stageApi.versions(stage, signal)
-      : role === 'admin' ? await stageApi.adminVersions(stage, reportId!, signal)
-      : await stageApi.teacherVersions(stage, reportId!, signal)
-    if (!current(signal)) return
-    const items: Version[] = [...res.data]
+    let items: Version[]
+    if (materialGroup) {
+      items = [...materialGroup.versions]
+    } else {
+      const res = role === 'student' ? await stageApi.versions(stage, signal)
+        : role === 'admin' ? await stageApi.adminVersions(stage, reportId!, signal)
+        : await stageApi.teacherVersions(stage, reportId!, signal)
+      if (!current(signal)) return
+      items = [...res.data]
+    }
     if (role === 'student' && draftFile && items[0]?.file?.file_id !== draftFile.file_id) {
       items.unshift({ version_no: 0, file: draftFile, draft: true })
     }
@@ -73,10 +80,21 @@ async function loadDiff() {
   if (from == null || to == null || from === to || (role !== 'student' && !reportId)) return
   const signal = begin()
   try {
-    const res = role === 'student' ? await stageApi.studentDiff(stage, from, to, props.draftKey, signal)
-      : role === 'admin' ? await stageApi.adminDiff(stage, reportId!, from, to, signal)
-      : await stageApi.teacherDiff(stage, reportId!, from, to, signal)
-    if (current(signal)) diff.value = res.data
+    let result: VersionDiff
+    if (props.materialGroup) {
+      const [left, right] = pair.value
+      if (!left?.file || !right?.file || role === 'admin') throw new Error('所选材料不可用')
+      const a = left.file.file_id, b = right.file.file_id
+      const res = role === 'student' ? await materialApi.studentDiff(a, b, signal)
+        : await materialApi.teacherDiff(reportId!, a, b, signal)
+      result = res.data
+    } else {
+      const res = role === 'student' ? await stageApi.studentDiff(stage, from, to, props.draftKey, signal)
+        : role === 'admin' ? await stageApi.adminDiff(stage, reportId!, from, to, signal)
+        : await stageApi.teacherDiff(stage, reportId!, from, to, signal)
+      result = res.data
+    }
+    if (current(signal)) diff.value = result
   } catch {
     if (current(signal)) error.value = true
   } finally {
@@ -91,7 +109,10 @@ function choose(side: number, version: number) {
   void loadDiff()
 }
 
-watch(() => [props.modelValue, props.reportId, props.stage, props.role, props.draftKey], () => {
+// 页面后台刷新时可能返回同一组新对象。只有实际版本变化才重读，避免打断阅读。
+const fileListKey = computed(() => props.materialGroup?.versions.map(v => [v.file.file_id, v.draft].join('-')).join(','))
+watch([() => props.modelValue, () => props.reportId, () => props.stage, () => props.role,
+  () => props.draftKey, fileListKey], () => {
   if (props.modelValue) void loadVersions()
   else {
     active?.abort()
@@ -104,7 +125,7 @@ onBeforeUnmount(() => active?.abort())
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" :title="versions.length === 1 ? '提交记录' : '全文版本对比'"
+  <el-dialog :model-value="modelValue" :title="versions.length === 1 ? '提交记录' : (materialGroup?.label || '') + '全文版本对比'"
     class="version-dialog" width="min(1320px, 96vw)" top="4vh" append-to-body destroy-on-close
     @update:model-value="emit('update:modelValue', $event)">
     <div class="diff-shell" :aria-busy="loading">
@@ -113,11 +134,12 @@ onBeforeUnmount(() => active?.abort())
           <div class="title">
             <template v-if="pair.length === 2">
               <span>{{ side === 0 ? '原版本' : '新版本' }}</span>
-              <el-select :model-value="version.version_no" :aria-label="side === 0 ? '对比基准' : '目标版本'"
+              <el-select :model-value="version.version_no" :class="{ wide: materialGroup && version.draft }" :aria-label="side === 0 ? '对比基准' : '目标版本'"
                 @change="choose(side, $event)">
                 <el-option v-for="v in versions" :key="v.version_no" :label="label(v)" :value="v.version_no"
                   :disabled="v.version_no === selected[1 - side]">
                   {{ label(v) }}　{{ formatDateMinute(v.submitted_at || v.file?.uploaded_at) }}
+                  <span v-if="materialGroup" class="option-file" :title="v.file?.original_name">{{ v.file?.original_name }}</span>
                 </el-option>
               </el-select>
             </template>
@@ -172,4 +194,8 @@ onBeforeUnmount(() => active?.abort())
   .diff-shell { max-height: none; }
   .diff-shell :deep(.panes) { max-height: 65dvh; }
 }
+.title .el-select.wide { width: 142px; }
+.option-file { display: inline-block; vertical-align: bottom; max-width: min(200px, 25vw); margin-left: 12px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 700px) { .option-file { display: none; } }
 </style>

@@ -1168,6 +1168,13 @@ for student_path, teacher_path, filename, raw in [
         check("同名替换生成独立原件并保留上次意见", changed["file"]["file_id"] != attachment_id
               and changed["revision"]["version"] == 1 and "补充技术路线" in changed["revision"]["comment"])
         check("新草稿不覆盖原来送审的 Word 表格", client.get(BASE + preview["inline_url"], headers=auth(t1)).content == inline.content)
+        draft_diff = workflow_call("GET", f"/student/{student_path}/diff", s7, params={
+            "from_v": 1, "to_v": 0, "aligned": True, "expected_draft": changed["draft_key"],
+        })
+        draft_lines = next(f["lines"] for f in draft_diff["fields"] if f["field"] == "file_text")
+        check("开题修订稿在送审前显示未改的全文和 Word 表格改动",
+              [row["op"] for row in draft_lines] == ["equal", "equal", "modify"]
+              and "先梳理审批流程" in draft_lines[-1]["before"] and "设计状态机" in draft_lines[-1]["text"])
         attachment_id = changed["file"]["file_id"]
         check("暂存修改后首页仍保留导师要求", "补充技术路线" in
               workflow_call("GET", "/dashboard/home", s7)["next_action"]["description"])
@@ -1175,6 +1182,10 @@ for student_path, teacher_path, filename, raw in [
         versions = workflow_call("GET", f"/student/{student_path}/versions", s7)
         check("退回修改后保留两份提交版本", len(versions) == 2 and versions[0]["file"] != versions[1]["file"], str(versions)[:100])
         reviewed = workflow_call("GET", f"/teacher/{teacher_path}/{saved['id']}", t1)
+        instructor_diff = workflow_call("GET", f"/teacher/{teacher_path}/{saved['id']}/diff", t1, params={
+            "from_v": 1, "to_v": 2, "aligned": True,
+        })
+        check("导师重审对比与学生上传时的两版全文一致", instructor_diff["fields"] == draft_diff["fields"])
         check("教师打开重交记录可见退回意见和真实改动", reviewed["revision"]["comment"] == "补充技术路线后重新提交"
               and [f["field"] for f in reviewed["revision"]["fields"] if f["state"] == "changed"] == ["file_text"])
         stale = client.post(f"{BASE}/teacher/{teacher_path}/{saved['id']}/approve", headers=auth(t1),
@@ -1224,6 +1235,10 @@ old_key = {"expected_submission": first["submission_key"]}
 withdrawn = workflow_call("POST", "/student/material/withdraw", s7, params=old_key)
 again = workflow_call("POST", "/student/material/submit", s7, params={"expected_submission": withdrawn["submission_key"]})
 review_path = f"/teacher/materials/{material['id']}"
+thesis_groups = [g for g in again["comparison_groups"] if g["material_type"] == "THESIS"]
+check("毕业材料原样撤回重交仅保留一份论文原件", len(thesis_groups) == 1
+      and len(thesis_groups[0]["versions"]) == 1 and not thesis_groups[0]["versions"][0]["draft"]
+      and first["comparison_groups"] == again["comparison_groups"])
 pending_files = workflow_call("GET", "/teacher/materials", t1, params=review_filters)
 check("毕业材料审核列表与统计按同一学号查询", pending_files["summary"]["all"] == 1
       and pending_files["items"][0]["submission_key"] == again["submission_key"])

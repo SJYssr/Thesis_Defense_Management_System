@@ -5,6 +5,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { materialApi } from '@/api/business'
+import MaterialCompare from '@/components/MaterialCompare.vue'
+import type { DocumentGroup } from '@/utils/documentDiff'
 import { uploadApi } from '@/api/common'
 import { aiEnabled } from '@/stores/app'
 import { useWorkflowRefresh } from '@/utils/useWorkflowRefresh'
@@ -199,11 +201,17 @@ async function uploadFile(file: File, materialType: string) {
   }
 }
 
+function groupFor(kind: string): DocumentGroup | undefined {
+  return view.value?.comparison_groups?.find((g: DocumentGroup) => g.material_type === kind)
+}
+
 async function removeFile(row: any) {
   if (!canEdit.value || busy.value) return
   deletingId.value = row.id
   try {
-    await ElMessageBox.confirm(`确定删除「${row.original_name}」吗?`, '提示', { type: 'warning' })
+    const sent = groupFor(row.material_type)?.versions.some(v => v.file.file_id === row.file_id && !v.draft)
+    const note = sent ? '该文件曾送审，仍保留在历史版本中。' : ''
+    await ElMessageBox.confirm(`确定从当前清单移除「${row.original_name}」吗？${note}`, '移除文件', { type: 'warning' })
     if (!mounted) return
     const res = await materialApi.removeFile(row.id)
     view.value = { ...view.value, ...res.data }
@@ -327,6 +335,7 @@ const latestThesis = computed(() => Math.max(0, ...(view.value?.files || []).fil
           <div v-for="t in MATERIAL_TYPES" :key="t.value" class="upload-field">
             <div class="material-label">
               {{ t.label }} <span v-if="t.required" class="required">必交</span>
+              <MaterialCompare :group="groupFor(t.value)" :material-id="view.id" role="student" :disabled="busy" />
               <small v-if="!canEdit">{{ view.files?.filter((f: any) => f.material_type === t.value).length || 0 }} 份</small>
             </div>
             <el-upload v-if="canEdit" :show-file-list="false" :accept="acceptOf(t)" :disabled="!policy || busy" :before-upload="(file: File) => handleUpload(file, t.value)">
@@ -402,7 +411,7 @@ const latestThesis = computed(() => Math.max(0, ...(view.value?.files || []).fil
 .guide-copy span { font-size: 12.5px; color: var(--gx-text-body); }
 .upload-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
 .upload-field { min-width: 0; }
-.material-label { display: flex; align-items: center; gap: 8px; font-weight: 550; margin-bottom: 8px; }
+.material-label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 550; margin-bottom: 8px; }
 .material-label small { color: var(--gx-text-sub); font-weight: 400; }
 .required { color: var(--gx-danger); font-size: 12px; font-weight: 500; }
 .upload-hint { margin: 0 0 16px; font-size: 12px; color: var(--gx-text-sub); }

@@ -29,6 +29,12 @@ from app.models.business import (
 from app.models.enums import AIDocumentType, BusinessType, MaterialType, ProcessStage
 from app.models.system import ReviewRecord, SysFile
 from app.models.user import College, Major, StudentProfile, SysUser, TeacherProfile
+from app.modules.material.versions import (
+    MATERIAL_TYPE_CN,
+    compare_documents,
+    comparison_groups,
+    remember_submission,
+)
 from app.shared import state_machine as sm
 from app.shared import sysconfig
 from app.shared.defense_queue import scheduling_queue
@@ -48,7 +54,6 @@ admin_router = APIRouter(prefix="/admin/materials", tags=["Material-Admin"])
 logger = logging.getLogger("app.material")
 
 
-MATERIAL_TYPE_CN = {t.value: t.name for t in MaterialType}
 STATUS_CN = {
     "NOT_SUBMITTED": "未提交", "DRAFT": "草稿", "SUBMITTED": "已提交待审核",
     "APPROVED": "已通过", "REJECTED": "已驳回", "RESUBMIT_REQUIRED": "需重新提交",
@@ -204,8 +209,7 @@ def _material_items(db: Session, materials: list[GraduationMaterial]) -> list[di
     for mf, f in files:
         items[mf.material_id]["files"].append({
             "id": mf.id, "file_id": f.id, "material_type": mf.material_type,
-            "material_type_cn": {"THESIS": "毕业论文", "DESIGN": "毕业设计", "SOURCE_CODE": "源代码",
-                                 "MANUAL": "说明文档", "VIDEO": "演示视频", "OTHER": "其他"}.get(mf.material_type, mf.material_type),
+            "material_type_cn": MATERIAL_TYPE_CN.get(mf.material_type, mf.material_type),
             "original_name": f.original_name, "size": f.size, "extension": f.extension,
             "url": f"/api/v1/files/{f.id}/download",
         })
@@ -270,7 +274,7 @@ def my_material(user: CurrentUser = Depends(require_student), db: Session = Depe
 
     cycle = get_active_cycle(db, user.profile_id)
     m = db.execute(
-        select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id)
+        select(GraduationMaterial).where(GraduationMaterial.cycle_id == cycle.id, GraduationMaterial.student_id == user.profile_id)
     ).scalar_one_or_none() if cycle else None
     if m is None:
         item = {"status": "NOT_SUBMITTED", "status_cn": "未提交", "can_edit": True,
@@ -293,9 +297,24 @@ def _student_access(db: Session, student_id: int, m: GraduationMaterial | None,
         item["can_edit"] = item["edit_block_reason"] is None
         if item["can_edit"]:
             item["missing_requirements"] = GraduationWorkflowService.material_requirements(db, m)
+    item["comparison_groups"] = comparison_groups(db, m, student=True) if m else []
     item["can_withdraw"] = item["status"] == "SUBMITTED"
     item["deadline_info"] = ProgressService.stage_deadline_info(db, "MATERIAL")
     return item
+
+
+@router.get("/diff")
+def student_material_diff(from_file_id: Annotated[int, Query(ge=1)], to_file_id: Annotated[int, Query(ge=1)],
+                          user: CurrentUser = Depends(require_student), db: Session = Depends(get_db)):
+    from app.shared.cycle import get_active_cycle
+
+    cycle = get_active_cycle(db, user.profile_id)
+    m = db.scalar(select(GraduationMaterial).where(
+        GraduationMaterial.cycle_id == cycle.id, GraduationMaterial.student_id == user.profile_id,
+    )) if cycle else None
+    if not m:
+        raise ResourceNotFoundException("当前学年没有可对比的材料")
+    return ResponseUtil.success(compare_documents(db, m, from_file_id, to_file_id, student=True))
 
 
 @router.post("/files")
@@ -470,6 +489,7 @@ def submit_material(user: CurrentUser = Depends(require_student), db: Session = 
         raise BusinessException("。".join(missing))
 
     sm.transition(db, sm.MATERIAL, m, "submit", user)
+    remember_submission(db, m)
     ProgressService.recompute(db, user.profile_id, cycle_id=m.cycle_id)
     from app.models.user import TeacherProfile
 
@@ -532,12 +552,27 @@ def teacher_materials(status: str | None = None, keyword: str | None = None,
     ))
 
 
+def _advised_material(db: Session, material_id: int, teacher_id: int) -> GraduationMaterial:
+    m = db.get(GraduationMaterial, material_id)
+    if m is None or m.teacher_id != teacher_id:
+        raise ResourceNotFoundException("材料不存在")
+    return m
+
+
 @teacher_router.get("/{material_id}")
 def teacher_material_detail(material_id: int, user: CurrentUser = Depends(require_teacher), db: Session = Depends(get_db)):
-    m = db.get(GraduationMaterial, material_id)
-    if m is None or m.teacher_id != user.profile_id:
-        raise ResourceNotFoundException("材料不存在")
-    return ResponseUtil.success(_material_item(db, m, with_history=True))
+    m = _advised_material(db, material_id, user.profile_id)
+    item = _material_item(db, m, with_history=True)
+    item["comparison_groups"] = comparison_groups(db, m, student=False)
+    return ResponseUtil.success(item)
+
+
+@teacher_router.get("/{material_id}/diff")
+def teacher_material_diff(material_id: int, from_file_id: Annotated[int, Query(ge=1)],
+                          to_file_id: Annotated[int, Query(ge=1)], user: CurrentUser = Depends(require_teacher),
+                          db: Session = Depends(get_db)):
+    m = _advised_material(db, material_id, user.profile_id)
+    return ResponseUtil.success(compare_documents(db, m, from_file_id, to_file_id, student=False))
 
 
 def _review_material(db: Session, material_id: int, user: CurrentUser,
