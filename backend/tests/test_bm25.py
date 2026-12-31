@@ -11,11 +11,11 @@
 import threading
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 
 from app.ai.rag.bm25 import BM25Index, cache_size, clear_cache, tokenize
 from app.core.config import settings
@@ -29,8 +29,9 @@ OWN, OTHER = 21, 99
 class Bm25IndexTest(unittest.TestCase):
     def setUp(self):
         clear_cache()
-        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
-                                    poolclass=StaticPool)
+        # 线程共享语料，但每个并发 Session 需要独立连接，避免同时执行指纹查询时互相干扰。
+        directory = self.enterContext(TemporaryDirectory())
+        self.engine = create_engine(f"sqlite:///{directory}/bm25.sqlite")
         Base.metadata.create_all(self.engine)
         self.db = Session(self.engine)
 
@@ -173,11 +174,14 @@ class Bm25IndexTest(unittest.TestCase):
             self.assertEqual(len(calls), 2, "指纹变化后必须重建并重新取数")
 
     def test_distinct_scopes_build_in_parallel_and_respect_lru(self):
+        self._add(61, "本人答辩材料", student_id=OWN)
+        self._add(62, "他人答辩材料", student_id=OTHER)
         overlapping = threading.Barrier(2)
+        load_rows = BM25Index._load_rows
 
-        def load(index, _conds):
+        def load(index, conds):
             overlapping.wait(timeout=4)
-            return [(index.student_id, "答辩")]
+            return load_rows(index, conds)
 
         def get(sid):
             with Session(self.engine) as db:
@@ -185,7 +189,7 @@ class Bm25IndexTest(unittest.TestCase):
 
         with mock.patch.object(BM25Index, "_load_rows", load), mock.patch.object(settings, "bm25_cache_size", 1):
             with ThreadPoolExecutor(2) as pool:
-                self.assertEqual(list(pool.map(get, (OWN, OTHER))), [[OWN], [OTHER]])
+                self.assertEqual(list(pool.map(get, (OWN, OTHER))), [[61], [62]])
         self.assertEqual(cache_size(), 1)
 
     def test_same_scope_shares_build_and_clear_drops_inflight_result(self):
