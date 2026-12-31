@@ -2,6 +2,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
 import OfficePreview from './OfficePreview.vue'
+import PdfPagePreview from './PdfPagePreview.vue'
 import request from '@/api/request'
 import { currentSessionGeneration } from '@/api/session'
 
@@ -58,6 +59,10 @@ watch(() => [props.fileId, props.archive, reload.value] as const, async ([id, ar
     const prefix = archive ? '/archive-files/' : '/files/'
     const { data } = await request.get<unknown, { data: Preview }>(prefix + id + '/preview', { signal })
     if (!active()) return
+    if (data.previewable && data.mode === 'pdf' && !navigator.pdfViewerEnabled) {
+      preview.value = data
+      return
+    }
     if (data.previewable && ['pdf', 'image', 'doc', 'docx', 'pptx'].includes(data.mode)) {
       const blob = await request.get<unknown, Blob>(prefix + id + '/inline', { responseType: 'blob', signal })
       if (!active()) return
@@ -82,7 +87,9 @@ watch(() => [props.fileId, props.archive, reload.value] as const, async ([id, ar
       <p v-if="preview.truncated" class="preview-message">预览仅显示部分内容，完整内容请下载原文件查看。</p>
       <OfficePreview v-if="original && (preview.mode === 'doc' || preview.mode === 'docx' || preview.mode === 'pptx')"
         :key="fileId" :file="original" :format="preview.mode" :filename="filename" @retry="reload++" />
-      <iframe v-else-if="preview.mode === 'pdf' && blobUrl" :src="blobUrl" class="pdf-frame" :title="'PDF 预览 · ' + filename" />
+      <PdfPagePreview v-else-if="preview.mode === 'pdf' && preview.previewable && !blobUrl" :key="fileId"
+        :file-id="fileId" :archive="archive" :filename="filename" />
+      <iframe v-else-if="preview.mode === 'pdf' && blobUrl" :src="blobUrl + '#navpanes=0&view=FitH'" class="pdf-frame" :title="'PDF 预览 · ' + filename" />
       <div v-else-if="preview.mode === 'image' && blobUrl" class="img-wrap">
         <img :src="blobUrl" :alt="filename" />
       </div>

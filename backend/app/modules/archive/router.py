@@ -710,8 +710,8 @@ def download_archive_file(archive_file_id: int, user: CurrentUser = Depends(get_
 
 @router.get("/archive-files/{archive_file_id}/preview")
 def preview_archive_file(archive_file_id: int, user: CurrentUser = Depends(get_current_user),
-                         db: Session = Depends(get_db)):
-    from app.modules.file.router import build_file_preview
+                         db: Session = Depends(get_db), pdf_page: Annotated[int | None, Query(ge=1)] = None):
+    from app.modules.file.router import build_file_preview, pdf_page_response
 
     af = db.get(ArchiveFile, archive_file_id)
     if af is None:
@@ -723,6 +723,8 @@ def preview_archive_file(archive_file_id: int, user: CurrentUser = Depends(get_c
                and _archive_view(db, pkg, cycle, user).can_download(pkg.status))
     if not allowed:
         raise PermissionDeniedException("无权预览该归档文件(需作者或全文明授权)")
+    if pdf_page is not None:
+        return pdf_page_response(sf, pdf_page)
     return ResponseUtil.success(build_file_preview(sf, inline_path=f"/archive-files/{af.id}/inline"))
 
 

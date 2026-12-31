@@ -505,6 +505,8 @@ check("作者本人可下载", r.status_code == 200 and r.headers.get("content-t
 
 r = client.get(f"{BASE}/archive-files/{pkg_detail['files'][0]['id']}/download", headers=auth(s6))
 check("未授权归档下载被拒", r.status_code == 403 and r.json().get("code") == 40300, r.text[:150])
+r = client.get(f"{BASE}/archive-files/{pkg_detail['files'][0]['id']}/preview", headers=auth(s6), params={"pdf_page": 1})
+check("按页预览依然受归档授权限制", r.status_code == 403 and r.json().get("code") == 40300)
 
 r = client.post(f"{BASE}/archive-packages/{pkg1['id']}/consent", headers=auth(s1), json={"visibility": "FULL_TEXT"})
 check("作者授权公开全文", r.json()["code"] == 0, r.text[:150])
@@ -1096,6 +1098,13 @@ for student_path, teacher_path, filename, raw in [
           and preview["previewable"] and preview["mode"] == filename.rsplit(".", 1)[1])
     check(f"{student_path} 导师无法访问未提交的草稿原件",
           client.get(BASE + preview_path, headers=auth(t1)).status_code == 403)
+    if preview["mode"] == "pdf":
+        rendered = client.get(BASE + preview_path, headers=auth(s7), params={"pdf_page": 1})
+        page_view = rendered.json()["data"]
+        check("无内置阅读器也可查看 PDF 原件页，浏览器不缓存", page_view["count"] == page_view["page"] == 1
+              and page_view["jpeg"] and "no-store" in rendered.headers["cache-control"])
+        check("未送审 PDF 按页读取与原件同权限",
+              client.get(BASE + preview_path, headers=auth(t1), params={"pdf_page": 1}).status_code == 403)
     inline = client.get(BASE + preview["inline_url"], headers=auth(s7))
     mime = {
         "pdf": "application/pdf",

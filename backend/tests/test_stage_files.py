@@ -1,4 +1,5 @@
 """阶段原件的草稿、送审、换件、历史回看、访问权限及失败保护。"""
+import base64
 import io
 import json
 import unittest
@@ -27,7 +28,7 @@ from app.models.defense import DefenseAssignment, DefenseExaminer, DefenseSessio
 from app.models.system import SysFile
 from app.modules.ai.router import StagePrecheckRequest, precheck_stage_report
 from app.modules.archive.router import _unreferenced_condition
-from app.modules.file.router import build_file_preview, build_inline_response
+from app.modules.file.router import build_file_preview, build_inline_response, preview_file
 from app.modules.opening.router import OPENING_CONFIG
 from app.modules.stages.engine import StageEngine
 from app.modules.stages.files import upload_report
@@ -284,6 +285,34 @@ class StageFilesTest(unittest.TestCase):
         result = json.loads(precheck_stage_report(check, STUDENT, self.db).body)["data"]
         self.assertIn("未提取到正文", result["summary"])
         self.assertEqual(self.submit(draft)["status"], "SUBMITTED")
+
+    def test_pdf_page_without_native_viewer_checks_each_request_and_bounds_render_size(self):
+        with fitz.open() as pdf:
+            pdf.new_page(width=300, height=500)
+            pdf.new_page(width=2200, height=2900).draw_rect((30, 50, 800, 400))
+            draft = self.upload(pdf.tobytes(), "报告.PDF")
+        file_id = draft["file"]["file_id"]
+        response = preview_file(file_id, STUDENT, self.db, pdf_page=2)
+        page = json.loads(response.body)["data"]
+        self.assertEqual((page["page"], page["count"]), (2, 2))
+        self.assertIn("no-store", response.headers["cache-control"])
+        bitmap = fitz.Pixmap(base64.b64decode(page["jpeg"]))
+        self.assertGreater(bitmap.width, 500)
+        self.assertLessEqual(bitmap.height, 1801)
+        with self.assertRaises(ResourceNotFoundException):
+            preview_file(file_id, STUDENT, self.db, pdf_page=3)
+        for other in (TEACHER, OTHER):
+            with self.assertRaises(PermissionDeniedException):
+                preview_file(file_id, other, self.db, pdf_page=1)
+        self.submit(draft)
+        self.assertEqual(json.loads(preview_file(file_id, TEACHER, self.db, pdf_page=1).body)["data"]["page"], 1)
+        with self.assertRaises(PermissionDeniedException):
+            preview_file(file_id, OTHER, self.db, pdf_page=2)
+
+    def test_page_preview_rejects_non_pdf_files(self):
+        draft = self.upload()
+        with self.assertRaises(FileException):
+            preview_file(draft["file"]["file_id"], STUDENT, self.db, pdf_page=1)
 
     def test_office_preview_preserves_paragraph_and_table_order(self):
         buffer = io.BytesIO()

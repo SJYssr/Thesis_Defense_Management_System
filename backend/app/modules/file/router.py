@@ -9,8 +9,11 @@ D70: 上传补齐两项治理能力
   business_type 为空的记录才是清理候选, 非空(如 MATERIAL/ARCHIVE)一条都不碰,
   清理实现见 app/tasks/file_gc.py, 管理员手动入口 POST /api/v1/admin/files/gc。
 """
+import base64
 import logging
 from datetime import datetime
+from threading import Lock
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -196,12 +199,48 @@ def build_inline_response(record: SysFile) -> FileResponse:
     })
 
 
+_pdf_page_lock = Lock()
+
+
+def pdf_page_response(record: SysFile, number: int):
+    """不支持 PDF 内嵌预览的浏览器按需读取单页，每次都先走对应原件的权限校验。"""
+    import fitz
+
+    if (record.extension or record.original_name.rpartition(".")[2]).lower() != "pdf":
+        raise FileException("只有 PDF 可以按页预览")
+    path = storage.abs_path(record.storage_path)
+    if not path.is_file():
+        raise ResourceNotFoundException("文件已丢失")
+    try:
+        # 并排阅读时同一进程依次渲染，限制单页位图的长边，避免一次解码整篇扫描件。
+        with _pdf_page_lock, fitz.open(path) as pdf:
+            if not pdf.is_pdf or pdf.needs_pass or not pdf.page_count:
+                raise FileException("无法读取 PDF，请检查文件或下载原件")
+            if number < 1 or number > pdf.page_count:
+                raise ResourceNotFoundException("指定的 PDF 页码不存在")
+            page = pdf.load_page(number - 1)
+            scale = min(3.0, 1800 / max(1, page.rect.width, page.rect.height))
+            image = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
+            data = base64.b64encode(image.tobytes("jpeg", jpg_quality=88)).decode("ascii")
+            count = pdf.page_count
+    except (FileException, ResourceNotFoundException):
+        raise
+    except Exception as exc:
+        raise FileException("此页无法显示，请下载原件查看") from exc
+    response = ResponseUtil.success({"page": number, "count": count, "jpeg": data})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @router.get("/files/{file_id}/preview")
-def preview_file(file_id: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def preview_file(file_id: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db),
+                 pdf_page: Annotated[int | None, Query(ge=1)] = None):
     record = db.get(SysFile, file_id)
     if record is None or record.deleted_at is not None:
         raise ResourceNotFoundException("文件不存在")
     ensure_file_access(db, user, record)
+    if pdf_page is not None:
+        return pdf_page_response(record, pdf_page)
     return ResponseUtil.success(build_file_preview(record, display_name=_blind_display_name(db, user, record)))
 
 
